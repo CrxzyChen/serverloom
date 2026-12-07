@@ -20,6 +20,7 @@ function settings(key, value) { emit('action','updateSettings',{channel:props.st
       <div v-if="state.phase==='downloading'"><p>正在下载并校验 {{state.progress}}%</p><progress :value="state.progress" max="100" aria-label="更新下载进度"/></div>
       <p v-if="state.phase==='ready'">更新已下载。重启前会等待任务和文件操作完成。</p>
       <p v-if="state.phase==='waiting'">等待当前工作完成：{{state.blockers?.tasks||0}} 个执行任务，{{state.blockers?.operations||0}} 个操作。新任务已暂停；等待审批的任务仍需你处理。</p>
+      <p v-if="state.phase==='waiting' && state.blockers?.fileEditorDirty">请在文件管理器中保存或放弃修改，随后将继续更新。</p>
       <p v-if="state.phase==='installing'">正在准备安装并重启…</p>
     </div>
     <div class="update-actions">

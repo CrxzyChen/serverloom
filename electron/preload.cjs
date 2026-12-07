@@ -1,5 +1,9 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron')
 contextBridge.exposeInMainWorld('servers', {
+  collectorQuery: (serverId, query) => ipcRenderer.invoke('collector:query', { serverId, query }),
+  collectorSnapshot: (serverId, query) => ipcRenderer.invoke('collector:snapshot', { serverId, query }),
+  collectorInstall: (serverId, config) => ipcRenderer.invoke('collector:install', { serverId, config }),
+  collectorManage: (serverId, action) => ipcRenderer.invoke('collector:manage', { serverId, action }),
   updateSnapshot: () => ipcRenderer.invoke('updates:snapshot'),
   updateSettings: value => ipcRenderer.invoke('updates:settings', value),
   checkUpdate: () => ipcRenderer.invoke('updates:check'),
@@ -16,6 +20,7 @@ contextBridge.exposeInMainWorld('servers', {
   cancelRun: id => ipcRenderer.invoke('scheduler:cancel', id),
   desktopSettings: value => ipcRenderer.invoke('desktop:settings', value),
   quit: () => ipcRenderer.invoke('desktop:quit'),
+  setFileEditorDirty: dirty => ipcRenderer.invoke('desktop:file-editor-dirty', dirty),
   load: () => ipcRenderer.invoke('data:load'),
   windowControl: action => ipcRenderer.invoke('window:control', action),
   saveServer: value => ipcRenderer.invoke('server:save', value),
@@ -36,6 +41,7 @@ contextBridge.exposeInMainWorld('servers', {
   terminalResize: (id, cols, rows) => ipcRenderer.invoke('workbench:resize', { id, cols, rows }),
   listFiles: (id, path) => ipcRenderer.invoke('workbench:list', { id, path }),
   previewFile: (id, path) => ipcRenderer.invoke('workbench:preview', { id, path }),
+  saveFile: (id, path, text, revision) => ipcRenderer.invoke('workbench:save', { id, path, text, revision }),
   transferFile: (id, path, upload) => ipcRenderer.invoke('workbench:transfer', { id, path, upload }),
   bandwidth: id => ipcRenderer.invoke('workbench:bandwidth', id),
   copyText: text => ipcRenderer.invoke('text:copy', text),

@@ -1,6 +1,6 @@
 {
   "name": "serverloom",
-  "version": "0.10.0-alpha.4",
+  "version": "0.11.0-alpha.4",
   "description": "AI-assisted desktop server operations with SSH, SFTP and local scheduling",
   "private": true,
   "main": "electron/main.cjs",
@@ -16,6 +16,8 @@
     "pack": "npm run build && electron-builder --dir",
     "brand:render": "electron scripts/render-logo.cjs",
     "runtime:fetch": "node scripts/fetch-runtime.mjs",
+    "collector:build": "node scripts/build-collector.mjs",
+    "collector:test": "cd collector && go test ./...",
     "privacy:check": "node scripts/privacy-check.mjs",
     "notices": "node scripts/third-party-notices.mjs",
     "dist": "npm run build && node scripts/build-release.mjs",
@@ -59,6 +61,10 @@
       {
         "from": "resources/runtime",
         "to": "runtime"
+      },
+      {
+        "from": "resources/collector",
+        "to": "collector"
       }
     ],
     "win": {

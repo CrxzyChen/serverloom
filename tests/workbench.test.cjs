@@ -30,6 +30,7 @@ test('file transfer refuses overwrites, downloads exact bytes and bounds preview
   await fsp.writeFile(source, 'transfer verification')
   const audit = [], manager = new Workbench({ record: async e => audit.push(e) }, () => {})
   manager.sessions.set('files', { kind: 'files', server: { name: 'test' }, sftp: {
+    lstat: (_, callback) => fs.lstat(destination, callback),
     createWriteStream: (_, options) => fs.createWriteStream(destination, options),
     createReadStream: (_, options) => fs.createReadStream(destination, options),
     fastGet: (_, local, callback) => fs.copyFile(destination, local, callback)

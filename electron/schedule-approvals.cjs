@@ -1,5 +1,5 @@
 const { randomUUID } = require('node:crypto')
-const READONLY = new Set(['servers_list','servers_test_connection','servers_inspect_hardware','schedules_list'])
+const READONLY = new Set(['servers_monitor_query','servers_list','servers_test_connection','servers_inspect_hardware','schedules_list'])
 class ScheduleApprovals {
   constructor(emit){this.emit=emit;this.pending=new Map()}
   async check(run,params,signal){

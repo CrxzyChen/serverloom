@@ -31,3 +31,5 @@ docs/*-verification.md
 docs/verification.md
 
 release-update/
+resources/collector/*
+!resources/collector/.gitkeep

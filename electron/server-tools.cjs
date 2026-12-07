@@ -2,6 +2,7 @@ const { validateKeyPath, testConnection, inspectHardware, executeCommand } = req
 const string = description => ({ type: 'string', description })
 const tool = (name, description, properties, required = []) => ({ type: 'function', name, description, inputSchema: { type: 'object', properties, required, additionalProperties: false } })
 const serverTools = [
+  tool('servers_monitor_query', '只读查询服务器常驻采集器的状态、可用指标或历史数据。先 status/catalog，再用返回的指标和实体查询 history。数据缺失时明确说明，不猜测进程归因；此工具不安装软件。', { id: string('已绑定服务器 ID'), op: { type: 'string', enum: ['status','catalog','history'] }, from: { type: 'integer', description: '开始 UTC Unix 秒' }, to: { type: 'integer', description: '结束 UTC Unix 秒，不包含' }, metric: string('catalog 返回的指标名称'), entity: string('catalog 返回的网卡或 host') }, ['id','op']),
   tool('servers_open_panel', '在客户端中心工作区打开与目标服务器绑定的 SSH 终端、文件管理器或带宽监控 Tab。用户要求展示工具或文件目录时调用；这不会向终端输入命令。', { id: string('台账服务器 ID'), kind: { type: 'string', enum: ['ssh', 'files', 'bandwidth'] }, path: string('文件管理器的远程绝对目录路径，可省略') }, ['id', 'kind']),
   tool('servers_exec', '在已配置服务器上通过 SSH 执行远程 shell 命令，返回 stdout、stderr、退出码与状态。支持管道、多行脚本及连续排查，端口/进程/服务/日志/Docker 等不需要专用工具。使用服务器当前 SSH 用户权限；仅执行用户任务授权范围内的命令。每次独立会话，目录和环境不跨调用保存。', { id: string('台账服务器 ID'), command: string('远程 POSIX shell 命令，不包含密码或私钥内容；需要目录时在命令中明确 cd'), purpose: string('命令用途，说明与用户任务的关系'), timeoutMs: { type: 'integer', minimum: 1000, maximum: 120000, description: '执行超时毫秒，默认 30000，最多 120000' } }, ['id', 'command', 'purpose']),
   tool('servers_list', '查询客户端实际保存的服务器台账。返回配置状态和待补全字段，不读取私钥内容。', {}),
@@ -32,6 +33,11 @@ class ServerTools {
     }
     for (const key of definition.inputSchema.required) if (!(key in args)) throw new Error(`缺少参数：${key}`)
     if (params.tool === 'servers_list') return { servers: (await this.store.read()).servers }
+    if (params.tool === 'servers_monitor_query') {
+      if (!this.collector) throw new Error('监控查询服务尚未就绪')
+      const { id, ...query } = args
+      return this.collector.query(id, query)
+    }
     if (params.tool === 'servers_open_panel') {
       const server = (await this.store.read()).servers.find(s => s.id === args.id)
       if (!server) throw new Error('服务器不存在')

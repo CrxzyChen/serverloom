@@ -80,7 +80,7 @@ class Updates {
   async tryInstall() {
     if (this.state.phase !== 'waiting' || this.installing) return
     const blockers = this.activity(); this.set({ blockers })
-    if (blockers.tasks || blockers.operations) return
+    if (blockers.tasks || blockers.operations || blockers.fileEditorDirty) return
     this.installing = true; clearInterval(this.waitTimer); this.set({ phase: 'installing' })
     try { await this.install() }
     catch { this.blockNew = false; await this.resume(); this.set({ phase: 'ready', error: '安装未启动，已恢复任务调度。请重试或下载完整安装包。', blockers: null }) }

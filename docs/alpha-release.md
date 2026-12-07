@@ -31,7 +31,7 @@ node scripts/smoke-package.mjs release-alpha/win-unpacked/ServerLoom.exe
 
 ## Public runtime provenance
 
-Runtime: official `openai/codex` tag `rust-v0.154.0`.
+Runtime: official `openai/codex` tag `rust-v0.173.0`.
 
 Archive: `codex-package-x86_64-pc-windows-msvc.tar.gz`.
 

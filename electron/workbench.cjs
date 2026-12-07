@@ -4,7 +4,8 @@ const { promisify } = require('node:util')
 const { readFile } = require('node:fs/promises')
 const { join, posix } = require('node:path')
 const { homedir } = require('node:os')
-const { randomUUID } = require('node:crypto')
+const { randomUUID, createHash } = require('node:crypto')
+const { isUtf8 } = require('node:buffer')
 const { validateServer } = require('./store.cjs')
 const { validateKeyPath } = require('./ssh.cjs')
 const exec = promisify(execFile)
@@ -26,9 +27,89 @@ function dimensions(cols, rows) {
   if (![cols, rows].every(n => Number.isInteger(n) && n >= 2 && n <= 500)) throw new Error('终端尺寸无效')
 }
 const call = (obj, method, ...args) => new Promise((resolve, reject) => obj[method](...args, (error, value) => error ? reject(error) : resolve(value)))
+const textLimit = 256 * 1024
+const utf8BOM = Buffer.from([0xef, 0xbb, 0xbf])
+const revisionOf = bytes => createHash('sha256').update(bytes).digest('hex')
+
+async function textSnapshot(sftp, path) {
+  const attrs = await call(sftp, 'lstat', path)
+  const link = attrs.isSymbolicLink()
+  const file = link ? await call(sftp, 'stat', path) : attrs
+  if (!file.isFile()) throw new Error('仅支持预览普通文件')
+
+  const chunks = []
+  for await (const chunk of sftp.createReadStream(path, { start: 0, end: textLimit })) chunks.push(chunk)
+  const bytes = Buffer.concat(chunks)
+  if (bytes.includes(0)) throw new Error('二进制文件请下载后查看')
+  const truncated = bytes.length > textLimit || file.size > textLimit
+  const bom = bytes.subarray(0, utf8BOM.length).equals(utf8BOM)
+  const text = bytes.subarray(bom ? utf8BOM.length : 0, textLimit).toString('utf8')
+  let editReason = ''
+  if (truncated) editReason = '超过 256 KiB 的文件仅支持预览'
+  else if (link) editReason = '符号链接仅支持预览，请打开目标文件编辑'
+  else if (!isUtf8(bytes)) editReason = '仅支持编辑 UTF-8 文本'
+  const revision = editReason ? null : revisionOf(bytes)
+  return { attrs, bom, preview: { text, truncated, revision, editReason } }
+}
+
+function checkRevision(snapshot, revision) {
+  if (snapshot.preview.editReason) throw new Error(snapshot.preview.editReason)
+  if (snapshot.preview.revision !== revision) throw new Error('服务器文件已更改，请重新打开后再编辑')
+}
+
+async function replaceFile(sftp, temp, path) {
+  try {
+    await call(sftp, 'ext_openssh_rename', temp, path)
+  } catch (error) {
+    if (error.code !== 8 && error.message !== 'Server does not support this extended request') throw error
+    // Some SFTP servers support replacement through their ordinary rename operation.
+    try { await call(sftp, 'rename', temp, path) }
+    catch (cause) { throw new Error(`服务器无法替换原文件，请检查目录权限和 SFTP 重命名支持（${cause.message}）`) }
+  }
+}
+
+async function saveText(sftp, path, text, revision) {
+  const original = await textSnapshot(sftp, path)
+  checkRevision(original, revision)
+  const bytes = Buffer.from(text, 'utf8')
+  const data = original.bom ? Buffer.concat([utf8BOM, bytes]) : bytes
+  if (data.length > textLimit) throw new Error('保存的文件不能超过 256 KiB')
+
+  // Directory write access alone must not authorize replacing a read-only file.
+  const writable = await call(sftp, 'open', path, 'r+')
+  await call(sftp, 'close', writable)
+  const temp = posix.join(posix.dirname(path), `.serverloom-${randomUUID()}.tmp`)
+  const handle = await call(sftp, 'open', temp, 'wx', 0o600)
+  try {
+    let staged
+    try {
+      await call(sftp, 'write', handle, data, 0, data.length, 0)
+      staged = await call(sftp, 'fstat', handle)
+      if (staged.size !== data.length) throw new Error('文件未完整写入，请重试')
+      const { uid, gid, mode } = original.attrs
+      if (staged.uid !== uid || staged.gid !== gid) await call(sftp, 'fchown', handle, uid, gid)
+      await call(sftp, 'fchmod', handle, mode & 0o7777)
+      staged = await call(sftp, 'fstat', handle)
+      if (staged.uid !== uid || staged.gid !== gid || (staged.mode & 0o7777) !== (mode & 0o7777)) {
+        throw new Error('无法保留原文件的所有者或权限，已取消保存')
+      }
+    } finally { await call(sftp, 'close', handle) }
+
+    const current = await textSnapshot(sftp, path)
+    checkRevision(current, revision)
+    if (['uid', 'gid', 'mode'].some(key => original.attrs[key] !== current.attrs[key])) throw new Error('服务器文件权限已更改，请重新打开后再编辑')
+    await replaceFile(sftp, temp, path)
+    return { revision: revisionOf(data), size: data.length, modified: staged.mtime * 1000 }
+  } catch (error) {
+    try { await call(sftp, 'unlink', temp) }
+    catch { throw new Error(`${error.message}；请重新打开文件核实保存状态，并检查临时文件 ${temp}`) }
+    throw error
+  }
+}
+
 class Workbench {
-  constructor(store, emit) { this.store = store; this.emit = emit; this.sessions = new Map() }
-  async open(serverId, kind, cols = 80, rows = 24) {
+  constructor(store, emit) { this.store = store; this.emit = emit; this.sessions = new Map(); this.savingFiles = new Set() }
+  async open(serverId, kind, cols = 80, rows = 24, quiet = false) {
     if (!['ssh', 'files'].includes(kind)) throw new Error('工具类型无效')
     dimensions(cols, rows)
     if (this.sessions.size >= 12) throw new Error('最多同时打开 12 个 SSH / 文件连接')
@@ -61,7 +142,7 @@ class Workbench {
         session.stream.on('close', () => this.close(id))
         // Data can arrive before IPC open resolves; renderer subscribes before opening.
       } else session.sftp = await call(client, 'sftp')
-      await this.store.record({ kind: 'connection', title: kind === 'ssh' ? '打开 SSH 终端' : '打开文件管理器', detail: `${server.name} · ${server.user}@${host}:${server.port}` })
+      if (!quiet) await this.store.record({ kind: 'connection', title: kind === 'ssh' ? '打开 SSH 终端' : '打开文件管理器', detail: `${server.name} · ${server.user}@${host}:${server.port}` })
       return { id, server: { id: server.id, name: server.name, host, user: server.user }, home: kind === 'files' ? await call(session.sftp, 'realpath', '.') : undefined }
     } catch (error) { this.close(id); throw error }
   }
@@ -70,18 +151,50 @@ class Workbench {
   resize(id, cols, rows) { dimensions(cols, rows); this.get(id, 'ssh').stream.setWindow(rows, cols, 0, 0) }
   close(id) { const s = this.sessions.get(id); if (s) { this.sessions.delete(id); s.stream?.close(); s.client.end(); s.client.destroy() } }
   closeAll() { for (const id of this.sessions.keys()) this.close(id) }
+  async command(id, command, input = '', timeoutMs = 15000) {
+    const client = this.get(id, 'files').client
+    return new Promise((resolve, reject) => {
+      let stream, settled = false, bytes = 0, stdout = '', stderr = ''
+      const finish = (error, value) => { if (settled) return; settled = true; clearTimeout(timer); stream?.close(); error ? reject(error) : resolve(value) }
+      const timer = setTimeout(() => finish(new Error('SSH 查询超时；远端后台采集不受影响')), timeoutMs)
+      client.exec(command, (error, channel) => {
+        if (error) return finish(error)
+        stream = channel
+        if (settled) { stream.close(); return }
+        channel.setEncoding('utf8'); channel.stderr.setEncoding('utf8')
+        const append = (chunk, err) => { bytes += Buffer.byteLength(chunk); if (bytes > 262144) return finish(new Error('查询结果超过上限，请缩小时间范围')); if (err) stderr += chunk; else stdout += chunk }
+        channel.on('data', chunk => append(chunk, false)); channel.stderr.on('data', chunk => append(chunk, true))
+        channel.on('error', error => finish(error))
+        channel.on('close', code => finish(null, { code, stdout, stderr }))
+        channel.end(input)
+      })
+    })
+  }
   async list(id, path) {
     const sftp = this.get(id, 'files').sftp, actual = await call(sftp, 'realpath', remotePath(path))
     const entries = await call(sftp, 'readdir', actual)
     return { path: actual, truncated: entries.length > 2000, entries: entries.slice(0, 2000).map(e => ({ name: e.filename, directory: e.attrs.isDirectory(), link: e.attrs.isSymbolicLink(), size: e.attrs.size, modified: e.attrs.mtime * 1000, mode: (e.attrs.mode & 0o777).toString(8) })).sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name)) }
   }
   async preview(id, path) {
-    const sftp = this.get(id, 'files').sftp
-    return new Promise((resolve, reject) => {
-      const stream = sftp.createReadStream(remotePath(path), { start: 0, end: 262144 })
-      const chunks = []; stream.on('error', reject); stream.on('data', chunk => chunks.push(chunk))
-      stream.on('end', () => { const data = Buffer.concat(chunks); if (data.includes(0)) reject(new Error('二进制文件请下载后查看')); else resolve({ text: data.subarray(0, 262144).toString('utf8'), truncated: data.length > 262144 }) })
-    })
+    return (await textSnapshot(this.get(id, 'files').sftp, remotePath(path))).preview
+  }
+  async save(id, path, text, revision) {
+    const { sftp, server } = this.get(id, 'files')
+    const target = remotePath(path)
+    if (typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision)) throw new Error('请先打开完整的文本文件')
+    if (typeof text !== 'string' || text.includes('\0') || !text.isWellFormed()) throw new Error('仅支持保存 UTF-8 文本')
+    if (Buffer.byteLength(text) > textLimit) throw new Error('保存的文件不能超过 256 KiB')
+    const parent = await call(sftp, 'realpath', posix.dirname(target))
+    const actual = posix.join(remotePath(parent), posix.basename(target))
+    const key = JSON.stringify([server.host, server.port, actual])
+    if (this.savingFiles.has(key)) throw new Error('此文件正在保存，请稍后重试')
+    this.savingFiles.add(key)
+    try {
+      const saved = await saveText(sftp, actual, text, revision)
+      await this.store.record({ kind: 'command', title: '编辑文件', detail: `${server.name} · ${target}` })
+        .catch(error => this.emit({ method: 'runtime/storageError', params: { message: error.message } }))
+      return saved
+    } finally { this.savingFiles.delete(key) }
   }
   async transfer(id, remote, local, upload) {
     const session = this.get(id, 'files'), target = remotePath(remote)

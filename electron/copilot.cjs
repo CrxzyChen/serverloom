@@ -1,5 +1,5 @@
 const { sessionId } = require('./attachments.cjs')
-const PLAN_TOOLS = new Set(['schedules_list','servers_list','servers_test_connection','servers_inspect_hardware'])
+const PLAN_TOOLS = new Set(['servers_monitor_query','schedules_list','servers_list','servers_test_connection','servers_inspect_hardware'])
 function validateSettings(value, models) {
  const model=models.find(m=>m.model===value.model); if(!model)throw new Error('所选模型不在当前模型列表，请刷新后选择')
  const effort=value.effort||model.defaultReasoningEffort

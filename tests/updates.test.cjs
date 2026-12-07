@@ -20,8 +20,8 @@ test('channels compare semver and never downgrade', () => {
   assert.equal(eligible('0.9.0','0.10.0-alpha.2','stable'),false)
   assert.equal(eligible('../../payload','0.10.0','alpha'),false)
 })
-test('check and download never install or suspend; explicit install waits for tasks AND transfers', async () => {
-  let activity={tasks:1,operations:1,sessions:2}
+test('explicit installation waits for tasks, transfers and unsaved file edits', async () => {
+  let activity={tasks:1,operations:1,sessions:2,fileEditorDirty:true}
   const f=setup({activity:()=>activity}), u=f.service
   try {
     await u.check();assert.equal(u.state.phase,'available');assert.equal(f.suspended,false)
@@ -29,7 +29,8 @@ test('check and download never install or suspend; explicit install waits for ta
     assert.equal(f.updater.autoInstallOnAppQuit,false);assert.equal(f.updater.allowDowngrade,false)
     await u.requestInstall();assert.equal(u.state.phase,'waiting');assert.equal(u.blockNew,true)
     activity.tasks=0;await u.tryInstall();assert.equal(f.installs,0)
-    activity.operations=0;await Promise.all([u.tryInstall(),u.tryInstall()]);assert.equal(f.installs,1)
+    activity.operations=0;await u.tryInstall();assert.equal(f.installs,0)
+    activity.fileEditorDirty=false;await Promise.all([u.tryInstall(),u.tryInstall()]);assert.equal(f.installs,1)
   } finally {u.dispose()}
 })
 test('canceling installation confirmation does not suspend; cancel waiting restores work', async () => {

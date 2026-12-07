@@ -3,6 +3,20 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  collector:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: collector/go.mod
+          cache-dependency-path: collector/go.sum
+      - run: go test -race ./...
+        working-directory: collector
+      - run: go build -trimpath -o /tmp/serverloom-collector .
+        working-directory: collector
+      - run: python3 scripts/test-collector-linux.py /tmp/serverloom-collector
+      - run: python3 scripts/test-collector-installer.py collector/install.sh
   test:
     runs-on: windows-latest
     steps:

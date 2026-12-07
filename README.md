@@ -2,7 +2,7 @@
 
 **A desktop workspace for AI-assisted server operations.**
 
-ServerLoom brings your server inventory, SSH terminals, SFTP files, bandwidth monitoring and a Codex-powered Copilot into one Electron + Vue 3 app. The current alpha build is **0.10.0-alpha.4**, for Windows x64.
+ServerLoom brings your server inventory, SSH terminals, SFTP files, network monitoring and a Codex-powered Copilot into one Electron + Vue 3 app. The current development build is **0.11.0-alpha.4**, for Windows x64; published downloads are listed separately in Releases.
 
 > Alpha software: start with a non-production server. Remote commands run with the permissions of your SSH account. This is an independent project, not an official OpenAI product.
 
@@ -12,11 +12,13 @@ ServerLoom brings your server inventory, SSH terminals, SFTP files, bandwidth mo
 
 Download the Windows installer (recommended for in-app updates) or portable ZIP from [Releases](https://github.com/CrxzyChen/serverloom/releases). For the portable edition, extract the **entire archive**, then run `ServerLoom.exe`; do not move the executable away from its resources folder.
 
-The release includes the public upstream Codex 0.154.0 runtime. Sign in with your own supported account. Model access and usage limits depend on that account; no account, credentials, API keys or server connections are included.
+The release includes the public upstream Codex 0.173.0 runtime. Sign in with your own supported account. Model access and usage limits depend on that account; no account, credentials, API keys or server connections are included.
 
 ## Features
 
+- Persistent network monitoring: modular Linux collector, server-local SQLite history, existing-SSH queries, installation/maintenance and historical Copilot analysis. Closing the PC does not stop remote collection. [Architecture, scope and development](docs/collector.md).
 - In-app updates: Stable/Alpha channels, download progress, restart coordination and preserved queued tasks. [Update behavior and publishing](docs/updates.md).
+- Open a UTF-8 text file up to 256 KiB in the SFTP file manager, choose **编辑**, and save to the server with **Ctrl+S**. A conflicting remote change leaves your draft open.
 - Server inventory, groups, direct SSH/SFTP/bandwidth tabs and encrypted connection export/import.
 - Independent Copilot panel with conversation history, Markdown, attachments, model/reasoning selectors and Agent/Plan modes.
 - Native plan/goal status and account usage in the status bar, when supported by the runtime/account.
@@ -37,11 +39,13 @@ The release includes the public upstream Codex 0.154.0 runtime. Sign in with you
 
 ## Development
 
-Requirements: Windows x64, Node.js 22+, npm, and network access to GitHub for the public runtime download. The alpha is tested on Windows; other desktop platforms are not yet validated.
+Requirements: Windows x64, Node.js 22+, npm, Go (the collector module pins its toolchain), and network access for the public runtime and locked Go dependencies. The desktop alpha is tested on Windows; the collector targets Linux amd64/arm64 with systemd.
 
 ```sh
 npm ci
 npm run runtime:fetch
+npm run collector:build
+npm run collector:test
 npm test
 npm run build
 npm run dev

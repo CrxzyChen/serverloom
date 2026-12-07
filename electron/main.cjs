@@ -9,6 +9,7 @@ const { ServerTools, serverTools, instructions } = require('./server-tools.cjs')
 const { validateKeyPath } = require('./ssh.cjs')
 const { executeCommand } = require('./ssh.cjs')
 const { Workbench } = require('./workbench.cjs')
+const { Collector } = require('./collector.cjs')
 const { Attachments } = require('./attachments.cjs')
 const { Copilot, turnOptions } = require('./copilot.cjs')
 const { scheduleTools, executeScheduleTool } = require('./schedule-tools.cjs')
@@ -16,20 +17,28 @@ const { ScheduleApprovals } = require('./schedule-approvals.cjs')
 const { Scheduler } = require('./scheduler.cjs')
 const { createExecutor } = require('./scheduled-executor.cjs')
 let updates, scheduler, tray, quitting = false, quitReady = false
+let fileEditorDirty = false
 const { Migration } = require('./migration.cjs')
 let window, runtime, store, workbench, migration, attachments, copilot, migrationBusy = false, active = null, sending = false
 const threads = new Map()
 const connectionChecks = new Set()
 const updateOperations = new Set()
-const updateProtected = /^(workbench:(open|input|list|preview|transfer|bandwidth)|server:test|migration:|runtime:(start|login)|attachments:add)/
+const updateProtected = /^(collector:|workbench:(open|input|list|preview|save|transfer|bandwidth)|server:test|migration:|runtime:(start|login)|attachments:add)/
 const dev = !app.isPackaged && process.env.SERVERS_DEV === '1'
 function windowState() { return { maximized: !!window?.isMaximized(), focused: !!window?.isFocused(), fullscreen: !!window?.isFullScreen() } }
+function confirmDiscardEdits(action) {
+  window.show()
+  return dialog.showMessageBoxSync(window, {
+    type: 'question', message: '文件管理器中有尚未保存的修改。', buttons: ['继续编辑', '放弃修改并' + action], defaultId: 0, cancelId: 0
+  }) === 1
+}
 if (process.env.SERVERS_TEST_DATA && !app.isPackaged) app.setPath('userData', process.env.SERVERS_TEST_DATA)
 function handle(channel, fn) {
   ipcMain.handle(channel, async (event, ...args) => {
     if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('Untrusted IPC sender')
     if (!updateProtected.test(channel)) return fn(...args)
-    if (updates?.blockNew) throw new Error('正在等待更新，新操作已暂停；可在更新设置中取消等待')
+    const finishingEdit = channel === 'workbench:save' && updates?.state.phase === 'waiting'
+    if (updates?.blockNew && !finishingEdit) throw new Error('正在等待更新，新操作已暂停；可在更新设置中取消等待')
     const operation = Symbol(channel); updateOperations.add(operation)
     try { return await fn(...args) } finally { updateOperations.delete(operation) }
   })
@@ -47,6 +56,11 @@ if (primaryInstance) app.whenReady().then(async () => {
   migration = new Migration(store, join(app.getPath('userData'), 'imported-credentials'))
   async function migrationJob(fn) { if (migrationBusy) throw new Error('请等待当前迁移操作完成'); migrationBusy = true; try { return await fn() } finally { migrationBusy = false } }
   workbench = new Workbench(store, event => window?.webContents.send('runtime:event', event))
+  const collector = new Collector(workbench, app.isPackaged ? join(process.resourcesPath, 'collector') : join(__dirname, '../resources/collector'), event => window?.webContents.send('runtime:event', event))
+  handle('collector:query', value => collector.query(value.serverId, value.query))
+  handle('collector:snapshot', value => collector.snapshot(value.serverId, value.query))
+  handle('collector:install', value => collector.install(value.serverId, value.config))
+  handle('collector:manage', value => collector.manage(value.serverId, value.action))
   const selectKey = async signal => {
     signal?.throwIfAborted()
     if (!window) throw new Error('客户端窗口已关闭')
@@ -55,6 +69,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     return result.canceled ? null : result.filePaths[0]
   }
   const tools = new ServerTools(store, selectKey, (server, notice) => window?.webContents.send('runtime:event', { method: 'servers/changed', params: { server, notice } }))
+  tools.collector = collector
   tools.openPanel = params => window?.webContents.send('runtime:event', { method: 'workbench/openPanel', params })
   const scheduleApprovals = new ScheduleApprovals(event => { runtime.emit('event',event) })
   runtime.toolHandler = async (params, signal) => {
@@ -125,6 +140,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   handle('workbench:resize', value => workbench.resize(value.id, value.cols, value.rows))
   handle('workbench:list', value => workbench.list(value.id, value.path))
   handle('workbench:preview', value => workbench.preview(value.id, value.path))
+  handle('workbench:save', value => workbench.save(value.id, value.path, value.text, value.revision))
   handle('workbench:transfer', async value => {
     workbench.get(value.id, 'files')
     if (value.upload) {
@@ -213,7 +229,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   updates = new Updates({ version: app.getVersion(), installed, updater: autoUpdater, store,
     fetch: (...args) => require('electron').net.fetch(...args),
     emit: params => window?.webContents.send('runtime:event', { method: 'updates/changed', params }),
-    activity: () => ({ tasks: Number(!!scheduler.current || scheduler.draining || scheduler.ticking || !!active || sending), operations: updateOperations.size + connectionChecks.size + Number(migrationBusy), sessions: workbench.sessions.size }),
+    activity: () => ({ tasks: Number(!!scheduler.current || scheduler.draining || scheduler.ticking || !!active || sending), operations: updateOperations.size + connectionChecks.size + Number(migrationBusy), sessions: workbench.sessions.size, fileEditorDirty }),
     suspend: () => scheduler.suspendForUpdate(), resume: () => scheduler.resumeAfterUpdate(),
     confirm: async status => {
       const choice = await dialog.showMessageBox(window, { type: 'question', buttons: ['稍后', '完成后重启并更新'], defaultId: 0, cancelId: 0,
@@ -257,6 +273,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     return {...preferences,loginStartup:app.getLoginItemSettings({args:preferences.startHidden?['--hidden']:[]}).openAtLogin}
   })
   handle('desktop:quit', () => requestQuit())
+  handle('desktop:file-editor-dirty', dirty => { fileEditorDirty = dirty === true })
   async function requestQuit() {
     const snapshot=await scheduler.snapshot(), count=snapshot.runs.filter(r=>['running','waiting','queued'].includes(r.status)).length
     if(count) { const choice=await dialog.showMessageBox(window,{type:'question',buttons:['取消','退出并停止任务'],defaultId:0,cancelId:0,message:`退出将中断或取消 ${count} 个任务，并关闭所有 SSH 会话。`,detail:'定时任务会停止运行，重新启动后不会自动重放中断任务。'}); if(choice.response!==1)return }
@@ -277,7 +294,11 @@ if (primaryInstance) app.whenReady().then(async () => {
     window.setMenuBarVisibility(false)
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     window.webContents.on('will-navigate', event => event.preventDefault())
-    window.webContents.on('did-start-loading', () => { workbench.closeAll(); migration.clear() })
+    window.webContents.on('will-prevent-unload', event => {
+      // Electron continues unloading when this event's default is prevented.
+      if (quitting || confirmDiscardEdits('重新加载')) event.preventDefault()
+    })
+    window.webContents.on('did-navigate', () => { fileEditorDirty = false; workbench.closeAll(); migration.clear() })
     if (dev) window.loadURL('http://127.0.0.1:5173'); else window.loadFile(join(__dirname, '../dist/index.html'))
     window.on('close', event => { if (!quitting && tray) { event.preventDefault(); window.hide() } })
     window.on('closed', () => { window = null })
@@ -296,7 +317,9 @@ if (primaryInstance) app.whenReady().then(async () => {
 })
 app.on('before-quit', event => {
   if(quitReady)return
-  event.preventDefault(); if(quitting)return; quitting=true
+  event.preventDefault(); if(quitting)return
+  if (fileEditorDirty && window && !window.isDestroyed() && !confirmDiscardEdits('退出')) return
+  quitting=true
   updates?.dispose()
   runtime?.stop();workbench?.closeAll();for(const controller of connectionChecks)controller.abort()
   Promise.resolve(updates?.state.phase === 'installing' ? store?.queue : scheduler?.shutdown()).finally(()=>{quitReady=true;tray?.destroy();app.quit()})

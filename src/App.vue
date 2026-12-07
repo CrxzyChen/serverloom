@@ -6,7 +6,7 @@ import SchedulerPane from './components/SchedulerPane.vue'
 import { Clock } from 'lucide-vue-next'
 import TerminalPane from './components/TerminalPane.vue'
 import FilesPane from './components/FilesPane.vue'
-import BandwidthPane from './components/BandwidthPane.vue'
+import MonitorPane from './components/MonitorPane.vue'
 import ServerSidebar from './components/ServerSidebar.vue'
 import MigrationDialog from './components/MigrationDialog.vue'
 import ServerOverview from './components/ServerOverview.vue'
@@ -131,7 +131,7 @@ function onEvent(event) {
 }
 const visibleMessages = computed(() => messages.value.filter(m => m.conversationId === conversationId.value))
 onMounted(() => { if (api) { unsubscribe = api.onEvent(onEvent); perform(async () => { await load(); if (state.value === 'ready') await refreshAccount(); if (state.value === 'error') error.value = detail.value }) } else error.value = '当前是界面预览。请通过 Electron 客户端使用服务器存储和 Codex runtime。' })
-onUnmounted(() => { clearTimeout(saveTimer); unsubscribe?.(); window.removeEventListener('resize', measure); window.removeEventListener('beforeunload', saveWorkspace); endDrag(); saveWorkspace() })
+onUnmounted(() => { clearTimeout(saveTimer); unsubscribe?.(); window.removeEventListener('resize', measure); window.removeEventListener('beforeunload', beforeUnload); endDrag(); saveWorkspace() })
 
 function restore() { try { return JSON.parse(localStorage.getItem('servers-workbench') || '{}') } catch { return {} } }
 const restored = restore()
@@ -148,7 +148,7 @@ watch(() => cp.state.activeConversationId, id => { if (id) { running.value = tru
 async function executePlan(proposal) { await cp.changeSettings({mode: 'default'}); if (cp.settings.mode !== 'default') return; input.value = '请按以下已确认计划执行：\n\n' + proposal; await send() }
 const chatServer = computed(() => servers.value.find(s => s.id === chat.value?.serverId))
 const filteredSessions = computed(() => sessions.value.filter(s => s.title.toLowerCase().includes(sessionQuery.value.toLowerCase())))
-const toolKinds = [{ kind: 'ssh', title: 'SSH 终端', icon: Terminal }, { kind: 'files', title: '文件管理器', icon: FolderOpen }, { kind: 'bandwidth', title: '带宽监控', icon: Network }]
+const toolKinds = [{ kind: 'ssh', title: 'SSH 终端', icon: Terminal }, { kind: 'files', title: '文件管理器', icon: FolderOpen }, { kind: 'bandwidth', title: '网络监控', icon: Network }]
 function newChat(serverId = selected.value) { const item = { id: crypto.randomUUID(), serverId: serverId || '', title: '新对话', updatedAt: Date.now(), draft: '' }; sessions.value.unshift(item); switchChat(item.id); copilot.value = true }
 function switchChat(id) { if (chat.value) chat.value.draft = input.value; conversationId.value = id; input.value = chat.value?.draft || ''; scroll() }
 if (!sessions.value.some(s => s.id === conversationId.value)) newChat('')
@@ -162,7 +162,31 @@ function reveal(tab) { activeTab.value = tab.id; selected.value = tab.server?.id
 function openOverview(server) { if (!server) return; let tab = tabs.value.find(t => t.kind === 'overview' && t.server.id === server.id); if (!tab) { tab = { id: crypto.randomUUID(), kind: 'overview', server, title: '概览' }; tabs.value.push(tab); lastOverview = { id: tab.id, at: Date.now(), serverId: server.id } }; reveal(tab) }
 function openTool(kind, server = current.value, path) { if (kind === 'overview') return openOverview(server); if (!server) return; if (server.configStatus !== 'configured') { error.value = '请先补全服务器连接配置'; return }; let tab = tabs.value.find(t => t.kind === kind && t.server.id === server.id); if (!tab) { tab = { id: crypto.randomUUID(), kind, path, server: JSON.parse(JSON.stringify(server)), title: toolKinds.find(t => t.kind === kind).title }; tabs.value.push(tab) } else if (path) tab.path = path; reveal(tab) }
 function openTerminal(server) { if (server.configStatus === 'configured' && lastOverview?.serverId === server.id && Date.now() - lastOverview.at < 1000) closeTab(lastOverview.id); lastOverview = null; openTool('ssh', server) }
-function closeTab(id) { const index = tabs.value.findIndex(t => t.id === id); tabs.value = tabs.value.filter(t => t.id !== id); if (activeTab.value === id) { const next = tabs.value[Math.max(0, index - 1)]; activeTab.value = next?.id || ''; selected.value = next?.server?.id || '' } }
+const filePanes = new Map()
+const dirtyFiles = reactive(new Set())
+function registerFilePane(id, pane) {
+  if (pane) filePanes.set(id, pane)
+  else filePanes.delete(id)
+}
+function setFileDirty(id, dirty) {
+  if (dirty) dirtyFiles.add(id)
+  else dirtyFiles.delete(id)
+}
+watch(() => dirtyFiles.size > 0, value => {
+  api?.setFileEditorDirty?.(value).catch(e => { error.value = e.message })
+}, { flush: 'sync' })
+function closeTab(id) {
+  const pane = filePanes.get(id)
+  if (pane && !pane.canClose()) return
+  setFileDirty(id, false)
+  const index = tabs.value.findIndex(t => t.id === id)
+  tabs.value = tabs.value.filter(t => t.id !== id)
+  if (activeTab.value === id) {
+    const next = tabs.value[Math.max(0, index - 1)]
+    activeTab.value = next?.id || ''
+    selected.value = next?.server?.id || ''
+  }
+}
 function migrationNotice(text) { savedNoticeFailed.value = false; savedNotice.value = text }
 function dropPackage(event) { const file = [...(event.dataTransfer?.files || [])].find(f => f.name.toLowerCase().endsWith('.servers')); if (file) { event.preventDefault(); migration.value.openImport(file) } }
 function useServerPrompt(prompt) { const server = current.value || chatServer.value; if (!server) { error.value = '请先在左侧选择要检查的服务器'; return }; ask({serverId:server.id,text:prompt.text}) }
@@ -170,7 +194,11 @@ function ask(value) { if (chat.value?.serverId !== value.serverId) newChat(value
 function selectNav(value) { nav.value = value; sidebar.value = windowWidth.value >= 980 || value === 'servers'; if (windowWidth.value < 980 && ['history', 'settings'].includes(value)) copilot.value = false; if (value === 'history' || value === 'settings') { page.value = value; perform(load) } else page.value = 'workspace' }
 function measure() { windowWidth.value = innerWidth }
 window.addEventListener('resize', measure)
-window.addEventListener('beforeunload', saveWorkspace)
+function beforeUnload(event) {
+  saveWorkspace()
+  if (dirtyFiles.size) event.preventDefault()
+}
+window.addEventListener('beforeunload', beforeUnload)
 let drag
 function beginDrag(event, target) { event.preventDefault(); drag = { target, x: event.clientX, width: target === 'copilot' ? copilotWidth.value : sidebarWidth.value }; window.addEventListener('pointermove', moveDrag); window.addEventListener('pointerup', endDrag); document.body.classList.add('resizing') }
 function changeWidth(target, value) { if (target === 'copilot') copilotWidth.value = Math.max(330, Math.min(value, innerWidth * .65)); else sidebarWidth.value = Math.max(180, Math.min(330, value)) }
@@ -192,9 +220,9 @@ function keyResize(event, target) { if (['ArrowLeft', 'ArrowRight'].includes(eve
     </aside>
     <div v-if="sidebar && !expanded" class="splitter asset-splitter" role="separator" aria-label="调整功能侧栏宽度" aria-orientation="vertical" :aria-valuenow="sidebarWidth" tabindex="0" @pointerdown="beginDrag($event, 'sidebar')" @keydown="keyResize($event, 'sidebar')" />
     <main class="center-workspace" v-show="!expanded">
-      <div class="tab-strip" role="tablist" aria-label="工具标签页"><div v-for="tab in tabs" :key="tab.id" class="tab-item" :class="{ active: activeTab === tab.id && page === 'workspace' }"><button role="tab" :aria-selected="activeTab === tab.id && page === 'workspace'" @click="reveal(tab)">{{ tab.title }}{{ tab.server ? ' · '+tab.server.name : '' }}</button><button :aria-label="'关闭 ' + tab.title + (tab.server ? ' · '+tab.server.name : '')" @click="closeTab(tab.id)"><X :size="13" /></button></div></div>
+      <div class="tab-strip" role="tablist" aria-label="工具标签页"><div v-for="tab in tabs" :key="tab.id" class="tab-item" :class="{ active: activeTab === tab.id && page === 'workspace' }"><button role="tab" :aria-selected="activeTab === tab.id && page === 'workspace'" @click="reveal(tab)">{{ tab.title }}{{ tab.server ? ' · '+tab.server.name : '' }}{{ dirtyFiles.has(tab.id) ? ' *' : '' }}</button><button :aria-label="'关闭 ' + tab.title + (tab.server ? ' · '+tab.server.name : '')" @click="closeTab(tab.id)"><X :size="13" /></button></div></div>
       <div v-show="page === 'workspace'" class="workspace-stack"><section v-show="!activeTab" class="workspace-home"><div class="eyebrow">SERVER WORKSPACE</div><h1>选择服务器，开始工作。</h1><p>单击打开概览，双击进入 SSH；右键直接打开文件和监控。</p><div class="home-secondary"><button @click="openEditor()">添加服务器</button><button @click="migration.openImport()">导入连接包</button></div></section>
-      <template v-for="tab in tabs" :key="tab.id"><SchedulerPane v-if="tab.kind === 'schedule'" v-show="activeTab === tab.id" :task-id="tab.taskId" :snapshot="scheduleState" :servers="servers" :sessions="sessions" :models="cp.models" @changed="refreshSchedules" @open="openSchedule" @conversation="openRun"/><ServerOverview v-else-if="tab.kind === 'overview'" v-show="activeTab === tab.id" :server="servers.find(s => s.id === tab.server.id) || tab.server" :testing="testing" @open="openTool" @edit="openEditor" @test="checkConnection" @chat="server => newChat(server.id)" @migrate="server => migration.openExport([server.id])" /><TerminalPane v-else-if="tab.kind === 'ssh'" v-show="activeTab === tab.id" :server="tab.server" :active="page === 'workspace' && activeTab === tab.id && !expanded && (windowWidth >= 980 || !copilot)" /><FilesPane v-else-if="tab.kind === 'files'" v-show="activeTab === tab.id" :server="tab.server" :initial-path="tab.path" @ask="ask" /><BandwidthPane v-else v-show="activeTab === tab.id" :server="tab.server" :active="page === 'workspace' && activeTab === tab.id && !expanded && (windowWidth >= 980 || !copilot)" @ask="ask" /></template></div>
+      <template v-for="tab in tabs" :key="tab.id"><SchedulerPane v-if="tab.kind === 'schedule'" v-show="activeTab === tab.id" :task-id="tab.taskId" :snapshot="scheduleState" :servers="servers" :sessions="sessions" :models="cp.models" @changed="refreshSchedules" @open="openSchedule" @conversation="openRun"/><ServerOverview v-else-if="tab.kind === 'overview'" v-show="activeTab === tab.id" :server="servers.find(s => s.id === tab.server.id) || tab.server" :testing="testing" @open="openTool" @edit="openEditor" @test="checkConnection" @chat="server => newChat(server.id)" @migrate="server => migration.openExport([server.id])" /><TerminalPane v-else-if="tab.kind === 'ssh'" v-show="activeTab === tab.id" :server="tab.server" :active="page === 'workspace' && activeTab === tab.id && !expanded && (windowWidth >= 980 || !copilot)" /><FilesPane v-else-if="tab.kind === 'files'" v-show="activeTab === tab.id" :ref="pane => registerFilePane(tab.id, pane)" :server="tab.server" :initial-path="tab.path" @dirty="setFileDirty(tab.id, $event)" @ask="ask" /><MonitorPane v-else v-show="activeTab === tab.id" :server="tab.server" :active="page === 'workspace' && activeTab === tab.id && !expanded && (windowWidth >= 980 || !copilot)" @ask="ask" /></template></div>
       <section v-if="page === 'settings'" class="settings-page">
         <div class="eyebrow">ENGINE / LOCAL RUNTIME</div><h1>运行时设置</h1><p>打开客户端时自动启动 Codex 并读取已有登录状态，关闭窗口后保留托盘运行；选择“退出 ServerLoom”才会停止。</p>
         <UpdateSettings :state="updateState" @action="updateAction"/>
