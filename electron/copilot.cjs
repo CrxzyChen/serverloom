@@ -6,14 +6,15 @@ function validateSettings(value, models) {
  if(!model.supportedReasoningEfforts.some(e=>e.reasoningEffort===effort))throw new Error('该模型不支持所选推理强度')
  if(!['default','plan'].includes(value.mode))throw new Error('模式无效')
  const { permissionMode = 'default' } = value
- if (!['default', 'approval', 'readonly'].includes(permissionMode)) throw new Error('权限模式无效')
+ if (!['default', 'approval', 'readonly', 'full'].includes(permissionMode)) throw new Error('权限模式无效')
  return {model:model.model,effort,mode:value.mode,permissionMode}
 }
 function turnOptions(settings) {
+ const permissionMode = settings.mode === 'plan' ? 'readonly' : settings.permissionMode
  return {
   model: settings.model, effort: settings.effort,
-  approvalPolicy: settings.mode === 'plan' || settings.permissionMode === 'readonly' ? 'never' : 'untrusted',
-  sandboxPolicy: { type: 'readOnly', networkAccess: false },
+  approvalPolicy: ['readonly', 'full'].includes(permissionMode) ? 'never' : 'untrusted',
+  sandboxPolicy: permissionMode === 'full' ? { type: 'dangerFullAccess' } : { type: 'readOnly', networkAccess: false },
   collaborationMode: { mode: settings.mode, settings: { model: settings.model, reasoning_effort: settings.effort, developer_instructions: null } }
  }
 }

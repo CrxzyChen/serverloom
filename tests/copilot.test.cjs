@@ -34,10 +34,21 @@ test('turns apply their own permission mode without rewriting a conversation pre
  assert.equal((await cp.snapshot('chat')).settings.permissionMode, 'approval')
  assert.equal((await cp.resolveSettings('old')).permissionMode, 'default')
  await assert.rejects(cp.settings('chat', {...legacy, permissionMode: 'unknown'}), /权限模式/)
- for (const [permissionMode, policy] of [['readonly','never'], ['approval','untrusted'], ['default','untrusted']]) {
+ const readOnly = {type: 'readOnly', networkAccess: false}
+ for (const [permissionMode, policy] of [['readonly','never'], ['approval','untrusted'], ['default','untrusted'], ['full','never']]) {
   const options = turnOptions({...legacy, permissionMode})
   assert.equal(options.approvalPolicy, policy)
-  assert.deepEqual(options.sandboxPolicy, {type: 'readOnly', networkAccess: false})
-  assert.equal(turnOptions({...legacy, mode:'plan', permissionMode}).approvalPolicy, 'never')
+  assert.deepEqual(options.sandboxPolicy, permissionMode === 'full' ? {type: 'dangerFullAccess'} : readOnly)
+  const plan = turnOptions({...legacy, mode:'plan', permissionMode})
+  assert.equal(plan.approvalPolicy, 'never')
+  assert.deepEqual(plan.sandboxPolicy, readOnly)
  }
+ await cp.settings('chat', {...legacy, permissionMode: 'full'})
+ assert.equal((await cp.resolveSettings('chat')).permissionMode, 'full')
+ for (const scheduledMode of ['readonly', 'approval']) {
+  const scheduled = await cp.resolveSettings('chat', undefined, scheduledMode)
+  assert.equal(scheduled.permissionMode, scheduledMode)
+  assert.deepEqual(turnOptions(scheduled).sandboxPolicy, readOnly)
+ }
+ assert.equal((await cp.snapshot('chat')).settings.permissionMode, 'full')
 })

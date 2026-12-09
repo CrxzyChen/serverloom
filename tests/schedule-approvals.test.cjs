@@ -29,8 +29,10 @@ test('manual permissions restrict remote commands, client writes and schedule ch
  for (const tool of [change.tool, 'servers_exec', 'servers_select_private_key', 'servers_open_panel', 'schedules_save', 'schedules_run']) {
   await assert.rejects(guard.check(run, {...change, tool}, signal), /只读/)
  }
- run.permissionMode = 'default'
- await guard.check(run, change, signal)
+ for (const mode of ['default', 'full']) {
+  run.permissionMode = mode
+  await guard.check(run, change, signal)
+ }
  assert.equal(events.length, 0)
  run.permissionMode = 'approval'
  const pending = guard.check(run, change, signal)
@@ -43,7 +45,7 @@ test('manual permissions restrict remote commands, client writes and schedule ch
  assert.notEqual(events.at(-1).id, approval.id)
  guard.answer(events.at(-1).id, 'decline')
  await assert.rejects(next, /拒绝/)
- run.permissionMode = 'default'
+ run.permissionMode = 'full'
  run.task = {serverIds:['home'], operations:'readonly'}
  await assert.rejects(guard.check(run, {...change, arguments:{id:'home'}}, signal), /只读/)
 })

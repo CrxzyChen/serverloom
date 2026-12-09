@@ -217,7 +217,8 @@ if (primaryInstance) app.whenReady().then(async () => {
       if (value.serverId && !server) throw new Error('服务器不存在')
       const key = value.conversationId || server?.id || 'general'
       if (typeof key !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(key)) throw new Error('会话 ID 无效')
-      const settings = await copilot.resolveSettings(key, value.settings, run.task?.operations)
+      const scheduledPermission = run.task?.operations === 'approval' ? 'approval' : 'readonly'
+      const settings = await copilot.resolveSettings(key, value.settings, run.task ? scheduledPermission : undefined)
       const options = turnOptions(settings)
       const attachmentIds = value.attachments || []
       const extraInputs = await attachments.inputs(key, attachmentIds, copilot.models.find(m => m.model === settings.model))

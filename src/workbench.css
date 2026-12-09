@@ -101,6 +101,7 @@
 @container copilot (max-width: 410px){.compose-option .option-label{display:none}.model-option{flex:0 0 auto}.compose-option{width:29px!important;justify-content:center}.composer-options{gap:7px}.model-menu{right:auto;left:-75px}.composer-menu{max-width:calc(100cqw - 32px)}}
 .permission-title{display:flex;align-items:center;justify-content:space-between;width:100%;font-weight:600}
 .permission-title svg{color:var(--accent)}
+.permission-full{color:var(--warning)}
 .permission-note{display:block;padding:6px 8px 9px;border-bottom:1px solid var(--line)}
 @container copilot (max-width: 410px){
   .composer-options{position:relative}

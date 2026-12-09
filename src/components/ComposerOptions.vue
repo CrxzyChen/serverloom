@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, ref } from 'vue'
-import { Plus, Bot, ListChecks, Cpu, Brain, ChevronDown, RefreshCw, Shield, ShieldCheck, LockKeyhole, Check } from 'lucide-vue-next'
+import { Plus, Bot, ListChecks, Cpu, Brain, ChevronDown, RefreshCw, Shield, ShieldCheck, ShieldAlert, LockKeyhole, Check } from 'lucide-vue-next'
 const props=defineProps({settings:Object,models:Array,modes:Array,loading:Boolean,error:String,saving:Boolean,attaching:Boolean})
 const emit=defineEmits(['settings','refresh','attach'])
 const menu=ref('')
@@ -10,8 +10,12 @@ const permissionModes = [
   { value: 'default', label: '标准权限', icon: Shield, description: '服务器和定时任务工具可直接运行。Codex 发起的本机审批需确认。' },
   { value: 'approval', label: '逐次审批', icon: ShieldCheck, description: '固定只读检查直接运行。执行远程命令、更改配置等操作需逐次批准。' },
   { value: 'readonly', label: '只读检查', icon: LockKeyhole, description: '仅允许检查连接、硬件等固定查询。禁止任意远程命令和本机提权。' },
+  { value: 'full', label: '完全访问权限', icon: ShieldAlert, description: '使用当前 Windows 账户的文件和网络权限运行本机操作，关闭沙箱及逐次审批。' },
 ]
 const permission = computed(() => permissionModes.find(option => option.value === props.settings.permissionMode) || permissionModes[0])
+const permissionTitle = computed(() => props.settings.mode === 'plan'
+  ? `权限模式 · ${permission.value.label}（Agent 生效，Plan 只读）`
+  : `权限模式 · ${permission.value.label}`)
 const model=computed(()=>props.models.find(m=>m.model===props.settings.model))
 const effortLabels={none:'无',minimal:'极低',low:'低',medium:'中',high:'高',xhigh:'更高',max:'最高',ultra:'Ultra'}
 function toggle(which){menu.value=menu.value===which?'':which}
@@ -49,9 +53,9 @@ function choosePermission(value) {
 <div class="option-anchor"><button type="button" class="compose-option" :aria-expanded="menu==='mode'" aria-label="选择工作模式" :title="settings.mode==='plan'?'Plan · 规划模式':'Agent · 执行模式'" :disabled="saving||!models.length" @click="toggle('mode')"><ListChecks v-if="settings.mode==='plan'" :size="15"/><Bot v-else :size="15"/><span class="option-label">{{ settings.mode==='plan'?'Plan':'Agent' }}</span><ChevronDown class="option-chevron" :size="11"/></button><div v-if="menu==='mode'" class="composer-menu" role="menu"><button v-for="mode in modes" :key="mode.mode" type="button" role="menuitemradio" :aria-checked="settings.mode===mode.mode" @click="choose({mode:mode.mode})">{{ mode.mode==='plan'?'Plan · 先研究并制定计划':'Agent · 执行任务' }}</button></div></div>
 <div class="option-anchor permission-option" @focusout="event => { if (menu === 'permission' && !event.currentTarget.contains(event.relatedTarget)) menu = '' }">
   <button ref="permissionButton" type="button" class="compose-option" aria-label="选择权限模式" aria-haspopup="menu"
-    :aria-expanded="menu === 'permission'" :title="'权限模式 · ' + permission.label" :disabled="saving || !model"
+    :aria-expanded="menu === 'permission'" :title="permissionTitle" :disabled="saving || !model"
     @click="menu === 'permission' ? closePermissions() : openPermissions()" @keydown.down.prevent="openPermissions" @keydown.up.prevent="openPermissions">
-    <component :is="permission.icon" :size="15"/><span class="option-label">{{ permission.label }}</span><ChevronDown class="option-chevron" :size="11"/>
+    <component :is="permission.icon" :size="15" :class="{ 'permission-full': permission.value === 'full' && settings.mode !== 'plan' }"/><span class="option-label">{{ permission.label }}</span><ChevronDown class="option-chevron" :size="11"/>
   </button>
   <div v-if="menu === 'permission'" ref="permissionMenu" class="composer-menu permission-menu" role="menu" aria-label="权限模式" @keydown="permissionKey">
     <small v-if="settings.mode === 'plan'" class="permission-note">Plan 仅执行只读检查。所选权限在 Agent 模式下生效。</small>

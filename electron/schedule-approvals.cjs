@@ -9,7 +9,7 @@ class ScheduleApprovals {
       if (params.tool !== 'servers_list' && params.tool !== 'schedules_list' && !task.serverIds.includes(params.arguments?.id)) throw new Error('此服务器不在定时任务授权范围内')
     }
     const operations = task ? task.operations : run?.permissionMode ?? 'default'
-    if (READONLY.has(params.tool) || (!task && operations === 'default')) return
+    if (READONLY.has(params.tool) || (!task && ['default', 'full'].includes(operations))) return
     if (operations === 'readonly') throw new Error('此任务仅允许固定只读检查；任意命令及修改不在授权范围内')
     if (operations !== 'approval') throw new Error('权限模式无效')
     signal.throwIfAborted()

@@ -26,6 +26,7 @@ try{
    if(method==='thread/read')return{thread:{turns:[]}}
    if(method==='thread/goal/get')return{goal:null}
    if(method==='turn/start'){
+    global.lastTurnPermissions = { sandbox: p.sandboxPolicy, approval: p.approvalPolicy }
     const turnId=randomUUID(),threadId=p.threadId;global.testRuntime=this;this.currentTurn={threadId,turnId};this.emit('event',{method:'turn/started',params:{threadId,turn:{id:turnId}}})
     setTimeout(async()=>{const controller=new AbortController(),key=randomUUID();this.toolCalls.set(key,{controller,threadId,turnId})
      try{if(!p.input[0].text.startsWith('MANUAL_TEST')){
@@ -141,6 +142,16 @@ try{
  assert.equal(await app.evaluate(()=>global.testCalls),3)
  await until(page,async()=>(await window.servers.schedulerSnapshot()).runs.at(-1)?.status==='completed')
  await permissions.click()
+ await page.getByRole('menuitemradio',{name:/^完全访问权限/}).click()
+ await input.fill('MOCK_FULL_ACCESS_COMMAND')
+ await send.click()
+ await until(page,async()=>{
+  const run = (await window.servers.schedulerSnapshot()).runs.at(-1)
+  return run?.name === 'MOCK_FULL_ACCESS_COMMAND' && run.status === 'completed'
+ })
+ assert.deepEqual(await app.evaluate(()=>global.lastTurnPermissions),{sandbox:{type:'dangerFullAccess'},approval:'never'})
+ assert.equal(await cards.count(),0);assert.equal(await app.evaluate(()=>global.testCalls),4)
+ await permissions.click()
  await page.getByRole('menuitemradio',{name:/^只读检查/}).click()
  await input.fill('MOCK_READONLY_COMMAND')
  await send.click()
@@ -148,7 +159,8 @@ try{
  const readonlyRun=await page.evaluate(async()=>(await window.servers.schedulerSnapshot()).runs.at(-1))
  assert.equal(readonlyRun.conversationId,approvedRun.conversationId)
  assert.equal(readonlyRun.value.settings.permissionMode,'readonly');assert.match(readonlyRun.error,/只读/)
- assert.equal(await cards.count(),0);assert.equal(await app.evaluate(()=>global.testCalls),3)
+ assert.equal(await cards.count(),0);assert.equal(await app.evaluate(()=>global.testCalls),4)
+ assert.deepEqual(await app.evaluate(()=>global.lastTurnPermissions),{sandbox:{type:'readOnly',networkAccess:false},approval:'never'})
  await page.evaluate(id=>window.servers.runSchedule(id),task.id)
  await until(page,async()=>(await window.servers.schedulerSnapshot()).runs.at(-1)?.status==='waiting')
  await app.evaluate(({dialog})=>{global.quitChoice=0;dialog.showMessageBox=async(_,options)=>{global.quitMessage=options.message;return{response:global.quitChoice}}})
@@ -157,6 +169,6 @@ try{
  const persisted=JSON.parse(await readFile(resolve(data,'servers.json'),'utf8'));assert.equal(persisted.runs.at(-1).status,'interrupted')
  console.log('PASS quit confirmation cancels or stops active work and persists interruption')
  console.log('PASS renderer: concurrent native command/file and tool approvals, stale snapshots, chat switching, reload, accept/decline/cancel')
- console.log('PASS manual composer: approval waits before executing, readonly blocks the same command on the same thread')
+ console.log('PASS manual composer: approval waits, full access executes without approval, readonly restores the sandbox on the same thread')
  console.log('PASS simulated external turn: hidden approval, notification navigation, serial manual queue')
 }finally{if(!closed)await app.close()}
