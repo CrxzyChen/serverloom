@@ -5,16 +5,24 @@ const { join } = require('node:path')
 const { Rpc } = require('./rpc.cjs')
 class Runtime extends EventEmitter {
   constructor(directory, home) { super(); this.directory = directory; this.home = home; this.state = 'stopped'; this.approvals = new Map(); this.items = new Map(); this.toolCalls = new Map(); this.questions = new Map(); this.currentTurn = null }
-  cancelTools() { for (const controller of this.toolCalls.values()) controller.abort(); this.toolCalls.clear() }
+  cancelTools(turn) {
+    for (const [id, call] of this.toolCalls) {
+      if (turn && (call.threadId !== turn.threadId || call.turnId !== turn.turnId)) continue
+      call.controller.abort()
+      this.toolCalls.delete(id)
+    }
+  }
   async dispatchTool(message, rpc) {
-    const controller = new AbortController(); this.toolCalls.set(message.id, controller)
+    const controller = new AbortController()
+    const call = { threadId: message.params.threadId, turnId: message.params.turnId, controller }
+    this.toolCalls.set(message.id, call)
     let result
     try {
       if (!this.toolHandler) throw new Error('客户端工具不可用')
       const output = await this.toolHandler(message.params, controller.signal)
       result = { success: true, contentItems: [{ type: 'inputText', text: JSON.stringify(output) }] }
     } catch (error) { result = { success: false, contentItems: [{ type: 'inputText', text: JSON.stringify({ error: error.message }) }] } }
-    finally { this.toolCalls.delete(message.id) }
+    finally { if (this.toolCalls.get(message.id) === call) this.toolCalls.delete(message.id) }
     if (!rpc.closed && !controller.signal.aborted) rpc.send({ id: message.id, result })
   }
   status(state, detail = '') { this.state = state; this.detail = detail; this.emit('event', { method: 'runtime/status', params: { state, detail } }) }
@@ -43,13 +51,22 @@ class Runtime extends EventEmitter {
     })
     rpc.on('notification', message => {
       if (message.method === 'turn/started') this.currentTurn = { threadId: message.params.threadId, turnId: message.params.turn.id }
-      if (message.method === 'turn/completed') { this.currentTurn = null; for (const [id, q] of this.questions) if (q.params.turnId === message.params.turn.id) this.questions.delete(id) }
+      if (message.method === 'turn/completed') {
+        const turn = { threadId: message.params.threadId, turnId: message.params.turn.id }
+        if (this.currentTurn?.threadId === turn.threadId && this.currentTurn.turnId === turn.turnId) this.currentTurn = null
+        this.cancelTools(turn)
+        for (const requests of [this.questions, this.approvals]) {
+          for (const [id, request] of requests) {
+            if (request.params.threadId === message.params.threadId && request.params.turnId === message.params.turn.id) requests.delete(id)
+          }
+        }
+      }
       if (message.method === 'serverRequest/resolved') this.questions.delete(message.params.requestId)
       if (['item/started', 'item/completed'].includes(message.method) && message.params.item) {
         this.items.set(message.params.item.id, message.params.item)
         if (this.items.size > 500) this.items.delete(this.items.keys().next().value)
       }
-      if (message.method === 'serverRequest/resolved') { this.approvals.delete(message.params.requestId); this.toolCalls.get(message.params.requestId)?.abort() }
+      if (message.method === 'serverRequest/resolved') { this.approvals.delete(message.params.requestId); this.toolCalls.get(message.params.requestId)?.controller.abort() }
       this.emit('event', message)
     })
     rpc.on('protocolError', detail => this.emit('diagnostic', detail))
@@ -57,8 +74,9 @@ class Runtime extends EventEmitter {
       if (message.method === 'item/tool/requestUserInput') { this.questions.set(message.id, message); this.emit('event', message); return }
       if (message.method === 'item/tool/call') { void this.dispatchTool(message, rpc); return }
       if (['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(message.method)) {
-        this.approvals.set(message.id, message)
-        this.emit('event', { ...message, params: { ...message.params, item: this.items.get(message.params.itemId) } })
+        const request = { ...message, params: { ...message.params, item: this.items.get(message.params.itemId) } }
+        this.approvals.set(message.id, request)
+        this.emit('event', request)
       } else {
         rpc.send({ id: message.id, error: { code: -32601, message: 'This client does not support this interaction yet' } })
         this.emit('event', { method: 'runtime/unsupported', params: { method: message.method } })

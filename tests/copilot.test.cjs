@@ -18,3 +18,26 @@ test('queued attachments are hidden from drafts until canceled or failed',async(
  data.runs[0].status='failed'
  assert.deepEqual((await cp.snapshot('chat')).attachments,[{id:'locked'},{id:'draft'}])
 })
+test('turns apply their own permission mode without rewriting a conversation preference', async () => {
+ const {store, files} = await fixture()
+ const cp = new Copilot({questions: new Map()}, store, files)
+ cp.models = models
+ cp.modes = [{mode: 'default'}, {mode: 'plan'}]
+ const legacy = {model: 'one', mode: 'default', effort: 'low'}
+ await store.update(data => { data.copilotSessions = {old: {settings: legacy}} })
+ assert.equal((await cp.snapshot('old')).settings.permissionMode, 'default')
+ const queued = await cp.settings('chat', {...legacy, permissionMode: 'readonly'})
+ await cp.settings('chat', {...legacy, permissionMode: 'approval'})
+ assert.equal((await cp.settings('chat', legacy)).permissionMode, 'approval')
+ assert.equal((await cp.resolveSettings('chat', queued)).permissionMode, 'readonly')
+ assert.equal((await cp.resolveSettings('chat', undefined, 'readonly')).permissionMode, 'readonly')
+ assert.equal((await cp.snapshot('chat')).settings.permissionMode, 'approval')
+ assert.equal((await cp.resolveSettings('old')).permissionMode, 'default')
+ await assert.rejects(cp.settings('chat', {...legacy, permissionMode: 'unknown'}), /权限模式/)
+ for (const [permissionMode, policy] of [['readonly','never'], ['approval','untrusted'], ['default','untrusted']]) {
+  const options = turnOptions({...legacy, permissionMode})
+  assert.equal(options.approvalPolicy, policy)
+  assert.deepEqual(options.sandboxPolicy, {type: 'readOnly', networkAccess: false})
+  assert.equal(turnOptions({...legacy, mode:'plan', permissionMode}).approvalPolicy, 'never')
+ }
+})

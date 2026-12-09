@@ -74,3 +74,22 @@ test('cancel update hold resumes queue without changing persistent scheduler pau
   await scheduler.resumeAfterUpdate();assert.equal((await scheduler.snapshot()).paused,true)
   const run=await scheduler.manual({conversationId:'manual',text:'resume'});await until(async()=>(await scheduler.snapshot()).runs.find(r=>r.id===run.runId)?.status==='completed');await scheduler.shutdown()
 })
+test('manual jobs snapshot implicit permissions when queued', async () => {
+  const store = new MemoryStore({copilotSessions:{chat:{settings:{model:'one', mode:'default', permissionMode:'readonly'}}}})
+  let release
+  const executed = []
+  const scheduler = new Scheduler(store, async run => {
+    executed.push(run.value.settings.permissionMode)
+    if (executed.length === 1) await new Promise(resolve => { release = resolve })
+    return {text:'done'}
+  })
+  await scheduler.manual({conversationId:'chat', text:'first'})
+  await until(() => !!release)
+  await scheduler.manual({conversationId:'chat', text:'second'})
+  await scheduler.manual({conversationId:'chat', text:'third', settings:{model:'one', mode:'default', permissionMode:'approval'}})
+  await store.update(data => { data.copilotSessions.chat.settings.permissionMode = 'default' })
+  release()
+  await until(() => !scheduler.draining)
+  assert.deepEqual(executed, ['readonly', 'readonly', 'approval'])
+  await scheduler.shutdown()
+})

@@ -66,7 +66,17 @@ class Scheduler {
     this.assertAccepting()
     if (!value || typeof value.text !== 'string' || value.text.length > 30000 || (!value.text.trim() && !value.attachments?.length) || !/^[a-zA-Z0-9-]{1,64}$/.test(value.conversationId || '')) throw new Error('会话或任务内容无效')
     const r = { id: randomUUID(), source: 'manual', conversationId: value.conversationId, name: value.text.slice(0,100) || '附件', createdAt: iso(this.clock()), status: 'queued', value: structuredClone(value), result: '' }
-    await this.store.update(d => { this.assertAccepting(); d.runs ||= []; if (d.runs.filter(r => LIVE.has(r.status)).length >= 100) throw new Error('队列已满'); d.runs.push(r) }); this.changed(); void this.drain(); return { queued: true, runId: r.id }
+    await this.store.update(d => {
+      this.assertAccepting()
+      d.runs ||= []
+      if (d.runs.filter(r => LIVE.has(r.status)).length >= 100) throw new Error('队列已满')
+      const saved = d.copilotSessions?.[r.conversationId]?.settings
+      const selected = r.value.settings || saved
+      const {permissionMode = saved?.permissionMode ?? 'default'} = selected || {}
+      r.value.settings = { ...selected, permissionMode }
+      d.runs.push(r)
+    })
+    this.changed(); void this.drain(); return { queued: true, runId: r.id }
   }
   async tick() {
     if (this.stopping || this.updateHold || this.ticking) return

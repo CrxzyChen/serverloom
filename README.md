@@ -2,7 +2,7 @@
 
 **A desktop workspace for AI-assisted server operations.**
 
-ServerLoom brings your server inventory, SSH terminals, SFTP files, network monitoring and a Codex-powered Copilot into one Electron + Vue 3 app. The current development build is **0.11.0-alpha.4**, for Windows x64; published downloads are listed separately in Releases.
+ServerLoom brings your server inventory, SSH terminals, SFTP files, network monitoring and a Codex-powered Copilot into one Electron + Vue 3 app. The current development build is **0.11.0-alpha.5**, for Windows x64; published downloads are listed separately in Releases.
 
 > Alpha software: start with a non-production server. Remote commands run with the permissions of your SSH account. This is an independent project, not an official OpenAI product.
 
@@ -20,7 +20,7 @@ The release includes the public upstream Codex 0.173.0 runtime. Sign in with you
 - In-app updates: Stable/Alpha channels, download progress, restart coordination and preserved queued tasks. [Update behavior and publishing](docs/updates.md).
 - Open a UTF-8 text file up to 256 KiB in the SFTP file manager, choose **编辑**, and save to the server with **Ctrl+S**. A conflicting remote change leaves your draft open.
 - Server inventory, groups, direct SSH/SFTP/bandwidth tabs and encrypted connection export/import.
-- Independent Copilot panel with conversation history, Markdown, attachments, model/reasoning selectors and Agent/Plan modes.
+- Independent Copilot panel with conversation history, Markdown, attachments, model/reasoning selectors and Agent/Plan modes. Use the Composer's permissions menu to choose standard permissions, per-operation approval or fixed read-only checks for each conversation.
 - Native plan/goal status and account usage in the status bar, when supported by the runtime/account.
 - Local Scheduler: once, interval, daily or weekly, explicit timezone, skip/catch-up-once policy and run history.
 - One serial queue for manual and scheduled turns. Scheduled tasks can start a new conversation or resume an existing one.

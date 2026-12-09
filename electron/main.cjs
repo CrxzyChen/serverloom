@@ -72,12 +72,25 @@ if (primaryInstance) app.whenReady().then(async () => {
   tools.collector = collector
   tools.openPanel = params => window?.webContents.send('runtime:event', { method: 'workbench/openPanel', params })
   const scheduleApprovals = new ScheduleApprovals(event => { runtime.emit('event',event) })
+  let approvalRevision = 0
+  function approvalSnapshot() {
+    const requests = []
+    if (runtime.state === 'ready') {
+      for (const request of runtime.approvals.values()) {
+        const conversationId = [...threads].find(([, threadId]) => threadId === request.params.threadId)?.[0]
+        if (conversationId) requests.push({ ...request, conversationId })
+      }
+      for (const { event } of scheduleApprovals.pending.values()) requests.push(event)
+    }
+    return { revision: approvalRevision, requests }
+  }
   runtime.toolHandler = async (params, signal) => {
     if (![...threads.values()].includes(params.threadId)) throw new Error('未知会话，拒绝客户端工具调用')
     copilot.checkTool(params.threadId, params.tool)
     const run = scheduler?.current
-    if (!run || run.threadId !== params.threadId) throw new Error('工具调用不属于当前执行任务')
+    if (!run || run.threadId !== params.threadId || runtime.currentTurn?.threadId !== params.threadId || runtime.currentTurn.turnId !== params.turnId) throw new Error('工具调用不属于当前执行任务')
     await scheduleApprovals.check(run,params,signal)
+    signal.throwIfAborted()
     if(params.tool.startsWith('schedules_')) return executeScheduleTool(scheduler,params)
     const result = await tools.execute(params, signal)
     if (params.tool === 'servers_list') return { ...result, contextServerId: run.value?.serverId || (run.task?.serverIds?.length === 1 ? run.task.serverIds[0] : null), contextSource: '当前任务绑定的服务器；全局或多服务器任务为空' }
@@ -89,11 +102,16 @@ if (primaryInstance) app.whenReady().then(async () => {
     if (event.method === 'turn/started') active = { threadId: event.params.threadId, turnId: event.params.turn.id }
     if (event.method === 'turn/completed') { active = null; record({ kind: 'turn', title: '任务结束', detail: event.params.turn.status }) }
     if (event.method === 'item/completed' && event.params.item?.type === 'commandExecution') record({ kind: 'command', title: event.params.item.command, detail: event.params.item.status })
-    const conversationId = [...threads.entries()].find(([, id]) => id === event.params?.threadId)?.[0]
+    const conversationId = event.conversationId || [...threads.entries()].find(([, id]) => id === event.params?.threadId)?.[0]
     copilot.event(event, conversationId).catch(error => window?.webContents.send('runtime:event', { method: 'runtime/storageError', params: { message: error.message } }))
-    window?.webContents.send('runtime:event', { ...event, conversationId })
+    if (event.method.endsWith('/requestApproval') || ['serverRequest/resolved', 'turn/completed', 'runtime/status'].includes(event.method)) {
+      approvalRevision++
+      window?.webContents.send('runtime:event', { ...event, conversationId, approvalSnapshot: approvalSnapshot() })
+    } else {
+      window?.webContents.send('runtime:event', { ...event, conversationId })
+    }
   })
-  handle('data:load', async () => ({ ...await store.read(), runtime: { state: runtime.state, detail: runtime.detail || '' }, window: windowState() }))
+  handle('data:load', async () => ({ ...await store.read(), runtime: { state: runtime.state, detail: runtime.detail || '' }, window: windowState(), approvalSnapshot: approvalSnapshot() }))
   handle('window:control', action => {
     if (!['minimize', 'toggleMaximize', 'close'].includes(action)) throw new Error('不支持的窗口操作')
     if (action === 'minimize') window.minimize()
@@ -180,7 +198,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   handle('copilot:catalog', refresh => copilot.catalog(!!refresh))
   handle('copilot:limits', () => runtime.request('account/rateLimits/read', {}))
   handle('copilot:settings', value => copilot.settings(value.conversationId, value.settings))
-  handle('copilot:snapshot', async id => ({...await copilot.snapshot(id),approvals:[...runtime.approvals.values(),...[...scheduleApprovals.pending.values()].map(p=>p.event)]}))
+  handle('copilot:snapshot', async id => ({ ...await copilot.snapshot(id), approvals: approvalSnapshot().requests.filter(request => request.conversationId === id) }))
   handle('copilot:answer', value => runtime.answer(value.id, value.answers))
   handle('attachments:add', async value => {
     let files = value.files
@@ -199,7 +217,8 @@ if (primaryInstance) app.whenReady().then(async () => {
       if (value.serverId && !server) throw new Error('服务器不存在')
       const key = value.conversationId || server?.id || 'general'
       if (typeof key !== 'string' || !/^[a-zA-Z0-9-]{1,64}$/.test(key)) throw new Error('会话 ID 无效')
-      const settings = await copilot.resolveSettings(key, value.settings)
+      const settings = await copilot.resolveSettings(key, value.settings, run.task?.operations)
+      const options = turnOptions(settings)
       const attachmentIds = value.attachments || []
       const extraInputs = await attachments.inputs(key, attachmentIds, copilot.models.find(m => m.model === settings.model))
       const saved = (await store.read()).chatThreads?.[key]
@@ -208,17 +227,20 @@ if (primaryInstance) app.whenReady().then(async () => {
       if (!threadId) {
         const result = await runtime.request(saved ? 'thread/resume' : 'thread/start', {
           ...(saved ? { threadId: saved.threadId } : { dynamicTools: [...serverTools,...scheduleTools] }),
-          cwd: join(runtime.home, 'workspace'), approvalPolicy: 'untrusted', sandbox: 'read-only',
+          cwd: join(runtime.home, 'workspace'), approvalPolicy: options.approvalPolicy, sandbox: 'read-only',
           developerInstructions: instructions + '\n用户要求定时运行时使用 schedules 工具持久保存，不要仅口头承诺。后台任务严格遵守任务授权范围，任意命令需审批。' + (server ? '\n当前服务器台账：' + JSON.stringify(server) : '')
         })
         threadId = result.thread.id; threads.set(key, threadId)
         await store.update(data => { data.chatThreads ||= {}; data.chatThreads[key] = { threadId, serverId: server?.id || '' } })
       }
       signal?.throwIfAborted()
-      if (scheduler.current?.id === run.id) scheduler.current.threadId = threadId
+      if (scheduler.current?.id === run.id) {
+        scheduler.current.threadId = threadId
+        scheduler.current.permissionMode = settings.permissionMode
+      }
       copilot.threadModes.set(threadId, settings.mode)
       await record({ kind: 'task', title: value.text.slice(0, 120), detail: server?.name || '全局工作区' })
-      const result = await runtime.request('turn/start', { threadId, ...turnOptions(settings), input: [...(value.text.trim() ? [{ type: 'text', text: value.text, text_elements: [] }] : []), ...extraInputs] })
+      const result = await runtime.request('turn/start', { threadId, ...options, input: [...(value.text.trim() ? [{ type: 'text', text: value.text, text_elements: [] }] : []), ...extraInputs] })
       await attachments.markSent(key, attachmentIds).catch(error => window?.webContents.send('runtime:event', {method:'runtime/storageError',params:{message:error.message}}))
       return { threadId, turnId: result.turn.id, settings }
     } finally { sending = false }
@@ -286,7 +308,21 @@ if (primaryInstance) app.whenReady().then(async () => {
     tray.setContextMenu(Menu.buildFromTemplate([{label:'打开 ServerLoom',click:()=>{window?.show();window?.focus()}},{label:current?`当前任务：${current.name}`:'当前没有运行任务',enabled:false},{label:snap.paused?'恢复 Scheduler':'暂停 Scheduler',click:()=>scheduler.pause(!snap.paused)},{type:'separator'},{label:'退出 ServerLoom',click:()=>requestQuit()}]))
   }
   handle('runtime:interrupt', async () => { runtime.cancelTools(); if (active) await runtime.request('turn/interrupt', active) })
-  handle('runtime:approve', async value => { if(scheduleApprovals.pending.has(value.id)){scheduleApprovals.answer(value.id,value.decision);return}; const request = runtime.approvals.get(value.id); if(value.decision==='accept' && scheduler.current?.task?.operations==='readonly') throw new Error('此定时任务仅允许只读检查，不能批准命令或文件变更'); if (value.decision === 'accept' && copilot.threadModes.get(request?.params.threadId) === 'plan') throw new Error('Plan 模式不批准命令或文件变更，请切换 Agent'); runtime.approve(value.id, value.decision); await record({ kind: 'approval', title: '操作审批', detail: value.decision }) })
+  handle('runtime:approve', async value => {
+    if (scheduleApprovals.pending.has(value.id)) {
+      scheduleApprovals.answer(value.id, value.decision)
+    } else {
+      const request = runtime.approvals.get(value.id)
+      if (request && value.decision === 'accept') {
+        const run = scheduler.current
+        if (!run || run.threadId !== request.params.threadId || run.controller.signal.aborted) throw new Error('审批不属于当前执行任务')
+        if (run.permissionMode === 'readonly') throw new Error('只读模式不能批准命令或文件变更')
+        if (copilot.threadModes.get(run.threadId) === 'plan') throw new Error('Plan 模式不批准命令或文件变更，请切换 Agent')
+      }
+      runtime.approve(value.id, value.decision)
+    }
+    await record({ kind: 'approval', title: '操作审批', detail: value.decision })
+  })
   function createWindow() {
     window = new BrowserWindow({ show: !process.argv.includes('--hidden'), width: 1360, height: 900, minWidth: 880, minHeight: 640, frame: false, resizable: true, backgroundColor: '#0D1118', title: 'ServerLoom', icon: join(__dirname, '../resources/branding/servers.ico'), webPreferences: { preload: join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } })
     const publishWindowState = () => window?.webContents.send('runtime:event', { method: 'window/state', params: windowState() })

@@ -13,7 +13,8 @@ try{
  await app.evaluate(({Notification})=>{
   const require=process.getBuiltinModule('module').createRequire(process.cwd()+'/package.json')
   const {Runtime}=require(process.cwd()+'/electron/runtime.cjs'),{ServerTools}=require(process.cwd()+'/electron/server-tools.cjs'),{randomUUID}=require('node:crypto')
-  global.testCalls=0;global.testNotifications=[];Notification.prototype.show=function(){global.testNotifications.push(this)}
+  global.testCalls=0;global.testNotifications=[];let firstScheduledTurn=true
+  Notification.prototype.show=function(){global.testNotifications.push(this)}
   ServerTools.prototype.execute=async()=>{global.testCalls++;return{stdout:'MOCK_COMMAND_OK'}}
   const original=Runtime.prototype.request
   Runtime.prototype.request=async function(method,p){
@@ -25,13 +26,16 @@ try{
    if(method==='thread/read')return{thread:{turns:[]}}
    if(method==='thread/goal/get')return{goal:null}
    if(method==='turn/start'){
-    const turnId=randomUUID(),threadId=p.threadId;this.currentTurn={threadId,turnId};this.emit('event',{method:'turn/started',params:{threadId,turn:{id:turnId}}})
-    setTimeout(async()=>{const controller=new AbortController(),key=randomUUID();this.toolCalls.set(key,controller)
-     try{if(!p.input[0].text.startsWith('MANUAL_TEST'))await this.toolHandler({threadId,tool:'servers_exec',arguments:{id:global.testServer,command:'uptime',purpose:'mock approval test'}},controller.signal)
+    const turnId=randomUUID(),threadId=p.threadId;global.testRuntime=this;this.currentTurn={threadId,turnId};this.emit('event',{method:'turn/started',params:{threadId,turn:{id:turnId}}})
+    setTimeout(async()=>{const controller=new AbortController(),key=randomUUID();this.toolCalls.set(key,{controller,threadId,turnId})
+     try{if(!p.input[0].text.startsWith('MANUAL_TEST')){
+       const commands=firstScheduledTurn?['uptime','hostname']:['uptime'];firstScheduledTurn=false
+       await Promise.all(commands.map(command=>this.toolHandler({threadId,turnId,tool:'servers_exec',arguments:{id:global.testServer,command,purpose:'mock approval test'}},controller.signal)))
+      }
       if(controller.signal.aborted)return
       this.emit('event',{method:'item/completed',params:{threadId,item:{id:randomUUID(),type:'agentMessage',text:'MOCK_RESULT'}}})
       this.emit('event',{method:'turn/completed',params:{threadId,turn:{id:turnId,status:'completed'}}})
-     }catch(e){this.emit('event',{method:'turn/completed',params:{threadId,turn:{id:turnId,status:'failed',error:{message:e.message}}}})}finally{this.toolCalls.delete(key);this.currentTurn=null}
+     }catch(e){if(!controller.signal.aborted)this.emit('event',{method:'turn/completed',params:{threadId,turn:{id:turnId,status:'failed',error:{message:e.message}}}})}finally{this.toolCalls.delete(key);this.currentTurn=null}
     },20)
     return{turn:{id:turnId}}
    }
@@ -49,25 +53,102 @@ try{
  const manual=await page.evaluate(()=>window.servers.send({conversationId:'manual-test',text:'MANUAL_TEST'}))
  assert.equal((await page.evaluate(()=>window.servers.schedulerSnapshot())).runs[1].status,'queued')
  await until(page,async()=>{const s=await window.servers.schedulerSnapshot();return s.runs[0]?.status==='waiting'})
+ const cards=page.locator('.approval')
+ assert.equal(await cards.count(),0)
  await app.evaluate(()=>global.testNotifications.at(-1).emit('click'))
- await page.getByText('需要批准此操作',{exact:true}).waitFor()
+ const uptime=cards.filter({has:page.getByText('uptime',{exact:true})})
+ const hostname=cards.filter({has:page.getByText('hostname',{exact:true})})
+ await uptime.waitFor();await hostname.waitFor()
  await page.reload()
- await page.getByText('需要批准此操作',{exact:true}).waitFor()
+ await uptime.waitFor();await hostname.waitFor()
  await page.screenshot({path:'artifacts/scheduler-approval.png'})
- await page.getByRole('button',{name:'批准本次',exact:true}).click()
+ const stale=await page.evaluate(async()=>(await window.servers.load()).approvalSnapshot)
+ await uptime.getByRole('button',{name:'批准本次',exact:true}).click()
+ await uptime.waitFor({state:'detached'});await hostname.waitFor()
+ await app.evaluate(({BrowserWindow},snapshot)=>BrowserWindow.getAllWindows()[0].webContents.send('runtime:event',{method:'test/delayedSnapshot',approvalSnapshot:snapshot}),stale)
+ await page.getByRole('button',{name:'新建对话',exact:true}).click()
+ assert.equal(await cards.count(),0)
+ await app.evaluate(()=>global.testNotifications.at(-1).emit('click'))
+ await hostname.waitFor();assert.equal(await cards.count(),1)
+ // Feed native command/file requests through the same JSONL parser as the bundled app-server.
+ await app.evaluate(()=>{
+  const {rpc,currentTurn}=global.testRuntime
+  const ids=new Set([781,'mock-native-file'])
+  const send=rpc.send
+  global.nativeAnswers=[]
+  rpc.send=function(message){
+   if(!message.result||!ids.delete(message.id))return send.call(this,message)
+   global.nativeAnswers.push([message.id,message.result.decision])
+   if(!ids.size)rpc.send=send
+  }
+  const feed=message=>rpc.feed(JSON.stringify(message)+'\n')
+  const commandItem={id:'mock-command-item',type:'commandExecution',command:'echo native-approval'}
+  feed({method:'item/started',params:{...currentTurn,item:commandItem}})
+  feed({id:781,method:'item/commandExecution/requestApproval',params:{...currentTurn,itemId:commandItem.id}})
+  feed({id:'mock-native-file',method:'item/fileChange/requestApproval',params:{...currentTurn,itemId:'mock-file-item',reason:'mock file approval'}})
+ })
+ const command=cards.filter({hasText:'echo native-approval'}),file=cards.filter({hasText:'mock file approval'})
+ await command.getByRole('button',{name:'批准本次',exact:true}).click()
+ await command.waitFor({state:'detached'});await hostname.waitFor()
+ await file.getByRole('button',{name:'拒绝',exact:true}).click()
+ await file.waitFor({state:'detached'})
+ assert.deepEqual(await app.evaluate(()=>global.nativeAnswers),[[781,'accept'],['mock-native-file','decline']])
+ await hostname.getByRole('button',{name:'批准本次',exact:true}).click()
+ await cards.waitFor({state:'detached'})
  await until(page,async()=>(await window.servers.schedulerSnapshot()).runs.every(r=>r.status==='completed'))
- assert.equal(await app.evaluate(()=>global.testCalls),1)
+ assert.equal(await app.evaluate(()=>global.testCalls),2)
  await page.evaluate(id=>window.servers.runSchedule(id),task.id)
  await until(page,async()=>(await window.servers.schedulerSnapshot()).runs.at(-1)?.status==='waiting')
  await app.evaluate(()=>global.testNotifications.at(-1).emit('click'))
  await page.getByRole('button',{name:'拒绝',exact:true}).click()
+ await cards.waitFor({state:'detached'})
  await until(page,async()=>(await window.servers.schedulerSnapshot()).runs.at(-1)?.status==='failed')
- assert.equal(await app.evaluate(()=>global.testCalls),1)
+ assert.equal(await app.evaluate(()=>global.testCalls),2)
  await page.evaluate(id=>window.servers.runSchedule(id),task.id)
  await until(page,async()=>(await window.servers.schedulerSnapshot()).runs.at(-1)?.status==='waiting')
+ await app.evaluate(()=>global.testNotifications.at(-1).emit('click'))
+ await uptime.waitFor()
  await page.evaluate(async()=>{const s=await window.servers.schedulerSnapshot();await window.servers.cancelRun(s.runs.at(-1).id)})
+ await cards.waitFor({state:'detached'})
  await until(page,async()=>(await window.servers.schedulerSnapshot()).runs.at(-1)?.status==='interrupted')
- assert.equal(await app.evaluate(()=>global.testCalls),1)
+ assert.equal(await app.evaluate(()=>global.testCalls),2)
+ await page.getByRole('button',{name:'新建对话',exact:true}).click()
+ const permissions=page.getByRole('button',{name:'选择权限模式',exact:true})
+ const input=page.getByRole('textbox',{name:'发送给 Codex 的任务',exact:true})
+ const send=page.getByRole('button',{name:'发送任务',exact:true})
+ await permissions.click()
+ await page.getByRole('menuitemradio',{name:/^逐次审批/}).click()
+ await input.fill('MOCK_APPROVED_COMMAND')
+ await send.click()
+ await uptime.waitFor()
+ assert.equal(await app.evaluate(()=>global.testCalls),2)
+ await uptime.getByRole('button',{name:'批准本次',exact:true}).click()
+ await cards.waitFor({state:'detached'})
+ await until(page,async()=>(await window.servers.schedulerSnapshot()).runs.at(-1)?.status==='completed')
+ const approvedRun=await page.evaluate(async()=>(await window.servers.schedulerSnapshot()).runs.at(-1))
+ assert.equal(approvedRun.source,'manual');assert.equal(approvedRun.value.settings.permissionMode,'approval')
+ assert.equal(await app.evaluate(()=>global.testCalls),3)
+ await input.fill('MOCK_TURN_ENDS_BEFORE_DECISION')
+ await send.click()
+ await uptime.waitFor()
+ const expiredId=await page.evaluate(async()=>(await window.servers.load()).approvalSnapshot.requests[0].id)
+ await app.evaluate(()=>{
+  const {rpc,currentTurn}=global.testRuntime
+  rpc.feed(JSON.stringify({method:'turn/completed',params:{threadId:currentTurn.threadId,turn:{id:currentTurn.turnId,status:'completed'}}})+'\n')
+ })
+ await cards.waitFor({state:'detached'})
+ await assert.rejects(page.evaluate(id=>window.servers.approve(id,'accept'),expiredId),/审批已失效/)
+ assert.equal(await app.evaluate(()=>global.testCalls),3)
+ await until(page,async()=>(await window.servers.schedulerSnapshot()).runs.at(-1)?.status==='completed')
+ await permissions.click()
+ await page.getByRole('menuitemradio',{name:/^只读检查/}).click()
+ await input.fill('MOCK_READONLY_COMMAND')
+ await send.click()
+ await until(page,async()=>(await window.servers.schedulerSnapshot()).runs.at(-1)?.status==='failed')
+ const readonlyRun=await page.evaluate(async()=>(await window.servers.schedulerSnapshot()).runs.at(-1))
+ assert.equal(readonlyRun.conversationId,approvedRun.conversationId)
+ assert.equal(readonlyRun.value.settings.permissionMode,'readonly');assert.match(readonlyRun.error,/只读/)
+ assert.equal(await cards.count(),0);assert.equal(await app.evaluate(()=>global.testCalls),3)
  await page.evaluate(id=>window.servers.runSchedule(id),task.id)
  await until(page,async()=>(await window.servers.schedulerSnapshot()).runs.at(-1)?.status==='waiting')
  await app.evaluate(({dialog})=>{global.quitChoice=0;dialog.showMessageBox=async(_,options)=>{global.quitMessage=options.message;return{response:global.quitChoice}}})
@@ -75,5 +156,7 @@ try{
  await app.evaluate(()=>{global.quitChoice=1});const exit=app.waitForEvent('close');await page.evaluate(()=>window.servers.quit()).catch(()=>{});await exit;closed=true
  const persisted=JSON.parse(await readFile(resolve(data,'servers.json'),'utf8'));assert.equal(persisted.runs.at(-1).status,'interrupted')
  console.log('PASS quit confirmation cancels or stops active work and persists interruption')
- console.log('PASS simulated external turn: hidden approval, notification navigation, reload recovery, accept/decline/cancel, serial manual queue')
+ console.log('PASS renderer: concurrent native command/file and tool approvals, stale snapshots, chat switching, reload, accept/decline/cancel')
+ console.log('PASS manual composer: approval waits before executing, readonly blocks the same command on the same thread')
+ console.log('PASS simulated external turn: hidden approval, notification navigation, serial manual queue')
 }finally{if(!closed)await app.close()}

@@ -2,19 +2,46 @@ import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 export function useCopilot(api, sessions, conversationId, runtimeState, reportError) {
  const models=ref([]), modes=ref([]), catalogError=ref(''), loading=ref(false), saving=ref(false), attaching=ref(false), states=ref({}), limits=ref(null), limitsError=ref(''), limitsAt=ref(null), limitsLoading=ref(false), preview=ref(null)
  const session=computed(()=>sessions.value.find(s=>s.id===conversationId.value)), state=computed(()=>states.value[conversationId.value]||{}), attachments=computed(()=>state.value.attachments||[])
- const settings=computed(()=>session.value?.settings||{model:'',effort:'',mode:'default'})
+ const settings = computed(() => {
+  const fallback = models.value.find(m => m.isDefault) || models.value[0]
+  return { model: fallback?.model || '', effort: fallback?.defaultReasoningEffort || '', mode: 'default', permissionMode: 'default', ...session.value?.settings }
+ })
  const model=computed(()=>models.value.find(m=>m.model===settings.value.model))
- let catalogPromise, limitsPromise, limitTimer
+ let catalogPromise, limitsPromise, limitTimer, savingSession
+ const settingsRevision = new Map()
  function setState(id,patch){states.value[id]={...states.value[id],...patch}}
  async function catalog(refresh=false) {
   if(!api||runtimeState.value!=='ready')return
   if(catalogPromise)return catalogPromise
   loading.value=true;catalogError.value=''
-  catalogPromise=(async()=>{try{const data=await api.catalog(refresh);models.value=data.models;modes.value=data.modes;const chosen=data.models.find(m=>m.isDefault)||data.models[0];if(session.value&&!session.value.settings&&chosen){session.value.settings={model:chosen.model,effort:chosen.defaultReasoningEffort,mode:'default'}}}catch(e){catalogError.value=e.message}finally{loading.value=false;catalogPromise=null}})();return catalogPromise
+  catalogPromise=(async()=>{try{const data=await api.catalog(refresh);models.value=data.models;modes.value=data.modes}catch(e){catalogError.value=e.message}finally{loading.value=false;catalogPromise=null}})();return catalogPromise
  }
  async function refreshLimits(){if(!api||runtimeState.value!=='ready')return;if(limitsPromise)return limitsPromise;limitsLoading.value=true;limitsPromise=(async()=>{try{limits.value=await api.limits();limitsAt.value=Date.now();limitsError.value=''}catch(e){limitsError.value=e.message}finally{limitsLoading.value=false;limitsPromise=null}})();return limitsPromise}
- async function restore(id=conversationId.value){if(!api||!id)return;try{const snapshot=await api.copilotSnapshot(id);setState(id,snapshot);const s=sessions.value.find(s=>s.id===id);if(s&&snapshot.settings&&!saving.value)s.settings=snapshot.settings}catch(e){setState(id,{restoreError:e.message})}}
- async function changeSettings(patch){const id=conversationId.value,s=session.value;if(!s||saving.value)return;const next={...settings.value,...patch};const m=models.value.find(m=>m.model===next.model);if(m&&!m.supportedReasoningEfforts.some(e=>e.reasoningEffort===next.effort))next.effort=m.defaultReasoningEffort;saving.value=true;try{s.settings=await api.saveCopilotSettings({conversationId:id,settings:next})}catch(e){reportError(e.message)}finally{saving.value=false}}
+ async function restore(id = conversationId.value) {
+  if (!api || !id) return
+  const revision = settingsRevision.get(id)
+  try {
+   const snapshot = await api.copilotSnapshot(id)
+   setState(id, snapshot)
+   const target = sessions.value.find(s => s.id === id)
+   if (target && snapshot.settings && savingSession !== id && revision === settingsRevision.get(id)) target.settings = snapshot.settings
+  } catch (e) { setState(id, {restoreError: e.message}) }
+ }
+ async function changeSettings(patch) {
+  const id = conversationId.value, target = session.value
+  if (!target || saving.value) return
+  const { model, effort, mode } = settings.value
+  const next = {model, effort, mode, ...patch}
+  const selectedModel = models.value.find(m => m.model === next.model)
+  if (selectedModel && !selectedModel.supportedReasoningEfforts.some(e => e.reasoningEffort === next.effort)) next.effort = selectedModel.defaultReasoningEffort
+  savingSession = id
+  saving.value = true
+  try {
+   target.settings = await api.saveCopilotSettings({conversationId: id, settings: next})
+   settingsRevision.set(id, (settingsRevision.get(id) || 0) + 1)
+  } catch (e) { reportError(e.message) }
+  finally { savingSession = null; saving.value = false }
+ }
  async function add(files){if(attaching.value)return;const id=conversationId.value;attaching.value=true;try{const result=await api.addAttachments(id,files);setState(id,{attachments:[...(states.value[id]?.attachments||[]),...result]})}catch(e){reportError(e.message)}finally{attaching.value=false}}
  async function drop(event){event.preventDefault();const files=[...(event.dataTransfer?.files||[])];if(files.length)await add(files)}
  async function paste(event){const image=[...(event.clipboardData?.items||[])].find(i=>i.type.startsWith('image/'));if(!image)return;event.preventDefault();if(attaching.value)return;const id=conversationId.value;attaching.value=true;try{const file=image.getAsFile();if(file.size>20*1024*1024)throw new Error('图片不能超过 20 MiB');const bytes=new Uint8Array(await file.arrayBuffer());let text='';for(let i=0;i<bytes.length;i+=8192)text+=String.fromCharCode(...bytes.subarray(i,i+8192));const result=await api.pasteAttachment(id,btoa(text));setState(id,{attachments:[...(states.value[id]?.attachments||[]),...result]})}catch(e){reportError(e.message)}finally{attaching.value=false}}
@@ -36,7 +63,7 @@ export function useCopilot(api, sessions, conversationId, runtimeState, reportEr
   if(method==='turn/completed'){setState(id,{running:false,questions:[]});refreshLimits()}
   if(method==='model/rerouted')reportError(`运行时将本次模型从 ${p.fromModel} 调整为 ${p.toModel}：${p.reason}`)
  }
- watch(conversationId,async id=>{await restore(id);if(models.value.length&&!session.value?.settings){const m=models.value.find(m=>m.isDefault)||models.value[0];session.value.settings={model:m.model,effort:m.defaultReasoningEffort,mode:'default'}}})
+ watch(conversationId, id => restore(id))
  watch(runtimeState,async value=>{if(value==='ready'){await Promise.allSettled([catalog(true),refreshLimits(),restore()])}else{for(const [id,s]of Object.entries(states.value))setState(id,{running:false,questions:[]});catalogError.value='运行时尚未就绪'}})
  onMounted(()=>{restore();if(runtimeState.value==='ready'){catalog();refreshLimits()}});onUnmounted(()=>clearTimeout(limitTimer))
  return {models,modes,catalogError,loading,saving,attaching,settings,model,state,attachments,limits,limitsError,limitsAt,limitsLoading,preview,catalog,refreshLimits,restore,changeSettings,add,drop,paste,remove,view,answer,event,setState}

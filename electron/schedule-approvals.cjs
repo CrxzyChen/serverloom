@@ -3,11 +3,15 @@ const READONLY = new Set(['servers_monitor_query','servers_list','servers_test_c
 class ScheduleApprovals {
   constructor(emit){this.emit=emit;this.pending=new Map()}
   async check(run,params,signal){
-    if(!run?.task)return
-    if(params.tool.startsWith('schedules_') && params.tool!=='schedules_list')throw new Error('后台任务不能自行修改或创建定时任务')
-    if(params.tool!=='servers_list' && params.tool!=='schedules_list' && !run.task.serverIds.includes(params.arguments?.id))throw new Error('此服务器不在定时任务授权范围内')
-    if(READONLY.has(params.tool))return
-    if(run.task.operations==='readonly')throw new Error('此任务仅允许固定只读检查；任意命令及修改不在授权范围内')
+    const task = run?.task
+    if (task) {
+      if (params.tool.startsWith('schedules_') && params.tool !== 'schedules_list') throw new Error('后台任务不能自行修改或创建定时任务')
+      if (params.tool !== 'servers_list' && params.tool !== 'schedules_list' && !task.serverIds.includes(params.arguments?.id)) throw new Error('此服务器不在定时任务授权范围内')
+    }
+    const operations = task ? task.operations : run?.permissionMode ?? 'default'
+    if (READONLY.has(params.tool) || (!task && operations === 'default')) return
+    if (operations === 'readonly') throw new Error('此任务仅允许固定只读检查；任意命令及修改不在授权范围内')
+    if (operations !== 'approval') throw new Error('权限模式无效')
     signal.throwIfAborted()
     await new Promise((resolve,reject)=>{
       const id=`scheduled-${randomUUID()}`, event={id,method:'scheduler/tool/requestApproval',conversationId:run.conversationId,params:{threadId:params.threadId,tool:params.tool,arguments:params.arguments,runId:run.id}}

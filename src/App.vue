@@ -26,7 +26,18 @@ const scheduleState=ref({tasks:[],runs:[],paused:false,current:null}), desktop=r
 async function refreshSchedules(){scheduleState.value=await api.schedulerSnapshot();for(const r of scheduleState.value.runs){if(r.source==='manual'&&['failed','interrupted'].includes(r.status)){const m=messages.value.findLast(m=>m.role==='user'&&m.conversationId===r.conversationId);if(m&&!m.failed){m.failed=true;if(r.conversationId===conversationId.value)error.value=r.error}}}for(const tab of tabs.value){if(tab.kind==='schedule')tab.title=scheduleState.value.tasks.find(t=>t.id===tab.taskId)?.name||'新建定时任务'}}
 async function saveDesktop(){await perform(async()=>{try{desktop.value=await api.desktopSettings({...desktop.value})}catch(e){desktop.value=await api.desktopSettings();throw e}})}
 async function openSchedule(id='new'){if(id!=='new')await refreshSchedules();let tab=tabs.value.find(t=>t.kind==='schedule'&&t.taskId===id);if(!tab&&id!=='new'){tab=tabs.value.find(t=>t.kind==='schedule'&&t.taskId==='new');if(tab){tab.taskId=id;tab.title=scheduleState.value.tasks.find(t=>t.id===id)?.name||'定时任务'}}if(!tab){tab={id:crypto.randomUUID(),kind:'schedule',taskId:id,title:scheduleState.value.tasks.find(t=>t.id===id)?.name||'新建定时任务'};tabs.value.push(tab)};reveal(tab)}
-async function openRun(run){let s=sessions.value.find(s=>s.id===run.conversationId);if(!s){s={id:run.conversationId,title:run.name,serverId:run.task?.serverIds?.length===1?run.task.serverIds[0]:'',updatedAt:Date.now(),draft:''};sessions.value.unshift(s)};switchChat(s.id);copilot.value=true;await cp.restore(s.id);const restored=await api.copilotSnapshot(s.id);approvals.value=restored.approvals||[];if(run.result&&!messages.value.some(m=>m.id==='run-'+run.id))messages.value.push({id:'run-'+run.id,role:'assistant',text:run.result,conversationId:s.id});}
+function openRun(run) {
+  const id = run.conversationId
+  if (!sessions.value.some(session => session.id === id)) {
+    sessions.value.unshift({ id, title: run.name, serverId: run.task?.serverIds?.length === 1 ? run.task.serverIds[0] : '', updatedAt: Date.now(), draft: '' })
+  }
+  if (conversationId.value === id) void cp.restore(id)
+  switchChat(id)
+  copilot.value = true
+  if (run.result && !messages.value.some(message => message.id === 'run-' + run.id)) {
+    messages.value.push({ id: 'run-' + run.id, role: 'assistant', text: run.result, conversationId: id })
+  }
+}
 const ownRun=computed(()=>scheduleState.value.runs.find(r=>r.conversationId===conversationId.value&&['queued','running','waiting'].includes(r.status)))
 watch(scheduleState,()=>{const r=scheduleState.value.runs.find(r=>r.id===scheduleState.value.current);running.value=!!r;runningConversation.value=r?.conversationId||''})
 const api = window.servers
@@ -34,7 +45,13 @@ const windowInfo = ref({ maximized: false, focused: true, fullscreen: false })
 async function controlWindow(action) { try { await api.windowControl(action) } catch (e) { error.value = e.message } }
 const page = ref('workspace'), servers = ref([]), groups = ref([]), migration = ref(null), history = ref([]), selected = ref(''), query = ref('')
 const state = ref('stopped'), detail = ref(''), error = ref(''), busy = ref(false), running = ref(false), input = ref(''), account = ref(null), loginPending = ref(false)
-const messages = ref([]), approvals = ref([]), showEditor = ref(false), editor = ref(null), feed = ref(null), sidebar = ref(innerWidth > 1100)
+const messages = ref([]), showEditor = ref(false), editor = ref(null), feed = ref(null), sidebar = ref(innerWidth > 1100)
+const approvalSnapshot = ref({ revision: -1, requests: [] }), submittingApprovals = reactive(new Set())
+const approvals = computed(() => approvalSnapshot.value.requests.filter(item => item.conversationId === conversationId.value))
+function updateApprovals(snapshot) {
+  // A pending data:load response can arrive after a decision on the event stream.
+  if (snapshot && snapshot.revision > approvalSnapshot.value.revision) approvalSnapshot.value = snapshot
+}
 const form = reactive({ name: '', host: '', user: '', port: 22, group: '', groupId: '', knownHostsPath: '', notes: '', authType: 'unspecified', privateKeyPath: '' })
 const savedNotice = ref('')
 const savedNoticeFailed = ref(false), testing = ref(false)
@@ -44,7 +61,7 @@ const statusText = computed(() => ({ stopped: '未启动', starting: '正在启�
 const prompts = [ { title: '查看硬件状态', text: '查看这台服务器当前的 CPU、内存、磁盘和系统负载，并分析异常。', icon: Cpu }, { title: '制定巡检计划', text: '为这台服务器制定一份日常巡检计划。', icon: Activity }, { title: '分析故障日志', text: '我想排查服务故障，请告诉我需要提供哪些日志。', icon: Terminal } ]
 let unsubscribe, previousFocus
 async function perform(fn) { error.value = ''; busy.value = true; try { return await fn() } catch (e) { error.value = e.message } finally { busy.value = false } }
-async function load() { if (!api) return; const data = await api.load(); servers.value = data.servers; groups.value = data.groups || []; history.value = data.history; state.value = data.runtime.state; detail.value = data.runtime.detail; if (data.window) windowInfo.value = data.window; await refreshSchedules();desktop.value=await api.desktopSettings();updateState.value=await api.updateSnapshot() }
+async function load() { if (!api) return; const data = await api.load(); updateApprovals(data.approvalSnapshot); servers.value = data.servers; groups.value = data.groups || []; history.value = data.history; state.value = data.runtime.state; detail.value = data.runtime.detail; if (data.window) windowInfo.value = data.window; await refreshSchedules();desktop.value=await api.desktopSettings();updateState.value=await api.updateSnapshot() }
 let accountRequest
 async function refreshAccount() {
   if (state.value !== 'ready') return
@@ -53,7 +70,7 @@ async function refreshAccount() {
   return accountRequest
 }
 async function start() { await perform(() => api.start()) }
-async function stop() { await perform(() => api.stop()); running.value = false; approvals.value = [] }
+async function stop() { await perform(() => api.stop()); running.value = false }
 async function login() { await perform(async () => { await api.login(); loginPending.value = true }) }
 async function openEditor(server) {
   error.value = ''
@@ -75,12 +92,20 @@ async function send() {
   const sentAttachments = cp.attachments.map(a => ({...a})); const eventConversation = conversationId.value; runningConversation.value = eventConversation; const session = sessions.value.find(s => s.id === eventConversation); if (session.title === '新对话') session.title = (text || sentAttachments[0]?.name || '附件').slice(0, 40); session.updatedAt = Date.now(); input.value = ''; error.value = ''; running.value = true
   messages.value.push({ id: crypto.randomUUID(), role: 'user', text, attachments: sentAttachments, settings: {...cp.settings}, serverId: sessions.value.find(s => s.id === eventConversation)?.serverId || '', conversationId: eventConversation })
   scroll()
-  try { await api.send({ text, serverId: session.serverId || undefined, conversationId: eventConversation, settings: {...cp.settings}, attachments: sentAttachments.map(a => a.id) }); cp.setState(eventConversation, {attachments: []}) } catch (e) { error.value = e.message; running.value = false; session.draft = text; if (conversationId.value === eventConversation) input.value = text; const message = messages.value.findLast(m => m.role === 'user' && m.conversationId === eventConversation); if (message) message.failed = true }
+  // The queue snapshots the permission saved for this chat, even while the renderer is restoring.
+  const { model, effort, mode } = cp.settings
+  try { await api.send({ text, serverId: session.serverId || undefined, conversationId: eventConversation, settings: {model, effort, mode}, attachments: sentAttachments.map(a => a.id) }); cp.setState(eventConversation, {attachments: []}) } catch (e) { error.value = e.message; running.value = false; session.draft = text; if (conversationId.value === eventConversation) input.value = text; const message = messages.value.findLast(m => m.role === 'user' && m.conversationId === eventConversation); if (message) message.failed = true }
 }
-function approvalSummary(item){const p=item.params||{},a=p.arguments||{};return a.command||p.command||p.item?.command||JSON.stringify({tool:p.tool,reason:p.reason,changes:p.changes||p.item?.changes},null,2)}
-async function approve(item, decision) { await perform(async () => { await api.approve(item.id, decision); approvals.value = approvals.value.filter(a => a.id !== item.id) }) }
+function approvalSummary(item){const p=item.params||{},a=p.arguments||{};return a.command||p.command||p.item?.command||JSON.stringify({tool:p.tool,arguments:p.arguments,reason:p.reason,changes:p.changes||p.item?.changes},null,2)}
+async function approve(item, decision) {
+  if (submittingApprovals.has(item.id)) return
+  submittingApprovals.add(item.id)
+  error.value = ''
+  try { await api.approve(item.id, decision) } catch (e) { error.value = e.message } finally { submittingApprovals.delete(item.id) }
+}
 function onEvent(event) {
   const p = event.params || {}
+  updateApprovals(event.approvalSnapshot)
   if(event.method==='updates/changed'){updateState.value=p;return}
   if(event.method==='scheduler/changed'){refreshSchedules().catch(e=>error.value=e.message);return}
   if(event.method==='scheduler/openRun'){openRun(p.run);return}
@@ -106,7 +131,7 @@ function onEvent(event) {
   if (event.method === 'runtime/status') {
     state.value = p.state; detail.value = p.detail
     if (p.state === 'ready') refreshAccount().catch(e => { error.value = e.message })
-    else { running.value = false; approvals.value = []; account.value = null; loginPending.value = false }
+    else { running.value = false; account.value = null; loginPending.value = false }
     if (p.state === 'error') error.value = p.detail || '运行时启动失败，请重试'
   }
   if (event.method === 'account/updated') refreshAccount().catch(e => { error.value = e.message })
@@ -122,12 +147,10 @@ function onEvent(event) {
     else messages.value.push({ id: p.item.id, role: 'assistant', text: p.item.text, serverId: sessions.value.find(s => s.id === eventConversation)?.serverId || '', conversationId: eventConversation })
     scroll()
   }
-  if (event.method === 'turn/completed') { running.value = false; approvals.value = []; if (p.turn.error) error.value = p.turn.error.message; perform(load) }
+  if (event.method === 'turn/completed') { running.value = false; if (p.turn.error) error.value = p.turn.error.message; perform(load) }
   if (event.method === 'error') error.value = p.error?.message || '任务执行失败'
   if (event.method === 'runtime/unsupported') error.value = `当前客户端尚未支持此交互：${p.method}`
   if (event.method === 'runtime/storageError') error.value = `操作记录保存失败：${p.message}`
-  if (event.id !== undefined && event.method.endsWith('/requestApproval')) approvals.value.push(event)
-  if (event.method === 'serverRequest/resolved') approvals.value = approvals.value.filter(a => a.id !== p.requestId)
 }
 const visibleMessages = computed(() => messages.value.filter(m => m.conversationId === conversationId.value))
 onMounted(() => { if (api) { unsubscribe = api.onEvent(onEvent); perform(async () => { await load(); if (state.value === 'ready') await refreshAccount(); if (state.value === 'error') error.value = detail.value }) } else error.value = '当前是界面预览。请通过 Electron 客户端使用服务器存储和 Codex runtime。' })
@@ -143,7 +166,6 @@ const chat = computed(() => sessions.value.find(s => s.id === conversationId.val
 const attachmentDialog = ref(null)
 const cp = reactive(useCopilot(api, sessions, conversationId, state, value => { error.value = value }))
 watch(() => cp.preview, async value => { await nextTick(); if (value && !attachmentDialog.value.open) attachmentDialog.value.showModal(); else if (!value) attachmentDialog.value.close() })
-watch(()=>cp.state.approvals, value=>{if(value)approvals.value=value},{deep:true})
 watch(() => cp.state.activeConversationId, id => { if (id) { running.value = true; runningConversation.value = id } })
 async function executePlan(proposal) { await cp.changeSettings({mode: 'default'}); if (cp.settings.mode !== 'default') return; input.value = '请按以下已确认计划执行：\n\n' + proposal; await send() }
 const chatServer = computed(() => servers.value.find(s => s.id === chat.value?.serverId))
@@ -230,7 +252,7 @@ function keyResize(event, target) { if (['ArrowLeft', 'ArrowRight'].includes(eve
         <p v-if="detail" class="runtime-detail">{{ detail }}</p>
         <div class="setting-row"><div><h3>ChatGPT 账号</h3><p>{{ account ? (account.email || '已登录') : loginPending ? '请在浏览器完成登录，随后回到这里。' : '使用 Codex 的登录流程连接账号。' }}</p></div><div class="setting-actions"><button class="icon-button" aria-label="刷新登录状态" :disabled="state !== 'ready' || busy" @click="perform(refreshAccount)"><RefreshCw :size="16" /></button><button :disabled="state !== 'ready' || busy || loginPending" @click="login">{{ account ? '重新登录' : loginPending ? '等待登录…' : '登录 ChatGPT' }}</button></div></div>
         <div class="setting-row"><div><h3>SSH 连接</h3><p>支持通用 SSH 命令执行：查询端口、进程、服务和日志，按任务执行配置操作并记录历史。窗口隐藏后连接保持；退出应用时关闭连接。</p></div><span class="tag">通用远程执行</span></div>
-        <div class="setting-row"><div><h3>操作策略</h3><p>本机只读沙箱；运行时请求的命令与文件变更需在客户端审批。</p></div><ShieldCheck :size="20" /></div>
+        <div class="setting-row"><div><h3>操作策略</h3><p>本机使用只读沙箱。可在对话输入框的权限菜单中设置当前会话的操作权限，设置在下次发送任务时生效。</p></div><ShieldCheck :size="20" /></div>
       </section>
       <section v-else-if="page === 'history'" class="history-page"><div class="eyebrow">ACTIVITY / AUDIT TRAIL</div><h1>操作记录</h1><p>最近 500 条任务、服务器配置、状态采集与审批记录。</p><div v-if="!history.length" class="history-empty"><History :size="32" /><h3>还没有操作记录</h3><p>添加服务器或发起任务后，记录会显示在这里。</p></div><div v-for="entry in history" :key="entry.id" class="history-row"><span class="history-kind">{{ { server: '资产', task: '任务', turn: '结果', approval: '审批', command: '命令', connection: '连接', hardware: '硬件' }[entry.kind] }}</span><div><strong>{{ entry.title }}</strong><p>{{ entry.detail }}</p></div><time>{{ new Date(entry.at).toLocaleString('zh-CN') }}</time></div></section>
 
@@ -241,7 +263,7 @@ function keyResize(event, target) { if (['ArrowLeft', 'ArrowRight'].includes(eve
       <div class="chat-context"><span>{{ chatServer?.name || '全局工作区' }}</span><code>{{ chatServer?.host || '跨服务器规划' }}</code><span v-if="running && runningConversation !== conversationId">其他会话执行中</span></div>
       <div v-if="error" class="error-banner" role="alert"><span>{{ error }}</span><button aria-label="关闭错误提示" @click="error = ''"><X :size="15" /></button></div><div v-if="savedNotice" class="save-banner" :class="{ failed: savedNoticeFailed }" role="status"><span>{{ savedNotice }}</span><button aria-label="关闭保存提示" @click="savedNotice = ''"><X :size="15" /></button></div>
       <div class="conversation" ref="feed" aria-live="polite" aria-label="运维对话"><div v-if="!visibleMessages.length" class="chat-welcome"><div class="eyebrow">COPILOT / OPERATIONS</div><h2>{{ chatServer ? '开始管理 ' + chatServer.name : '一起处理服务器上的工作。' }}</h2><p>描述目标，Copilot 会执行命令、检查结果并继续排查。</p><div class="chat-prompts"><button v-for="prompt in prompts" :key="prompt.title" @click="useServerPrompt(prompt)"><component :is="prompt.icon" :size="16" />{{ prompt.title }}<ArrowRight :size="14" /></button></div></div><div v-else class="messages"><article v-for="message in visibleMessages" :key="message.id" :class="message.role"><div class="message-author"><Terminal v-if="message.role !== 'user'" :size="15" />{{ message.role === 'user' ? '你' : message.role === 'tool' ? '客户端工具' : 'Codex' }}</div><MarkdownMessage v-if="message.role === 'assistant'" :source="message.text" /><div v-else class="message-text">{{ message.text }}</div><div v-if="message.attachments?.length" class="message-attachments"><button v-for="file in message.attachments" :key="file.id" @click="cp.view(file, message.conversationId)">{{ file.name }}</button></div><small v-if="message.failed" class="form-error">发送未成功，草稿及附件已保留</small></article></div><div v-if="ownRun" class="working"><span class="status-dot starting" />{{ ownRun?.status==='queued'?'等待前面的任务完成…':approvals.length ? '等待操作审批' : 'Codex 正在处理…' }}</div></div>
-      <div class="composer-area"><TaskState :state="cp.state" :running="running" :conversation-id="conversationId" @execute="executePlan" @answer="cp.answer"/><div v-for="approval in approvals" :key="approval.id" class="approval"><strong>需要批准此操作</strong><p v-if="approval.params.arguments?.id">{{servers.find(s=>s.id===approval.params.arguments.id)?.name||approval.params.arguments.id}} · {{approval.params.arguments.purpose||approval.params.tool}}</p><pre>{{ approvalSummary(approval) }}</pre><div><button @click="approve(approval, 'decline')">拒绝</button><button @click="approve(approval, 'accept')">批准本次</button></div></div><div v-if="state !== 'ready' || !account" class="connect-hint"><span>{{ state === 'starting' ? '正在启动 Codex…' : state !== 'ready' ? 'Codex 已停止' : '登录后开始对话' }}</span><button v-if="state !== 'ready' && state !== 'starting'" :disabled="busy" @click="start">启动</button><button v-else-if="state === 'ready' && !account" :disabled="busy || loginPending" @click="login">登录 ChatGPT</button></div><form class="composer" @submit.prevent="send" @dragover.prevent @drop.stop="cp.drop" @paste="cp.paste"><div v-if="cp.attachments.length" class="attachment-chips"><div v-for="file in cp.attachments" :key="file.id"><button type="button" :title="file.name" @click="cp.view(file)">{{ file.name }}</button><button type="button" :disabled="running" :aria-label="'移除附件 ' + file.name" @click="cp.remove(file.id)"><X :size="12"/></button></div></div><textarea v-model="input" aria-label="发送给 Codex 的任务" placeholder="描述你想完成的运维工作…" rows="3" maxlength="30000" @keydown.enter.exact.prevent="send" /><div class="composer-footer"><ComposerOptions :settings="cp.settings" :models="cp.models" :modes="cp.modes" :loading="cp.loading" :saving="cp.saving" :attaching="cp.attaching" :error="cp.catalogError" @settings="cp.changeSettings" @refresh="cp.catalog(true)" @attach="cp.add()"/><button v-if="ownRun" type="button" class="stop-button" @click="perform(() => api.cancelRun(ownRun.id))"><Square :size="13" />{{ownRun.status==='queued'?'取消排队':'停止任务'}}</button><button v-else type="submit" class="send-button" aria-label="发送任务" :disabled="!api || (!input.trim() && !cp.attachments.length) || state !== 'ready' || !account || busy || cp.attaching || cp.saving || !cp.model"><ArrowUp :size="18" /></button></div></form><div class="composer-note"><span>{{ cp.loading ? '正在获取模型…' : cp.catalogError ? '模型列表加载失败，点击模型图标重试' : 'Enter 发送 · Shift + Enter 换行' }}</span><span>{{ account ? '已登录' : '等待登录' }}</span></div></div>
+      <div class="composer-area"><TaskState :state="cp.state" :running="running" :conversation-id="conversationId" @execute="executePlan" @answer="cp.answer"/><div v-for="approval in approvals" :key="approval.id" class="approval"><strong>需要批准此操作</strong><p v-if="approval.params.arguments?.id">{{servers.find(s=>s.id===approval.params.arguments.id)?.name||approval.params.arguments.id}} · {{approval.params.arguments.purpose||approval.params.tool}}</p><pre>{{ approvalSummary(approval) }}</pre><div><button :disabled="submittingApprovals.has(approval.id)" @click="approve(approval, 'decline')">拒绝</button><button :disabled="submittingApprovals.has(approval.id)" @click="approve(approval, 'accept')">批准本次</button></div></div><div v-if="state !== 'ready' || !account" class="connect-hint"><span>{{ state === 'starting' ? '正在启动 Codex…' : state !== 'ready' ? 'Codex 已停止' : '登录后开始对话' }}</span><button v-if="state !== 'ready' && state !== 'starting'" :disabled="busy" @click="start">启动</button><button v-else-if="state === 'ready' && !account" :disabled="busy || loginPending" @click="login">登录 ChatGPT</button></div><form class="composer" @submit.prevent="send" @dragover.prevent @drop.stop="cp.drop" @paste="cp.paste"><div v-if="cp.attachments.length" class="attachment-chips"><div v-for="file in cp.attachments" :key="file.id"><button type="button" :title="file.name" @click="cp.view(file)">{{ file.name }}</button><button type="button" :disabled="running" :aria-label="'移除附件 ' + file.name" @click="cp.remove(file.id)"><X :size="12"/></button></div></div><textarea v-model="input" aria-label="发送给 Codex 的任务" placeholder="描述你想完成的运维工作…" rows="3" maxlength="30000" @keydown.enter.exact.prevent="send" /><div class="composer-footer"><ComposerOptions :settings="cp.settings" :models="cp.models" :modes="cp.modes" :loading="cp.loading" :saving="cp.saving" :attaching="cp.attaching" :error="cp.catalogError" @settings="cp.changeSettings" @refresh="cp.catalog(true)" @attach="cp.add()"/><button v-if="ownRun" type="button" class="stop-button" @click="perform(() => api.cancelRun(ownRun.id))"><Square :size="13" />{{ownRun.status==='queued'?'取消排队':'停止任务'}}</button><button v-else type="submit" class="send-button" aria-label="发送任务" :disabled="!api || (!input.trim() && !cp.attachments.length) || state !== 'ready' || !account || busy || cp.attaching || cp.saving || !cp.model"><ArrowUp :size="18" /></button></div></form><div class="composer-note"><span>{{ cp.loading ? '正在获取模型…' : cp.catalogError ? '模型列表加载失败，点击模型图标重试' : 'Enter 发送 · Shift + Enter 换行' }}</span><span>{{ account ? '已登录' : '等待登录' }}</span></div></div>
       </div><aside v-show="sessionList" class="session-panel" aria-label="会话列表"><div class="panel-heading"><strong>会话</strong><button aria-label="收起会话列表" @click="sessionList = false"><PanelRight :size="15" /></button></div><button class="panel-item" @click="newChat()"><Plus :size="16" />新对话</button><label class="search"><Search :size="14" /><input v-model="sessionQuery" placeholder="搜索会话" aria-label="搜索会话" /></label><div class="session-items"><button v-for="session in filteredSessions" :key="session.id" class="session-row" :class="{ active: session.id === conversationId }" @click="switchChat(session.id)"><strong>{{ session.title }}</strong><span>{{ servers.find(s => s.id === session.serverId)?.name || '全局工作区' }}</span><small>{{ new Date(session.updatedAt).toLocaleDateString('zh-CN') }}{{ running && runningConversation === session.id ? ' · 执行中' : '' }}</small></button></div></aside>
     </aside>
   </div>

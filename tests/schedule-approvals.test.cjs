@@ -19,6 +19,34 @@ test('canceling queued approval removes it and rejects command',async()=>{
  const p=guard.check({task:{serverIds:['home'],operations:'approval'}},{tool:'servers_exec',arguments:{id:'home'}},c.signal)
  c.abort(new Error('cancel'));await assert.rejects(()=>p,/cancel/);assert.equal(guard.pending.size,0)
 })
+test('manual permissions restrict remote commands, client writes and schedule changes', async () => {
+ const events = [], guard = new ScheduleApprovals(event => events.push(event)), {signal} = new AbortController()
+ const run = {id:'job', conversationId:'chat', permissionMode:'readonly'}
+ const change = {threadId:'thread', tool:'servers_upsert', arguments:{name:'updated'}}
+ for (const tool of ['servers_list', 'servers_inspect_hardware', 'servers_monitor_query', 'schedules_list']) {
+  await guard.check(run, {tool, arguments:{id:'home'}}, signal)
+ }
+ for (const tool of [change.tool, 'servers_exec', 'servers_select_private_key', 'servers_open_panel', 'schedules_save', 'schedules_run']) {
+  await assert.rejects(guard.check(run, {...change, tool}, signal), /只读/)
+ }
+ run.permissionMode = 'default'
+ await guard.check(run, change, signal)
+ assert.equal(events.length, 0)
+ run.permissionMode = 'approval'
+ const pending = guard.check(run, change, signal)
+ const [approval] = events
+ assert.equal(approval.conversationId, 'chat')
+ assert.deepEqual(approval.params.arguments, change.arguments)
+ guard.answer(approval.id, 'accept')
+ await pending
+ const next = guard.check(run, change, signal)
+ assert.notEqual(events.at(-1).id, approval.id)
+ guard.answer(events.at(-1).id, 'decline')
+ await assert.rejects(next, /拒绝/)
+ run.permissionMode = 'default'
+ run.task = {serverIds:['home'], operations:'readonly'}
+ await assert.rejects(guard.check(run, {...change, arguments:{id:'home'}}, signal), /只读/)
+})
 test('schedule tool supplies defaults and rejects extra fields',async()=>{
  let saved;const scheduler={save:async v=>{saved=v;return v}}
  await executeScheduleTool(scheduler,{tool:'schedules_save',arguments:{config:JSON.stringify({name:'test',prompt:'hello'})}})
