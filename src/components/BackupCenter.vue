@@ -1,4 +1,5 @@
 <script setup>
+import SupportReport from './SupportReport.vue'
 import { onMounted, ref } from 'vue'
 import { Archive, ChevronLeft, DatabaseBackup, LockKeyhole, RefreshCw, ShieldAlert } from 'lucide-vue-next'
 
@@ -57,6 +58,7 @@ onMounted(()=>{ if(api) run(()=>refresh(true)) })
         <button :disabled="busy" @click="opened=!opened;preview=null">{{opened?'收起备份':'查看备份'}} · {{snapshots.length}}</button>
         <button :disabled="busy" @click="create"><Archive :size="14"/>立即备份</button>
       </div>
+      <SupportReport v-else/>
     </header>
     <p v-if="reason&&!done" class="attention"><ShieldAlert :size="15"/> {{reason}}</p>
     <p v-if="warning" class="attention">{{warning}}</p>

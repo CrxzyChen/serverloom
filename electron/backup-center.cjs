@@ -40,8 +40,9 @@ function validateLedger(data, directory) {
   if (watch && (!Array.isArray(watch.plans) || !Array.isArray(watch.events) ||
     !Number.isSafeInteger(watch.sequence) || !Number.isSafeInteger(watch.version) ||
     watch.plans.some(p => !p?.id || !Array.isArray(p.targets) ||
+      (p.silences!=null && (!Array.isArray(p.silences) || p.silences.some(w=>!object(w)||!Number.isSafeInteger(w.start)||!Number.isSafeInteger(w.end)))) ||
       p.targets.some(t => !t?.id || !object(t.rules) || Object.values(t.rules).some(r => !object(r)))) ||
-    watch.events.some(e => !object(e)))) invalid()
+    watch.events.some(e => !object(e) || (e.samples!=null && (!Array.isArray(e.samples) || e.samples.some(p=>!object(p))))))) invalid()
   for (const [id, a] of Object.entries(data.attachments || {})) {
     if (!object(a) || a.id !== id || !/^[a-z0-9-]{1,64}$/i.test(id) ||
         !/^[a-z0-9-]{1,64}$/i.test(a.conversationId) || typeof a.path !== 'string' ||
@@ -66,6 +67,7 @@ function historicalState(snapshot, at) {
   }
   for (const plan of data.inspectionWatch?.plans || []) {
     plan.enabled = false
+    delete plan.silences
     plan.revision = randomUUID()
     for (const target of plan.targets) {
       target.invalid = true

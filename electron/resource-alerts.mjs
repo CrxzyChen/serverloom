@@ -125,7 +125,7 @@ export function updateThresholds(target, changed, next) {
     const previous = target.rules?.[key]
     if (previous) {
       if (!next[key]) delete target.rules[key]
-      else previous.count = 0
+      else {previous.count = 0; delete previous.trail}
     }
     if (target.last?.readings) delete target.last.readings[key]
   }

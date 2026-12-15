@@ -36,6 +36,8 @@ const draftChanges=computed(()=>editPanel.value==='diff' && changedRegion(previe
 const analysis=ref(null)
 const targetChanged = '服务器连接配置已变化，请核对目标后重新打开。原草稿可复制，不能保存到新目标。'
 const offline = '连接已断开。保留上次列表及草稿，重新连接后才能操作。'
+const uploadSupported = ref(true)
+const uploadHelp = 'SFTP 未提供硬链接扩展，无法安全上传或复制文件。仍可浏览和下载。'
 const connected = ref(false), listed = ref(false), skipped = ref(0)
 const locked = computed(() => props.stale || busy.value || !connected.value)
 const pendingPath = computed(() => !listed.value || pathInput.value !== directory.value)
@@ -159,6 +161,7 @@ async function connect() {
   }
   opening = undefined
   id = result.id
+  uploadSupported.value = result.uploadSupported !== false
   connected.value = true
   return result.home
 }
@@ -289,6 +292,7 @@ async function backgroundTransfer() {
   finally { detaching.value=false }
 }
 function transfer(upload, retryToken, plan, policy) {
+  if (upload && !uploadSupported.value) { error.value=uploadHelp; return }
   if (blocked.value) return
   const target = upload ? directory.value : chosen.value.map(join)
   run(async () => {
@@ -497,7 +501,9 @@ async function leaveEditor() {
 async function inspectConflict() {
   const file = preview.value
   const remote = await api.previewFile(id, file.path)
-  conflict.value = remote.revision === file.revision ? null : remote
+  // A restored draft with an older base still needs explicit conflict resolution
+  // even when reconnecting sees the same current server revision.
+  conflict.value = !conflict.value && remote.revision === file.revision ? null : remote
   if (conflict.value) editPanel.value=''
 }
 function acceptBase() {
@@ -587,7 +593,7 @@ function openMenu(event,entry) {
     command('path','复制路径',Copy,true,'Ctrl+Shift+C'),
     command('rename','重命名或移动',Pencil,single,'F2',true),
     command('download','下载所选项',Download,any),
-    command('uploadFolder','上传文件夹',FolderUp),
+    command('uploadFolder','上传文件夹',FolderUp,uploadSupported.value),
     command('properties','属性与权限',Info,single,'Alt+Enter'),
     command('trash','移入回收站',Trash2,any,'Delete',true),
     command('recovery','回收站',Undo2)
@@ -653,6 +659,7 @@ function applyAction(plan) {
   })
 }
 function prepareBatch(upload, dropped, localNames) {
+  if (upload && !uploadSupported.value) { error.value=uploadHelp; return }
   if (blocked.value) return
   const request={upload,directory:directory.value,paths:upload?undefined:selectedPaths()}
   run(async()=>{
@@ -703,7 +710,7 @@ function fileKey(event) {
 </script>
 
 <template>
-  <section class="tool-pane files-pane" :class="{dragging:dragOver}" @dragover.prevent.stop="dragOver=!blocked && !editing && !logPath && $event.dataTransfer.types.includes('Files')" @dragleave="!$event.currentTarget.contains($event.relatedTarget) && (dragOver=false)" @drop.stop.prevent="dropFiles">
+  <section class="tool-pane files-pane" :class="{dragging:dragOver}" @dragover.prevent.stop="dragOver=uploadSupported && !blocked && !editing && !logPath && $event.dataTransfer.types.includes('Files')" @dragleave="!$event.currentTarget.contains($event.relatedTarget) && (dragOver=false)" @drop.stop.prevent="dropFiles">
     <FileMenu ref="menu" @choose="chooseAction"/>
     <FileActionDialog ref="operations" :server="server" :busy="busy" :saving="saving" @plan="planAction" @apply="applyAction" @transfer="confirmBatch" @interrupt="interruptWrite"/>
     <div v-if="dragOver" class="drop-zone">上传到 {{server.name}} · {{directory}}<small>松开后先核对传输清单</small></div>
@@ -715,9 +722,10 @@ function fileKey(event) {
       <button aria-label="关闭双栏" title="关闭双栏" @click="toggleSplit"><PanelLeftClose :size="15"/></button>
     </nav>
     <div v-show="!logPath" class="file-desk" :class="{split:split && !editing,local:leftActive && connected}">
-      <LocalFiles v-if="split && connected" v-show="!editing" ref="localPane" :key="id" :session="id" :disabled="locked" :blocked="blocked" @change="localToken=$event" @upload="names=>prepareBatch(true,undefined,names)"/>
+      <LocalFiles v-if="split && connected" v-show="!editing" ref="localPane" :key="id" :session="id" :disabled="locked" :blocked="blocked || !uploadSupported" @change="localToken=$event" @upload="names=>prepareBatch(true,undefined,names)"/>
       <div class="remote-pane">
     <div v-show="!editing" class="file-controls" ref="controls">
+      <div v-if="connected && !uploadSupported" role="status" class="upload-note">{{uploadHelp}}</div>
       <form class="tool-toolbar paths" @submit.prevent="navigate">
         <button type="button" aria-label="后退" title="后退 (Alt+←)" :disabled="locked || position<=0" @click="historyMove(-1)"><ArrowLeft :size="15"/></button>
         <button type="button" aria-label="前进" title="前进 (Alt+→)" :disabled="locked || position>=timeline.length-1" @click="historyMove(1)"><ArrowRight :size="15"/></button>
@@ -745,8 +753,8 @@ function fileKey(event) {
         <button :disabled="blocked" @click="begin('directory')"><FolderPlus :size="14"/>新建目录</button>
         <button :disabled="blocked || !selected || checked.size > 0" :title="selected ? join(selected.name) : '请先选择一个项目'" @click="begin('move')">重命名或移动</button>
         <button :disabled="busy" :title="copyPaths.length > 1 ? '每行复制一个完整路径' : copyPaths[0]" @click="copy(copyPaths.join('\n'), '完整路径已复制')"><Copy :size="14"/>复制路径{{ checked.size > 1 ? ' · ' + checked.size : '' }}</button>
-        <button :disabled="blocked" :title="'上传到 ' + directory" @click="transfer(true)"><Upload :size="14"/>上传</button>
-          <button :disabled="blocked" aria-label="上传文件夹" title="上传文件夹" @click="prepareBatch(true)"><FolderUp :size="15"/></button>
+        <button :disabled="blocked || !uploadSupported" :title="!uploadSupported ? uploadHelp : '上传到 ' + directory" @click="transfer(true)"><Upload :size="14"/>上传</button>
+          <button :disabled="blocked || !uploadSupported" aria-label="上传文件夹" title="上传文件夹" @click="prepareBatch(true)"><FolderUp :size="15"/></button>
           <button :disabled="blocked || !chosen.length || chosen.length > 1000" :title="downloadTitle" @click="download"><Download :size="14"/>下载{{ checked.size ? ' ' + checked.size + ' 项' : '' }}</button>
           <button v-if="pasteReady" :disabled="blocked" :title="'粘贴到 '+directory" @click="chooseAction('paste')"><ClipboardPaste :size="14"/>粘贴 {{fileClipboard.paths.length}} 项</button>
           <button :disabled="blocked" aria-label="更多文件操作" title="复制、移动、属性与回收站" @click="openMenu($event)"><MoreHorizontal :size="16"/></button>
@@ -882,6 +890,7 @@ function fileKey(event) {
         <div v-if="stale || error" class="pane-error" role="alert">
           {{ stale ? targetChanged : error }}
           <button v-if="!connected || stale" :disabled="busy || stale" @click="retry">重新连接</button>
+          <button v-if="!stale && /只读核对保存结果|写入结果尚未确认/.test(error)" @click="emit('transfers')">核对保存结果</button>
           <button :disabled="blocked" @click="reloadFile">重新读取</button>
         </div>
         <section v-if="conflict && !stale" class="conflict" aria-label="文件版本冲突">
@@ -955,6 +964,7 @@ function fileKey(event) {
 .address-warning,.skipped,.paths input.pending { color:var(--warning); }
 .file-table .filler td { padding:0; border:0; }
 .file-table tbody tr:not(.filler) { height:39px; }
+.upload-note { color:var(--warning); padding:8px 12px 2px; font-size:12px; line-height:1.5; }
 .file-controls { flex:none; max-height:55%; overflow:auto; }
 .file-controls .tool-toolbar { padding:6px 12px; gap:6px; border:0; }
 .file-controls .tool-toolbar button,.transfer-panel button,.file-notice button,.file-preview button,.crumbs button { min-height:28px; min-width:28px; font-size:12px; padding:5px 7px; gap:5px; }

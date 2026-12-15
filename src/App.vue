@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import ActivityHistory from './components/ActivityHistory.vue'
 import RecoveryDrafts from './components/RecoveryDrafts.vue'
+import SupportReport from './components/SupportReport.vue'
 import BackupCenter from './components/BackupCenter.vue'
 import UpdateSettings from './components/UpdateSettings.vue'
 import { Download } from 'lucide-vue-next'
@@ -300,7 +301,9 @@ function openOverview(server) { if (!server) return; let tab = tabs.value.find(t
 const serversById = computed(() => new Map(servers.value.map(server => [server.id, server])))
 function staleTab(tab) {
   if (!tab.server || tab.kind === 'overview') return false
-  return tab.stale || !tab.server.connectionVersion || serversById.value.get(tab.server.id)?.connectionVersion !== tab.server.connectionVersion
+  const current=serversById.value.get(tab.server.id)
+  return tab.stale || !tab.server.connectionVersion || current?.connectionVersion !== tab.server.connectionVersion ||
+    (tab.server.authorizationId||'')!==(current?.authorizationId||'')
 }
 watch(serversById, current => {
   // Once disconnected, a tab must never reopen itself, even if the original
@@ -336,16 +339,19 @@ function openTool(kind, server = current.value, path, forceNew = false) {
   if (kind === 'overview') return openOverview(server)
   if (!server) return
   if (server.configStatus !== 'configured') { error.value = '请先补全服务器连接配置'; return }
-  let tab = !forceNew && tabs.value.find(t => t.kind === kind && t.server.id === server.id && !staleTab(t) && t.server.connectionVersion === server.connectionVersion)
+  const eventFocus=kind==='bandwidth' && path?.seq ? path : null
+  if(eventFocus) path=undefined
+  let tab = !forceNew && tabs.value.find(t => t.kind === kind && t.eventFocus?.seq===eventFocus?.seq && t.server.id === server.id && !staleTab(t) && t.server.connectionVersion === server.connectionVersion)
   if (!tab) {
     const seq = ['ssh','files'].includes(kind) ? tabs.value.reduce((n,t) => t.kind === kind && t.server.id === server.id ? Math.max(n, t.seq || 1) : n, 0) + 1 : 0
-    const title = toolKinds.find(t => t.kind === kind).title + (seq > 1 ? ' ' + seq : '')
+    const title = eventFocus ? '告警复盘 #'+eventFocus.seq : toolKinds.find(t => t.kind === kind).title + (seq > 1 ? ' ' + seq : '')
     tab = { id: crypto.randomUUID(), kind, path, seq, server: JSON.parse(JSON.stringify(server)), title }
     tabs.value.push(tab)
   } else if (path) {
     tab.path = path
     tab.pathRequest = (tab.pathRequest || 0) + 1
   }
+  if(kind==='bandwidth')tab.eventFocus=eventFocus
   reveal(tab)
 }
 function openTerminal(server) { if (server.configStatus === 'configured' && lastOverview?.serverId === server.id && Date.now() - lastOverview.at < 1000) closeTab(lastOverview.id); lastOverview = null; openTool('ssh', server) }
@@ -459,12 +465,13 @@ function keyResize(event, target) { if (['ArrowLeft', 'ArrowRight'].includes(eve
       <div v-show="page === 'workspace'" class="workspace-stack"><section v-show="!activeTab" class="workspace-home"><div class="eyebrow">SERVER WORKSPACE</div><h1>选择服务器，开始工作。</h1><p>单击打开概览，双击进入 SSH；右键直接打开文件和监控。</p><div class="home-secondary"><button @click="openEditor()">添加服务器</button><button @click="migration.openImport()">导入连接包</button></div></section>
       <template v-for="tab in tabs" :key="tab.id"><SchedulerPane v-if="tab.kind === 'schedule'" v-show="activeTab === tab.id" :task-id="tab.taskId" :snapshot="scheduleState" :servers="servers" :sessions="sessions" :models="cp.models" @changed="refreshSchedules" @open="openSchedule" @conversation="openRun"/><InspectionPane v-else-if="tab.kind === 'inspection'" :thresholds="thresholdsByConnection" v-show="activeTab === tab.id" :scope="tab.scope" :servers="servers" :groups="groups" :active="page === 'workspace' && activeTab === tab.id && !expanded && (!compactWorkspace || !copilot)" @overview="openOverview" @open="openTool" @watch="groupId => openWatch({groupId})"/>
         <InspectionWatchPane v-else-if="tab.kind === 'watch'" v-show="activeTab === tab.id" :scope="tab.scope" :snapshot="watchState" :servers="servers" :groups="groups" @open="openTool"/>
-        <ServerOverview v-else-if="tab.kind === 'overview'" v-show="activeTab === tab.id" :server="servers.find(s => s.id === tab.server.id) || tab.server" :testing="testing" @open="openTool" @edit="openEditor" @test="checkConnection" @chat="server => newChat(server.id)" @migrate="server => migration.openExport([server.id])" /><div v-else-if="tab.kind !== 'files' && staleTab(tab)" v-show="activeTab === tab.id" class="pane-error" role="alert">服务器连接配置已变化，旧工具已停用。请核对目标后从服务器列表重新打开。</div><TerminalPane v-else-if="tab.kind === 'ssh'" :initial-directory="tab.path" @new-terminal="newTerminal" v-show="activeTab === tab.id" :server="tab.server" :active="page === 'workspace' && activeTab === tab.id && !expanded && (!compactWorkspace || !copilot)" /><FilesPane v-else-if="tab.kind === 'files'" v-show="activeTab === tab.id" :ref="pane => registerFilePane(tab.id, pane)" :server="tab.server" :initial-path="tab.path" :path-request="tab.pathRequest" :active="page==='workspace' && activeTab===tab.id && !expanded && (!compactWorkspace || !copilot)" :stale="staleTab(tab)" @dirty="setFileDirty(tab.id, $event)" @operation="setFileOperation(tab.id, $event)" @terminal="newTerminal" @new-files="newFiles" @transfers="transferCenter?.open()" @ask="ask" /><MonitorPane v-else :thresholds="thresholdsByConnection.get(tab.server.connectionVersion)" v-show="activeTab === tab.id" :server="tab.server" :active="page === 'workspace' && activeTab === tab.id && !expanded && (!compactWorkspace || !copilot)" @ask="ask" /></template></div>
+        <ServerOverview v-else-if="tab.kind === 'overview'" v-show="activeTab === tab.id" :server="servers.find(s => s.id === tab.server.id) || tab.server" :testing="testing" @open="openTool" @edit="openEditor" @test="checkConnection" @chat="server => newChat(server.id)" @migrate="server => migration.openExport([server.id])" /><div v-else-if="tab.kind !== 'files' && staleTab(tab)" v-show="activeTab === tab.id" class="pane-error" role="alert">服务器连接配置已变化，旧工具已停用。请核对目标后从服务器列表重新打开。</div><TerminalPane v-else-if="tab.kind === 'ssh'" :initial-directory="tab.path" @new-terminal="newTerminal" v-show="activeTab === tab.id" :server="tab.server" :active="page === 'workspace' && activeTab === tab.id && !expanded && (!compactWorkspace || !copilot)" /><FilesPane v-else-if="tab.kind === 'files'" v-show="activeTab === tab.id" :ref="pane => registerFilePane(tab.id, pane)" :server="tab.server" :initial-path="tab.path" :path-request="tab.pathRequest" :active="page==='workspace' && activeTab===tab.id && !expanded && (!compactWorkspace || !copilot)" :stale="staleTab(tab)" @dirty="setFileDirty(tab.id, $event)" @operation="setFileOperation(tab.id, $event)" @terminal="newTerminal" @new-files="newFiles" @transfers="transferCenter?.open()" @ask="ask" /><MonitorPane v-else :event-focus="tab.eventFocus" @clear-event="tab.eventFocus=null;tab.title=toolKinds.find(t=>t.kind==='bandwidth').title" :thresholds="thresholdsByConnection.get(tab.server.connectionVersion)" v-show="activeTab === tab.id" :server="tab.server" :active="page === 'workspace' && activeTab === tab.id && !expanded && (!compactWorkspace || !copilot)" @ask="ask" /></template></div>
       <section v-if="page === 'settings'" class="settings-page">
         <div class="eyebrow">ENGINE / LOCAL RUNTIME</div><h1>运行时设置</h1><p>打开客户端时自动启动 Codex 并读取已有登录状态，关闭窗口后保留托盘运行；选择“退出 ServerLoom”才会停止。</p>
         <UpdateSettings :state="updateState" @action="updateAction"/>
         <BackupCenter />
         <RecoveryDrafts />
+        <div class="setting-row"><div><h3>本机排障</h3><p>核对版本、组件状态和错误分类，选择是否保存诊断摘要。</p></div><SupportReport/></div>
         <div class="setting-row"><div><h3>后台与启动</h3><p>关闭窗口收起到托盘。定时任务需要电脑开机且应用运行。</p><label><input type="checkbox" v-model="desktop.loginStartup" @change="saveDesktop"/>登录 Windows 后启动</label><label><input type="checkbox" v-model="desktop.startHidden" @change="saveDesktop"/>登录启动时隐藏窗口</label></div><button @click="perform(()=>api.quit())">退出 ServerLoom</button></div><div class="setting-row"><div><h3>Codex runtime</h3><p>{{ runtimeVersion || '内置 codex-rs' }} · 本地 stdio 通信</p></div><div class="setting-actions"><span class="runtime-indicator"><span class="status-dot" :class="state" />{{ statusText }}</span><button v-if="state === 'ready'" :disabled="busy" @click="stop">停止运行时</button><button v-else class="primary" :disabled="!api || busy" @click="start">{{ busy ? '启动中…' : '启动运行时' }}</button></div></div>
         <p v-if="detail" class="runtime-detail">{{ detail }}</p>
         <div class="setting-row"><div><h3>ChatGPT 账号</h3><p>{{ account ? (account.email || '已登录') : loginPending ? '请在浏览器完成登录，随后回到这里。' : '使用 Codex 的登录流程连接账号。' }}</p></div><div class="setting-actions"><button class="icon-button" aria-label="刷新登录状态" :disabled="state !== 'ready' || busy" @click="perform(refreshAccount)"><RefreshCw :size="16" /></button><button :disabled="state !== 'ready' || busy || loginPending" @click="login">{{ account ? '重新登录' : loginPending ? '等待登录…' : '登录 ChatGPT' }}</button></div></div>

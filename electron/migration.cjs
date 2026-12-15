@@ -146,4 +146,4 @@ class Migration {
     } catch (error) { for (const file of created) await unlink(file).catch(() => {}); throw error }
   }
 }
-module.exports = { Migration, seal, unseal, validatePayload, parseHostKeys, fingerprint, endpoint }
+module.exports = { Migration, seal, unseal, validatePayload, parseHostKeys, fingerprint, endpoint, target, hostKeys }

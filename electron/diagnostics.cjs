@@ -2,6 +2,7 @@ const { randomUUID } = require('node:crypto')
 const { join } = require('node:path')
 const { checkConnectionVersion, connectionVersion } = require('./store.cjs')
 const { classifyStatus, visibleHealth, healthLabels, reviewAge } = require('./health.mjs')
+const { currentEvent, incidentEvidence } = require('./watch-incidents.cjs')
 const { evidence } = require('./evidence.cjs')
 const { groupMembers, sameMembers } = require('./inspection.cjs')
 const { turnOptions } = require('./copilot.cjs')
@@ -13,7 +14,8 @@ function matches(ticket, servers) {
   if (ticket.groupId !== undefined && !sameMembers(ticket.frozen, groupMembers(servers, ticket.groupId))) return false
   return ticket.targets.every(target => {
     const current = servers.find(s => s.id === target.id)
-    return current && connectionVersion(current) === target.version
+    return current && connectionVersion(current) === target.version &&
+      (target.authorizationId===undefined || target.authorizationId===(current.authorizationId||''))
   })
 }
 function targetOf(server) {
@@ -44,7 +46,11 @@ class Diagnostics {
   }
   async verify(ticket) {
     if (expired(ticket, this.clock())) throw new Error(stale)
-    const { servers } = await this.store.read()
+    const data = await this.store.read(),{servers}=data
+    if (ticket.eventSeq) {
+      const event=currentEvent(data,ticket.eventSeq)
+      if(event.at!==ticket.eventAt || event.recoveredAt!==ticket.recoveredAt)throw new Error(stale)
+    }
     if (!matches(ticket, servers) || expired(ticket, this.clock()) ||
         ticket.checks?.some(row => this.inspections.latest.get(row.id) !== row)) throw new Error(stale)
     return servers
@@ -105,6 +111,17 @@ class Diagnostics {
     const { text, ...details } = evidence(ticket, systems)
     const { targets, created, expires, from, to, entity } = ticket
     return this.issue({ targets, created, expires, from, to, entity, text }, { ...details, systems })
+  }
+  async incident(seq) {
+    const data=await this.store.read()
+    const event=currentEvent(data,seq)
+    const server=data.servers.find(s=>s.id===event.serverId)
+    const target={...targetOf(server),authorizationId:server.authorizationId||''}
+    const now=this.clock()
+    const ticket={targets:[target],eventSeq:seq,eventAt:event.at,recoveredAt:event.recoveredAt,
+      created:now,expires:now+reviewAge,text:incidentEvidence(event)}
+    await this.verify(ticket)
+    return this.issue(ticket)
   }
   async group(requests) {
     const { scope, latest, current } = this.inspections

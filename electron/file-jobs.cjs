@@ -20,6 +20,7 @@ class FileJobs {
     this.retries = new Map()
     this.writes = new Set()
     this.center = new TransferCenter(this,onQueue)
+    if(workbench.reviews) workbench.reviews.onChange=()=>this.center.publish()
   }
   get busy() { return this.active.size + this.writes.size + this.center.connecting.size > 0 }
   async write(id, fn) {
@@ -70,6 +71,7 @@ class FileJobs {
       const previous = this.retries.get(id)
       if (this.center.rows.some(row=>row.retryToken===retry && row.reopening)) throw new Error('传输中心正在重试这些文件')
       if (!previous || previous.token !== retry || previous.upload !== upload || Date.now() >= previous.expires) throw new Error('重试已失效，请重新选择文件')
+      this.center.requireReviewed(previous.items)
       return previous.items
     }
     if (upload) {

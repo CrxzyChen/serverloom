@@ -1,7 +1,8 @@
 import {_electron as electron} from 'playwright'
-import {mkdtemp,writeFile} from 'node:fs/promises'
+import {mkdir,mkdtemp,writeFile} from 'node:fs/promises'
 import {resolve} from 'node:path'
 import assert from 'node:assert/strict'
+await mkdir('artifacts',{recursive:true})
 const data=await mkdtemp(resolve('artifacts/update-ui-'))
 const app=await electron.launch({args:['.'],env:{...process.env,SERVERS_TEST_DATA:data,SERVERS_DEV:'0'}})
 try {
@@ -11,6 +12,9 @@ try {
  await page.getByRole('button',{name:'软件更新',exact:true}).click()
  await page.getByRole('heading',{name:'关于与更新'}).waitFor()
  await page.getByLabel('自动检查更新',{exact:true}).uncheck()
+ await page.getByLabel('更新通道',{exact:true}).selectOption('beta')
+ await page.waitForFunction(async()=>(await window.servers.updateSnapshot()).channel==='beta')
+ await page.getByText(/仅接收 Beta 和正式版/).waitFor()
  await page.getByLabel('更新通道',{exact:true}).selectOption('stable')
  await page.waitForFunction(async()=>(await window.servers.updateSnapshot()).channel==='stable')
  await page.reload();await page.getByRole('button',{name:'软件更新',exact:true}).click()

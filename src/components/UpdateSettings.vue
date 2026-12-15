@@ -10,8 +10,8 @@ function settings(key, value) { emit('action','updateSettings',{channel:props.st
 <template>
   <section id="software-updates" class="update-settings" aria-labelledby="update-heading">
     <div class="update-heading"><div><h3 id="update-heading">关于与更新</h3><p>ServerLoom {{state.version}} · {{state.installed?'安装版':'便携版 / 开发环境'}}</p></div><button :disabled="checking" @click="emit('action','checkUpdate')">{{state.phase==='checking'?'正在检查…':'检查更新'}}</button></div>
-    <div class="update-preferences"><label>更新通道<select aria-label="更新通道" :value="state.channel" :disabled="locked" @change="settings('channel',$event.target.value)"><option value="stable">Stable · 稳定版</option><option value="alpha">Alpha · 预览版</option></select></label><label class="update-check"><input type="checkbox" :checked="state.autoCheck" :disabled="locked" @change="settings('autoCheck',$event.target.checked)"/>自动检查更新</label></div>
-    <p>预览版包含尚在验证的功能。切回稳定通道后等待更高版本，不会自动降级。</p>
+    <div class="update-preferences"><label>更新通道<select aria-label="更新通道" :value="state.channel" :disabled="locked" @change="settings('channel',$event.target.value)"><option value="stable">Stable · 稳定版</option><option value="beta">Beta · 公测版</option><option value="alpha">Alpha · 预览版</option></select></label><label class="update-check"><input type="checkbox" :checked="state.autoCheck" :disabled="locked" @change="settings('autoCheck',$event.target.checked)"/>自动检查更新</label></div>
+    <p>{{state.channel==='beta'?'仅接收 Beta 和正式版，不接收后续 Alpha。':state.channel==='alpha'?'接收 Alpha、Beta 和正式版。':'仅接收正式版。'}}切换通道只检查更高版本。</p>
     <p v-if="!state.installed">便携版可查看新版本并下载；安装一次安装版后，即可在软件内升级。</p>
     <div class="update-result" role="status" aria-live="polite">
       <p v-if="state.phase==='current'">当前通道暂无更新。</p>

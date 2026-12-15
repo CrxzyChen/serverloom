@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCPUFromCounterDeltas(t *testing.T) {
@@ -160,5 +161,44 @@ func TestFailedSampleHidesPreviousResources(t *testing.T) {
 	out, err := json.Marshal(s.answer(Query{Protocol: 1, Op: "status"}))
 	if err != nil || !strings.Contains(string(out), `"resources":null`) {
 		t.Fatal("status must explicitly withhold invalid resource readings")
+	}
+}
+
+func TestCommittedResourceGaugesAndCatalogPrivacy(t *testing.T) {
+	s := storeTest(t)
+	at := time.Now().Unix() / 5 * 5
+	cpu, mem := 0.0, 72.5
+	snapshot := &resourceSnapshot{
+		SampledAt: at, CPU: &cpu, Memory: &mem,
+		Disks: []diskReading{{Mount: "/", Percent: 45}, {Mount: "/sensitive-名字", Percent: 90.5}},
+	}
+	if err := s.saveSample(at, 5, "boot", 5, nil, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.saveSample(at+5, 10, "boot", 5, nil, &resourceSnapshot{SampledAt: at + 5}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		metric string
+		entity string
+		want   float64
+	}{{"system.cpu_percent", "host", 0}, {"system.memory_percent", "host", 72.5},
+		{"filesystem.used_percent", diskEntity("/"), 45}, {"filesystem.used_percent", diskEntity("/sensitive-名字"), 90.5}} {
+		r, err := s.history(Query{From: at, To: at + 10, Metric: tc.metric, Entity: tc.entity, MaxPoints: 100})
+		if err != nil {
+			t.Fatal(err)
+		}
+		points := r.(map[string]any)["points"].([]Point)
+		if len(points) != 1 || points[0].Value == nil || *points[0].Value != tc.want || points[0].Coverage != 0 {
+			t.Fatalf("missing readings must not become zero: %v", points)
+		}
+	}
+	catalog, err := s.catalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(catalog)
+	if strings.Contains(string(raw), "sensitive") {
+		t.Fatal("mount leaked into catalog")
 	}
 }

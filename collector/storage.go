@@ -77,6 +77,9 @@ func (s *Storage) saveSample(at int64, mono float64, boot string, interval int, 
 	defer tx.Rollback()
 	var lastWall int64
 	tx.QueryRow("SELECT value FROM metadata WHERE key='lastSample'").Scan(&lastWall)
+	if resources != nil && resources.SampledAt == at {
+		metrics = resources.gauges(metrics)
+	}
 	for _, m := range metrics {
 		kind := "gauge"
 		total, peak, weight, invalid := m.Value, m.Value, 1., 0

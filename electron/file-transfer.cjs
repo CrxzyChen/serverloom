@@ -170,6 +170,7 @@ async function uploadFile(sftp, remote, local, options) {
             point.source !== statVersion(original)) throw new Error('上传断点与源文件不匹配，请重新选择')
       }
       if (point) point.source=statVersion(original)
+      if(options.trace) Object.assign(options.trace,{stage,sourceVersion:statVersion(original),size})
       const handle = point?.stage ? await call(sftp,'open',stage,'r+') : await call(sftp, 'open', stage, 'wx', 0o600)
       owned = !point?.stage
       try {
@@ -197,6 +198,7 @@ async function uploadFile(sftp, remote, local, options) {
     signal?.throwIfAborted()
     // POSIX rename would overwrite a file created after the last lstat.
     committing = true
+    if(options.trace) Object.assign(options.trace,{committing:true,expected:point?.digest || (options.trace.size===0?createHash('sha256').digest('hex'):null)})
     try {
       await call(sftp, 'ext_openssh_hardlink', stage, remote)
     } catch (error) {
@@ -237,6 +239,8 @@ async function downloadFile(sftp, remote, local, options) {
       if (point) { point.source=signature(original); point.before=before }
       if (point?.stage && (await localVersion(stage) !== point.localVersion || await localVersion(local) !== before))
         throw new Error('下载断点或本地目标已变化，请重新选择')
+      if(options.trace) Object.assign(options.trace,{stage,before,size:original.size,
+        sourceVersion:JSON.stringify(['file',original.size,original.mtime,original.mode,original.uid,original.gid])})
       const destination = await fs.open(stage, point?.stage ? 'r+' : 'wx', 0o600)
       owned = !point?.stage
       try {
@@ -272,6 +276,7 @@ async function downloadFile(sftp, remote, local, options) {
     if (await localVersion(local) !== before) throw new Error('本地目标已变化，请重新选择保存位置并确认')
     signal?.throwIfAborted()
     committing=true
+    if(options.trace) Object.assign(options.trace,{committing:true,expected:point?.digest || (options.trace.size===0?createHash('sha256').digest('hex'):null)})
     if (before === null) await fs.link(stage, local)
     else { await fs.rename(stage, local); owned = false }
   } catch (error) {
@@ -292,4 +297,4 @@ async function downloadFile(sftp, remote, local, options) {
   }
 }
 
-module.exports = { uploadFile, downloadFile, copyBlocks, ensureAbsent, localVersion, sourceVersion, call, closeChannel, setDeadline, requireUploadSupport }
+module.exports = { statVersion, uploadFile, downloadFile, copyBlocks, ensureAbsent, localVersion, sourceVersion, call, closeChannel, setDeadline, requireUploadSupport }

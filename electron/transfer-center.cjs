@@ -14,8 +14,9 @@ class TransferCenter {
   snapshot() {
     const now=Date.now()
     for (const row of this.rows) if (row.expires<=now) row.retryItems=null
-    return {revision:this.revision,items:this.rows.map(({retryItems,version,retryToken,reopening,results,errors,warnings,...publicView})=>({
+    return {revision:this.revision,reviews:this.jobs.workbench.reviews?.list()||[],items:this.rows.map(({retryItems,version,retryToken,reopening,results,errors,warnings,...publicView})=>({
       ...publicView, results:results.slice(0,100), errors:errors.slice(0,20), warnings:warnings.slice(0,20),
+      needsReview:retryItems?.some(i=>i.point?.review&&!this.jobs.workbench.reviews?.canRetry(i.point.review))||false,
       canRetry:!!(version && retryItems?.length && !reopening), retryCount:retryItems?.length||0, reopening:!!reopening
     }))}
   }
@@ -95,6 +96,10 @@ class TransferCenter {
     }
     return items
   }
+  requireReviewed(items) {
+    if(items.some(i=>i.point?.review&&!this.jobs.workbench.reviews?.canRetry(i.point.review)))
+      throw new Error('提交结果不确定、同名目标已存在或源文件已变化，请先核对结果或重新选择文件')
+  }
   abortConnections() {
     for (const controller of this.connecting.values()) controller.abort(new Error('已取消传输重连'))
   }
@@ -112,6 +117,7 @@ class TransferCenter {
           (row.retryToken && job?.retry===row.retryToken))
         throw new Error('重试已失效，请重新选择文件')
       const items=this.selection(row,choices)
+      this.requireReviewed(items)
       const controller=new AbortController(), {signal}=controller
       this.connecting.set(key,controller)
       row.reopening=true

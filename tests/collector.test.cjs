@@ -149,3 +149,37 @@ test('uninstall is explicit, scoped to managed program files, and retains histor
  assert.match(command,/systemctl stop serverloom-collector; systemctl disable serverloom-collector/)
  assert.equal(result.retainedData,true);assert.match(command,/readlink -f/);assert.match(command,/serverloom-collector-v1/);assert.match(command,/rm -f --/);assert.doesNotMatch(command,/rm -rf|\/var\/lib\/serverloom-collector/)
 })
+
+test('gauge queries bind metric, mount identity and window, preserve zero and reject stale responses',async()=>{
+ const {readGauge,diskEntity}=require('../electron/resource-history.cjs')
+ const status={resources:{disks:[{mount:'/'},{mount:'/sensitive-名字'}]},capabilities:['resources.history.v1']}
+ const range={from:1200,to:1800,maxPoints:300}
+ const get=(resource,read,extra={})=>readGauge(status,{resource,...extra},range,read)
+ const series=q=>({...q,stepSeconds:60,points:[{time:1200,value:0,peak:0,samples:1},{time:1320,value:103},{time:1380,value:50,peak:99}]})
+ const disk=await get('disk',q=>{
+  assert.equal(q.entity,diskEntity('/sensitive-名字'))
+  assert.doesNotMatch(JSON.stringify(q),/sensitive/)
+  assert.equal(q.metric,'filesystem.used_percent')
+  return series(q)
+ },{mount:'/sensitive-名字'})
+ assert.deepEqual(disk.series.points.map(p=>p.value),[0,null,50])
+ assert.equal(disk.series.points[2].peak,99)
+ assert.equal(disk.mount,'/sensitive-名字')
+ await assert.rejects(get('disk',series,{mount:'relative'}),/挂载点/)
+ await assert.rejects(get('cpu',q=>({...series(q),metric:'system.memory_percent'})),/不一致/)
+ await assert.rejects(get('memory',q=>({...series(q),from:1})),/不一致/)
+ await assert.rejects(get('memory',q=>({...series(q),points:[{time:1810,value:50}]})),/时间戳/)
+ assert.equal((await readGauge({},{resource:'cpu'},range,()=>assert.fail('old versions cannot serve gauges'))).supported,false)
+})
+test('an exact alert interface is never substituted with the first current NIC',async()=>{
+ const wb={open:async()=>({id:'s'}),close:()=>{},command:async(id,cmd,input)=>{
+   if(cmd.startsWith('if '))return {code:0,stdout:'installed'}
+   const q=JSON.parse(input)
+   assert.notEqual(q.op,'history')
+   return {code:0,stdout:JSON.stringify({protocol:1,ok:true,data:q.op==='catalog'?[{name:'network.rx_bytes',entity:'other'}]:{}})}
+ }}
+ const r=await new Collector(wb,'unused').snapshot('server',{from:1,to:60,strictEntity:true,entity:'old'})
+ assert.equal(r.entity,'old')
+ assert.ok(r.noInterface)
+ assert.equal(r.rx,null)
+})

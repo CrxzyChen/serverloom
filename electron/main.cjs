@@ -35,7 +35,7 @@ let window, runtime, store, workbench, migration, attachments, copilot, migratio
 const threads = new Map()
 const connectionChecks = new Set()
 const updateOperations = new Set()
-const updateProtected = /^(backup:(enter|create)|collector:|inspection:run|watch:(save|enable|remove|run|read)|workbench:(open|input|list|stat|change|preview|save|transfer|bandwidth)|server:test|migration:|runtime:(start|login)|attachments:add)/
+const updateProtected = /^(support:export|backup:(enter|create)|collector:|inspection:run|watch:(save|enable|remove|run|read|silence|ack)|workbench:(open|input|list|stat|change|preview|save|transfer|bandwidth)|server:test|migration:|runtime:(start|login)|attachments:add)/
 const dev = !app.isPackaged && process.env.SERVERS_DEV === '1'
 function windowState() { return { maximized: !!window?.isMaximized(), focused: !!window?.isFocused(), fullscreen: !!window?.isFullScreen() } }
 function confirmDiscardEdits(action) {
@@ -82,6 +82,21 @@ if (primaryInstance) app.whenReady().then(async () => {
     .catch(() => '')
   runtime = new Runtime(directory, !app.isPackaged && process.env.SERVERS_TEST_DATA && process.env.SERVERS_TEST_RUNTIME_HOME ? process.env.SERVERS_TEST_RUNTIME_HOME : join(app.getPath('userData'), 'codex'))
   store = new Store(join(app.getPath('userData'), 'servers.json'))
+  const report=new (require('./support-report.cjs').SupportReport)(async()=>{
+    const data=await store.read().catch(()=>null)
+    const collector=await readFile(join(directory,'../collector/manifest.json'),'utf8')
+      .then(content=>JSON.parse(content).version).catch(()=>null)
+    const info={app:app.getVersion(),runtimeVersion,collector,electron:process.versions.electron,
+      platform:process.platform,arch:process.arch,os:require('node:os').release(),recovery:recoveryMode,
+      runtime:runtime.state,updater:updates?.state.phase,notifications:!Notification.isSupported()?'unsupported':
+        inspectionWatch?.notificationFailed?'failed':'available'}
+    return {data,info}
+  },()=>dialog.showSaveDialog(window,{
+    title:'另存本机诊断摘要',defaultPath:'serverloom-diagnostics-'+Date.now()+'.json',
+    filters:[{name:'JSON',extensions:['json']}]
+  }))
+  handle('support:preview',()=>report.preview())
+  handle('support:export',token=>report.export(token))
   const recovery = await require('./recovery.cjs').setupRecovery({
     app, safeStorage:require('electron').safeStorage, dialog, handle, store, dev,
     openWindow: () => {
@@ -126,6 +141,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   migration = new Migration(store, join(app.getPath('userData'), 'imported-credentials'))
   async function migrationJob(fn) { if (migrationBusy) throw new Error('请等待当前迁移操作完成'); migrationBusy = true; try { return await fn() } finally { migrationBusy = false } }
   workbench = new Workbench(store, event => window?.webContents.send('runtime:event', event))
+  const hostTrust=new (require('./host-trust.cjs').HostTrust)(workbench,join(app.getPath('userData'),'trusted-hosts'))
   const emitFileEvent = event => {
     if (window && !window.isDestroyed()) window.webContents.send('runtime:event',event)
   }
@@ -173,6 +189,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   store.onInventoryCommitted = (servers, data) => {
     scheduleApprovals.invalidate(data)
     fileJobs.inventoryChanged(servers)
+    workbench.inventoryChanged(servers)
     inspections.inventoryChanged(servers)
     diagnostics.prune(servers)
     inspectionWatch.committed(data)
@@ -183,6 +200,8 @@ if (primaryInstance) app.whenReady().then(async () => {
   handle('watch:enable', value => inspectionWatch.enable(value))
   handle('watch:remove', value => inspectionWatch.remove(value))
   handle('watch:run', value => inspectionWatch.tick(value))
+  handle('watch:ack', seq => inspectionWatch.acknowledge(seq))
+  handle('watch:silence', value => inspectionWatch.silence(value))
   handle('watch:read', seq => inspectionWatch.markRead(seq))
   handle('inspection:run', value => { inspectionWatch.interrupt(); return inspections.run(value) })
   handle('inspection:cancel', id => inspections.cancel(id))
@@ -195,6 +214,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   })
   powerMonitor.on('resume', () => inspectionWatch.resume('sleep'))
   handle('collector:evidence', view => diagnostics.single(view))
+  handle('collector:incident-evidence',seq=>diagnostics.incident(seq))
   handle('collector:group-evidence', rows => diagnostics.group(rows))
   handle('collector:diagnose', token => {
     if (runtime.state !== 'ready') throw new Error('请启动 Codex 并登录后再发送诊断')
@@ -326,6 +346,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   })
   handle('workbench:cancel-transfer', id => fileJobs.cancel(id))
   handle('workbench:detach-transfer', id => fileJobs.detach(id))
+  handle('workbench:transfer-review', id => workbench.reviews.recheck(id))
   handle('workbench:queue', () => fileJobs.center.snapshot())
   handle('workbench:queue-control', value => {
     if (!['pause','resume','cancel'].includes(value.action)) throw new Error('未知传输操作')
@@ -357,7 +378,16 @@ if (primaryInstance) app.whenReady().then(async () => {
     const controller = new AbortController()
     controller.requestId = value.requestId
     connectionChecks.add(controller)
-    try { return await connectionCheck(workbench, value.serverId, targetVersion(value), value.kind, controller.signal) }
+    try {
+      if (value.kind==='fingerprint') return await hostTrust.inspect(value,controller.signal)
+      if (value.kind==='confirmFingerprint') {
+        const server=await hostTrust.confirm(value,controller.signal)
+        threads.delete(server.id)
+        window?.webContents.send('runtime:event',{method:'servers/changed',params:{server,notice:'主机指纹已核对，请重新检查连接'}})
+        return {status:'saved',server}
+      }
+      return await connectionCheck(workbench,value.serverId,targetVersion(value),value.kind,controller.signal)
+    }
     finally { connectionChecks.delete(controller) }
   })
   handle('server:cancel-check', requestId => {

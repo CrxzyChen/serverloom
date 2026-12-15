@@ -34,11 +34,20 @@ function buildSshArgs(value, profile = 'connection') {
   args.push('-p', String(server.port), '-l', server.user, '--', server.host.replace(/^\[|\]$/g, ''), profiles[profile])
   return args
 }
+// Scoped trust must never override a revocation in the user's normal file.
+async function checkRevocation(server,lookup=require('./migration.cjs').hostKeys) {
+  if (!server.knownHostsPath) return
+  const system=await lookup({...server,knownHostsPath:''})
+  const revoked=new Set(system.filter(key=>key.revoked).map(key=>key.data))
+  if (revoked.size && (await lookup(server)).some(key=>revoked.has(key.data))) {
+    throw new Error('主机指纹已撤销，请联系管理员')
+  }
+}
 function classifyFailure(error, stderr = '') {
   if (error.name === 'AbortError') return { status: 'canceled', message: '连接测试已停止' }
   if (error.code === 'ENOENT') return { status: 'failed', reason: 'ssh_missing', message: '本机未安装 OpenSSH 客户端' }
-  if (/REMOTE HOST IDENTIFICATION HAS CHANGED/i.test(stderr)) return { status: 'failed', reason: 'host_key_changed', message: '服务器主机指纹发生变化，请核实后更新 known_hosts；未绕过验证' }
-  if (/Host key verification failed|No .*host key is known/i.test(stderr)) return { status: 'failed', reason: 'host_key_untrusted', message: '尚未信任此服务器主机指纹，请先核实并通过 SSH 确认一次' }
+  if (/REMOTE HOST IDENTIFICATION HAS CHANGED/i.test(stderr)) return { status: 'failed', reason: 'host_key_changed', message: '服务器主机指纹发生变化，请在概览的分项诊断中重新核验' }
+  if (/Host key verification failed|No .*host key is known/i.test(stderr)) return { status: 'failed', reason: 'host_key_untrusted', message: '尚未信任此服务器主机指纹，请在概览的分项诊断中核对主机指纹' }
   if (/UNPROTECTED PRIVATE KEY FILE|bad permissions|permissions .* (?:too open|too permissive)|Bad owner or permissions/i.test(stderr)) return { status: 'failed', reason: 'key_permissions', message: '本机私钥权限过宽，OpenSSH 拒绝加载；尚不能判断服务器是否接受密钥，无需重建。应用导入的私钥会自动收紧权限；外部私钥需先修复本机权限。' }
   if (/Load key .*Permission denied|Identity file .*not accessible/i.test(stderr)) return { status: 'failed', reason: 'key_unreadable', message: '本机私钥文件无法读取，请检查路径和访问权限；尚未验证服务器认证' }
   if (/invalid format|error in libcrypto/i.test(stderr)) return { status: 'failed', reason: 'key_format', message: '本机私钥格式无法识别，请核对是否选中了正确的私钥文件' }
@@ -52,6 +61,7 @@ function classifyFailure(error, stderr = '') {
 async function runProfile(server, profile, signal) {
   signal?.throwIfAborted()
   const args = buildSshArgs(server, profile)
+  await checkRevocation(server)
   if (server.authType === 'privateKey') await validateKeyPath(server.privateKeyPath)
   signal?.throwIfAborted()
   const binary = process.platform === 'win32' ? join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'OpenSSH', 'ssh.exe') : '/usr/bin/ssh'
@@ -113,6 +123,7 @@ async function executeCommand(server, command, timeoutMs = 30000, signal, runner
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 120000) throw new Error('超时必须为 1000–120000 毫秒')
   signal?.throwIfAborted()
   const args = buildCommandArgs(server, command)
+  await checkRevocation(server)
   if (server.authType === 'privateKey') await validateKeyPath(server.privateKeyPath)
   signal?.throwIfAborted()
   const binary = process.platform === 'win32' ? join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'OpenSSH', 'ssh.exe') : '/usr/bin/ssh'
@@ -125,4 +136,4 @@ async function executeCommand(server, command, timeoutMs = 30000, signal, runner
     })
   })
 }
-module.exports = { validateKeyPath, buildSshArgs, classifyFailure, testConnection, probeCommand, inspectHardware, parseHardware, hardwareChecks, buildCommandArgs, executeCommand }
+module.exports = { checkRevocation, validateKeyPath, buildSshArgs, classifyFailure, testConnection, probeCommand, inspectHardware, parseHardware, hardwareChecks, buildCommandArgs, executeCommand }

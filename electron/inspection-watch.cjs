@@ -1,3 +1,4 @@
+const incidents = require('./watch-incidents.cjs')
 const { randomUUID } = require('node:crypto')
 const { connectionVersion } = require('./store.cjs')
 const { watchIntervals, watchStatus, breakStreaks, recordObservation } = require('./inspection-alerts.mjs')
@@ -43,7 +44,12 @@ function savePlan(state, servers, value, now) {
     nextAt: changed ? now : old.nextAt
   }
   if (old?.intervalMinutes !== plan.intervalMinutes) targets.forEach(breakStreaks)
-  if (old) Object.assign(old, plan)
+  if (old) {
+    // Do not extend an all-host maintenance window silently to a new inventory.
+    if(targets.some(t=>t!==existing.get(t.id)))old.silences=(old.silences||[]).filter(w=>w.serverId&&targets.some(t=>t.id===w.serverId&&t===existing.get(t.id)))
+    Object.assign(old,plan)
+    incidents.pruneSilences(old,now)
+  }
   else state.plans.push(plan)
   return plan.id
 }
@@ -115,7 +121,7 @@ class InspectionWatch {
         if (pauseChanged) breakStreaks(target)
       }
       if (pauseChanged && !data.scheduler?.paused) plan.nextAt = this.clock()
-      if (invalidate) { plan.revision = randomUUID(); state.version++ }
+      if (invalidate) { incidents.pruneSilences(plan,this.clock()); plan.revision = randomUUID(); state.version++ }
     }
   }
   committed(data) {
@@ -131,7 +137,7 @@ class InspectionWatch {
   }
   snapshot() {
     return {
-      ...this.state, serial: this.serial, stats: statistics(this.state), paused: this.paused, offline: this.offline,
+      ...this.state, observedAt:this.clock(), serial: this.serial, stats: statistics(this.state), paused: this.paused, offline: this.offline,
       running: this.running?.plans.map(p => p.id) || [], held: this.holds.size > 0,
       progress: { ...this.running?.progress },
       supported: this.supported, notificationFailed: !!this.notificationFailed, error: this.error || ''
@@ -167,6 +173,25 @@ class InspectionWatch {
       const plan = findPlan(state, ref)
       state.plans = state.plans.filter(p => p !== plan)
     })
+  }
+  acknowledge(value) {
+    return this.edit(state=>{
+      if(Number.isSafeInteger(value))return incidents.acknowledge(state,value,this.clock())
+      const plan=findPlan(state,value)
+      const target=plan.targets.find(t=>t.id===value.serverId && !t.invalid)
+      const rule=target && Object.hasOwn(target.rules,value.rule) && target.rules[value.rule]
+      if(!rule?.since || rule.since!==value.since || rule.openSeq!==value.openSeq)
+        throw new Error('异常状态已变化，请重新核对')
+      const event=state.events.find(e=>e.kind==='alert' && e.planId===plan.id && e.serverId===target.id &&
+        e.connectionVersion===target.connectionVersion && e.rule===value.rule && e.since===rule.since &&
+        (!rule.openSeq||rule.openSeq===e.seq))
+      if(event)return incidents.acknowledge(state,event.seq,this.clock())
+      // An unresolved incident can outlive all 200 retained event rows.
+      rule.acknowledgedAt ||= this.clock()
+    })
+  }
+  silence(value) {
+    return this.edit(state=>incidents.setSilence(findPlan(state,value),value,this.clock()))
   }
   markRead(seq) {
     return this.edit(state => {
@@ -264,14 +289,19 @@ class InspectionWatch {
           const pinned = targets.get(target.id)
           if (!pinned || pinned.invalid || !eligible(inventory.get(target.id), pinned)) continue
           const timing = { fresh: job.fresh, startedAt: job.startedAt, dueAt: plan.nextAt }
-          for (const change of recordObservation(pinned, row, plan.intervalMinutes, timing)) {
+          const changes=recordObservation(pinned,row,plan.intervalMinutes,timing)
+          const latest=current.get(plan.id)
+          incidents.sampleHistory(pinned,row,state.events,plan.id)
+          for (const change of changes) {
             const event = { ...change, seq: ++state.sequence, planId: plan.id, serverId: target.id, connectionVersion: target.connectionVersion }
+            incidents.enrich(state,event,latest,pinned,row,inventory.get(target.id),finished)
             events.push(event)
-            if (plan.desktop) desktop.push({ kind: change.kind, rule: change.rule })
+            if (latest.desktop && !event.silenced) desktop.push({ kind: change.kind, rule: change.rule })
           }
         }
         for (const plan of plans) {
           const saved = current.get(plan.id)
+          incidents.pruneSilences(saved,finished)
           saved.lastAt = finished
           if (job.fresh || !ref || saved.nextAt <= finished) saved.nextAt = finished + 60 * saved.intervalMinutes
         }

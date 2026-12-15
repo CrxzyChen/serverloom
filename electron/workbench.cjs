@@ -1,3 +1,4 @@
+const { FileReviews, digest } = require('./file-review.cjs')
 const { Client } = require('ssh2')
 const { execFile } = require('node:child_process')
 const { promisify } = require('node:util')
@@ -7,7 +8,7 @@ const { homedir } = require('node:os')
 const { randomUUID, createHash } = require('node:crypto')
 const { isUtf8 } = require('node:buffer')
 const { validateServer, connectionVersion, checkConnectionVersion } = require('./store.cjs')
-const { validateKeyPath } = require('./ssh.cjs')
+const { validateKeyPath, checkRevocation } = require('./ssh.cjs')
 const exec = promisify(execFile)
 function trustedKeys(output) {
   const keys = new Set(), revoked = new Set()
@@ -77,7 +78,7 @@ async function replaceFile(sftp, temp, path) {
   }
 }
 
-async function saveText(sftp, path, text, revision, binding, checkTarget, archive) {
+async function saveText(sftp, path, text, revision, binding, checkTarget, archive, trace) {
   const original = await textSnapshot(sftp, path, binding)
   checkRevision(original, revision)
   const bytes = Buffer.from(text, 'utf8')
@@ -90,6 +91,7 @@ async function saveText(sftp, path, text, revision, binding, checkTarget, archiv
   const backup = archive ? await archive(original.bytes) : undefined
   await checkTarget()
   const temp = posix.join(posix.dirname(path), `.serverloom-${randomUUID()}.tmp`)
+  Object.assign(trace,{stage:temp,expected:digest(data),original:digest(original.bytes),size:data.length})
   const handle = await call(sftp, 'open', temp, 'wx', 0o600)
   try {
     let staged
@@ -117,6 +119,7 @@ async function saveText(sftp, path, text, revision, binding, checkTarget, archiv
     checkRevision(current, revision)
     if (['uid', 'gid', 'mode'].some(key => original.attrs[key] !== current.attrs[key])) throw new Error('服务器文件权限已更改，请重新打开后再编辑')
     await checkTarget()
+    trace.committing=true
     await replaceFile(sftp, temp, path)
     return { revision: revisionOf(data, binding), size: data.length, modified: staged.mtime * 1000, backup }
   } catch (error) {
@@ -127,7 +130,7 @@ async function saveText(sftp, path, text, revision, binding, checkTarget, archiv
 }
 
 class Workbench {
-  constructor(store, emit) { this.store = store; this.emit = emit; this.sessions = new Map(); this.savingFiles = new Set() }
+  constructor(store, emit) { this.store = store; this.emit = emit; this.sessions = new Map(); this.savingFiles = new Set(); this.reviews=new FileReviews(this) }
   get available() { return Math.max(0, 12 - this.sessions.size) }
   async open(serverId, kind, cols = 80, rows = 24, quiet = false, expectedVersion, options = {}) {
     if (!['ssh', 'files'].includes(kind)) throw new Error('工具类型无效')
@@ -173,13 +176,14 @@ class Workbench {
     const keygen = process.platform === 'win32' ? join(process.env.SystemRoot || 'C:\\Windows', 'System32/OpenSSH/ssh-keygen.exe') : '/usr/bin/ssh-keygen'
     let known
     try { known = (await exec(keygen, ['-F', target, '-f', server.knownHostsPath || join(homedir(), '.ssh/known_hosts')], { windowsHide: true, timeout: 5000, signal })).stdout }
-    catch { throw new Error('未找到已信任主机指纹，请先在系统 SSH 核实一次') }
+    catch { throw new Error('未找到可信主机指纹，请到概览的分项诊断中核对主机指纹') }
+    await checkRevocation(server)
     const auth = server.authType === 'privateKey' ? { privateKey: await readFile(await validateKeyPath(server.privateKeyPath)) } : { agent: process.env.SSH_AUTH_SOCK || (process.platform === 'win32' ? '\\\\.\\pipe\\openssh-ssh-agent' : undefined) }
     const version = connectionVersion(stored)
     signal?.throwIfAborted()
     this.get(id)
     const client = new Client()
-    Object.assign(session, { client, server, version })
+    Object.assign(session, { client, server, version, authorizationId:stored.authorizationId || '' })
     const notify = (type, value) => {
       if (!quiet) this.emit({ method: 'workbench/event', params: { id, requestId, type, ...value } })
     }
@@ -212,7 +216,8 @@ class Workbench {
         catch (error) { this.emit({ method: 'runtime/storageError', params: { message: error.message } }) }
       }
       await this.verifyTarget(id)
-      return { id, server: { id: server.id, name: server.name, host, port: server.port, user: server.user, connectionVersion: version }, home: session.sftp ? await call(session.sftp, 'realpath', '.') : undefined }
+      const uploadSupported = session.sftp ? session.sftp._extensions?.['hardlink@openssh.com']==='1' && typeof session.sftp.ext_openssh_hardlink==='function' : undefined
+      return { id, uploadSupported, server: { id: server.id, name: server.name, host, port: server.port, user: server.user, connectionVersion: version }, home: session.sftp ? await call(session.sftp, 'realpath', '.') : undefined }
     } catch (error) { this.close(id); throw error }
   }
   get(id, kind) { const s = this.sessions.get(id); if (!s || (kind && s.kind !== kind)) throw new Error('连接已关闭，请重新连接'); return s }
@@ -221,6 +226,7 @@ class Workbench {
     if (session.version !== undefined) {
       const stored = (await this.store.read()).servers.find(s => s.id === session.server.id)
       checkConnectionVersion(stored, session.version)
+      if (session.authorizationId!==undefined && session.authorizationId!==(stored.authorizationId||'')) throw new Error('服务器连接配置已变化，请重新连接')
       if (this.sessions.get(id) !== session) throw new Error('连接已关闭，请重新连接')
     }
   }
@@ -235,6 +241,17 @@ class Workbench {
     s.stream?.close()
     s.client?.end()
     s.client?.destroy()
+  }
+  inventoryChanged(servers) {
+    // Drop live streams immediately on any committed change, even if the
+    // renderer has not received the updated inventory or the edit is undone.
+    for(const [id,session] of this.sessions) {
+      if(!session.version||!session.server?.id)continue
+      const current=servers.find(s=>s.id===session.server.id)
+      if(current&&connectionVersion(current)===session.version&&
+        (session.authorizationId===undefined||session.authorizationId===(current.authorizationId||'')))continue
+      try { this.close(id) } catch { this.sessions.delete(id) }
+    }
   }
   closeAll() { for (const id of this.sessions.keys()) this.close(id) }
   async command(id, command, input = '', timeoutMs = 15000) {
@@ -345,7 +362,13 @@ class Workbench {
   async preview(id, path) {
     const {server, sftp} = this.get(id, 'files')
     const target = remotePath(path)
-    return (await textSnapshot(sftp, target, fileBinding(server, target))).preview
+    const review=this.reviews.pendingSave(this.get(id,'files'),target)
+    const preview=(await textSnapshot(sftp, target, fileBinding(server, target))).preview
+    if(review&&preview.revision){
+      await this.verifyTarget(id)
+      review.reopened=true
+    }
+    return preview
   }
   async save(id, path, text, revision, backup = false) {
     const { sftp, server } = this.get(id, 'files')
@@ -360,15 +383,23 @@ class Workbench {
     if (actual !== target) throw new Error('文件父目录已变化，请重新打开文件')
     const key = JSON.stringify([server.host, server.port, actual])
     if (this.savingFiles.has(key)) throw new Error('此文件正在保存，请稍后重试')
+    const session=this.get(id,'files'), trace={}
+    if(this.reviews.pendingSave(session,target))throw new Error('上次保存结果尚未核对，请重新读取文件或到传输中心只读核对保存结果')
     this.savingFiles.add(key)
     try {
       const saved = await saveText(sftp, actual, text, revision, fileBinding(server, target),
         async () => { await this.verifyTarget(id); await checkParent(sftp,actual) },
-        backup===true ? bytes=>backupText(this,id,actual,bytes) : null)
+        backup===true ? bytes=>backupText(this,id,actual,bytes) : null, trace)
       this.invalidateFiles(id)
       await this.store.record({ kind: 'command', title: '编辑文件', detail: `${server.name} · ${target}` })
         .catch(error => this.emit({ method: 'runtime/storageError', params: { message: error.message } }))
       return saved
+    } catch(error) {
+      if (trace.stage && (trace.committing || !this.sessions.has(id) || error.message.includes(trace.stage))) {
+        this.reviews.add(session,'save',target,null,trace)
+        throw new Error(error.message+'。可在传输中心只读核对保存结果')
+      }
+      throw error
     } finally { this.savingFiles.delete(key) }
   }
   async transfer(id, remote, local, upload, options = {}) {
@@ -377,9 +408,23 @@ class Workbench {
     const verify = async () => { await this.verifyTarget(id); await checkParent(session.sftp,target) }
     await verify()
     const run = upload ? uploadFile : downloadFile
-    const warning = await run(session.sftp, target, local, {
-      progress: () => {}, ...options, verify
-    })
+    const trace={},point=options.point||{},kind=upload?'upload':'download'
+    let warning
+    try {
+      warning = await run(session.sftp, target, local, {
+        progress: () => {}, ...options, verify, trace, point
+      })
+    } catch(error) {
+      if(trace.stage && (trace.committing || !this.sessions.has(id) || error.message.includes(trace.stage))){
+        const review=this.reviews.add(session,kind,target,local,trace)
+        if(trace.committing && review) {
+          point.review=review
+          throw new Error(error.message+'。提交结果不确定，请先到传输中心核对结果')
+        }
+      }
+      throw error
+    }
+    if(warning) this.reviews.add(session,kind,target,local,trace)
     if (upload) this.invalidateFiles(id)
     const audit = await this.audit(upload ? '上传文件' : '下载文件', session.server, target)
     return { completed: true, warning: [warning, audit].filter(Boolean).join('。') }

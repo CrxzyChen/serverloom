@@ -3,6 +3,8 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"fmt"
 	"io"
 	"math"
 	"os"
@@ -38,6 +40,26 @@ type interfaceReading struct {
 	Name string   `json:"name"`
 	RX   *float64 `json:"rxBytesPerSecond,omitempty"`
 	TX   *float64 `json:"txBytesPerSecond,omitempty"`
+}
+
+// Store only a stable per-mount identifier in the catalog. A path may contain
+// account or project names. The desktop matches it against a local selection.
+func diskEntity(mount string) string {
+	return fmt.Sprintf("mount-%x", sha256.Sum256([]byte(mount)))
+}
+
+func (r *resourceSnapshot) gauges(metrics []Metric) []Metric {
+	add := func(name, entity string, n *float64) {
+		if n != nil && *n >= 0 && *n <= 100 {
+			metrics = append(metrics, Metric{Name: name, Entity: entity, Unit: "percent", Value: *n})
+		}
+	}
+	add("system.cpu_percent", "host", r.CPU)
+	add("system.memory_percent", "host", r.Memory)
+	for _, disk := range r.Disks {
+		add("filesystem.used_percent", diskEntity(disk.Mount), &disk.Percent)
+	}
+	return metrics
 }
 
 func (r *resourceSnapshot) recordRate(m Metric, value float64, valid bool) {

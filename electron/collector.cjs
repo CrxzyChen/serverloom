@@ -2,6 +2,7 @@ const { readFile, mkdtemp, writeFile } = require('node:fs/promises')
 const { join } = require('node:path')
 const { tmpdir } = require('node:os')
 const { createHash, randomUUID } = require('node:crypto')
+const {readGauge}=require('./resource-history.cjs')
 const semver = require('semver')
 const quote = value => "'" + String(value).replace(/'/g, "'\\''") + "'"
 const binary = '/usr/local/lib/serverloom-collector/collector'
@@ -70,7 +71,7 @@ class Collector {
   const reply=JSON.parse(raw);if(reply.protocol!==1)throw new Error('采集器查询协议不兼容，请升级客户端');if(!reply.ok)throw new Error(reply.error||'采集器查询失败');return {installed:true,...reply}
  })}
  async snapshot(serverId,value,version){
-  const q=request({op:'history',...value,metric:'network.rx_bytes',entity:value.entity||''})
+  const q=request({...value,op:'history',metric:'network.rx_bytes',entity:value.entity||''})
   return this.connected(serverId,version,async s=>{
    const probe=await this.command(s,`if [ -x ${binary} ]; then printf installed; else printf absent; fi`)
    if(probe==='absent')return {installed:false}
@@ -84,6 +85,12 @@ class Collector {
    }
    const catalog=await read({protocol:1,op:'catalog'})
    const interfaces=catalog.filter(m=>m.name==='network.rx_bytes').map(m=>m.entity)
+   if(value.resource) {
+    const gauge=await readGauge(status,value,q,read)
+    return {installed:true,status,catalog,entity:q.entity,rx:null,tx:null,gauge}
+   }
+   if(value.strictEntity && q.entity && !interfaces.includes(q.entity))
+    return {installed:true,status,catalog,entity:q.entity,rx:null,tx:null,noInterface:true}
    const entity=interfaces.includes(q.entity)?q.entity:interfaces.find(n=>n!=='lo')||interfaces[0]
    if(!entity)return {installed:true,status,catalog,entity:'',rx:null,tx:null}
    const rx=await read({...q,entity}),tx=await read({...q,entity,metric:'network.tx_bytes'})

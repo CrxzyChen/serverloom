@@ -1,4 +1,5 @@
 """Real Linux daemon acceptance. Uses only its own newly-created temporary data."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -43,6 +44,7 @@ try:
     assert first['modules']['network']['available']
     assert first['modules']['system']['available']
     assert 'resources.v1' in first['capabilities']
+    assert 'resources.history.v1' in first['capabilities']
     assert first['resources']['sampledAt'] == first['lastSample']
     assert 'cpuPercent' not in first['resources']
     # No query client is connected during this interval.
@@ -60,6 +62,13 @@ try:
     print('PASS fresh CPU, memory, disk and per-interface rates in status')
     catalog = query('catalog')['data']
     assert any(m['name'] == 'system.load1' for m in catalog)
+    root_id = 'mount-' + hashlib.sha256(b'/').hexdigest()
+    for name, entity in [('system.cpu_percent', 'host'), ('system.memory_percent', 'host'), ('filesystem.used_percent', root_id)]:
+        assert any(m['name'] == name and m['entity'] == entity for m in catalog)
+        series = query('history', **{'from': first['startedAt']-10, 'to': int(time.time())+1, 'metric': name, 'entity': entity, 'maxPoints': 100})['data']
+        assert series['points'] and all(0 <= p['value'] <= 100 and p['coverageSeconds'] == 0 for p in series['points'])
+    assert not any(m['entity'].startswith('/') for m in catalog if m['name'] == 'filesystem.used_percent')
+    print('PASS committed CPU, memory and per-mount disk histories without raw mount paths')
     nic = next(m['entity'] for m in catalog if m['name'] == 'network.rx_bytes')
     history = query('history', **{'from': first['startedAt']-10, 'to': int(time.time())+1, 'metric': 'network.rx_bytes', 'entity': nic, 'maxPoints': 100})['data']
     assert len(history['points']) >= 3

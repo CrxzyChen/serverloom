@@ -1,6 +1,6 @@
 # ServerLoom Collector 首轮交付
 
-当前采集器版本为 `0.1.0-alpha.4`，查询协议 1，数据库结构 2，配置结构 1。
+当前采集器版本为 `0.1.0-alpha.5`，查询协议 1，数据库结构 2，配置结构 1。
 
 安装器支持 systemd 219 及以上版本。安装时先启用再启动服务，停用与卸载时先停止再禁用服务，兼容不支持 `--now` 的版本。启用或启动失败均触发回退。
 
@@ -36,7 +36,7 @@ systemd 219–234 使用 `ProtectSystem=full` 和 `MemoryLimit`。安装器显�
 
 ## 最新资源快照
 
-自 `0.1.0-alpha.4` 起，`status` 的 `capabilities` 包含 `resources.v1`。桌面端沿用同一条状态查询。快照保存在服务进程内，采样事务成功提交后才发布。没有有效快照时 `resources` 为 `null`，缺测字段省略，真实的零值正常返回。桌面端检查 `resources.sampledAt` 与 `lastSample` 一致，并检查时间、存储错误和对应模块的状态。CPU 与分区使用率仅提供最新值，历史表和查询协议保持兼容。
+自 `0.1.0-alpha.4` 起，`status` 的 `capabilities` 包含 `resources.v1`。桌面端沿用同一条状态查询。快照保存在服务进程内，采样事务成功提交后才发布。没有有效快照时 `resources` 为 `null`，缺测字段省略，真实的零值正常返回。桌面端检查 `resources.sampledAt` 与 `lastSample` 一致，并检查时间、存储错误和对应模块的状态。仅提供快照的旧版仍可用于阈值告警。
 
 | `resources` 字段 | 来源和换算 |
 | --- | --- |
@@ -48,6 +48,18 @@ systemd 219–234 使用 `ProtectSystem=full` 和 `MemoryLimit`。安装器显�
 | `diskPartial`、`networkPartial` | 各类型最多返回 64 个设备，读取受限时标记覆盖不完整。桌面端还会逐方向检查速率缺失。有效高值仍可触发，缺测不能确认恢复。 |
 
 计数器与内存字段定义参见 [Linux 内核 /proc 文档](https://docs.kernel.org/filesystems/proc.html)。文件系统空闲块与可用块的区别见 [statfs(2)](https://man7.org/linux/man-pages/man2/statfs.2.html)。桌面端的阈值、更新与恢复策略见[自定义资源告警](workspace.md#自定义资源告警)。
+
+### 资源历史
+
+`0.1.0-alpha.5` 增加 `resources.history.v1`。三类使用率和现有流量计数器在同一事务中写入，沿用既有保留策略、协议 1 和结构 2。更新客户端后，仍需在每台主机手动确认升级。不会补写旧时段。
+
+| 历史指标 | 实体 | 单位 |
+| --- | --- | --- |
+| `system.cpu_percent`、`system.memory_percent` | `host` | 百分比 |
+| `filesystem.used_percent` | `mount-` 加挂载点 UTF-8 字节的 SHA-256 小写十六进制摘要 | 百分比 |
+| `network.rx_bytes`、`network.tx_bytes` | 网卡名 | 桶内总字节，速率为字节每秒 |
+
+桌面端从当前快照或原告警取得挂载点，在本机计算查询标识。指标目录和历史表使用摘要，常见挂载点仍可能通过猜测匹配。资源图表显示桶内均值、峰值和样本数，缺失区间留空。百分比指标的 `coverageSeconds` 固定为 0，不能用样本计数替代网络有效覆盖时间。查询固定到原指标、实体和起止时间，一次最多返回 300 点。
 
 ## 数据语义
 

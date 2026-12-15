@@ -82,7 +82,7 @@ class Store {
     return this.update(data => {
       signal?.throwIfAborted()
       const server = data.servers.find(s => s.id === snapshot.id)
-      if (!server || !sameConnection(server, snapshot)) throw new Error('测试期间连接配置发生变化，请使用新配置重新测试')
+      if (!server || !sameConnection(server, snapshot) || (server.authorizationId||'')!==(snapshot.authorizationId||'')) throw new Error('测试期间连接配置发生变化，请使用新配置重新测试')
       server.lastConnection = result
       data.history.unshift({ id: randomUUID(), at: new Date().toISOString(), kind: 'connection', title: 'SSH 连接测试', detail: `${server.name} · ${result.message}` })
       data.history = data.history.slice(0, 500)
@@ -93,7 +93,7 @@ class Store {
     return this.update(data => {
       signal?.throwIfAborted()
       const server = data.servers.find(s => s.id === snapshot.id)
-      if (!server || !sameConnection(server, snapshot)) throw new Error('采集期间连接配置发生变化，请重新采集')
+      if (!server || !sameConnection(server, snapshot) || (server.authorizationId||'')!==(snapshot.authorizationId||'')) throw new Error('采集期间连接配置发生变化，请重新采集')
       server.lastHardware = { status: result.status, checkedAt: result.checkedAt, summary: result.summary, missingSections: result.missingSections, message: result.message }
       data.history.unshift({ id: randomUUID(), at: new Date().toISOString(), kind: 'hardware', title: '硬件状态采集', detail: `${server.name} · ${result.message}` })
       data.history = data.history.slice(0, 500)

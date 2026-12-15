@@ -6,7 +6,8 @@ ServerLoom 0.10.0-alpha.2 adds a Windows NSIS installer and in-app updates. The 
 
 - Installed Windows builds use `electron-updater` with the public GitHub Releases provider for `CrxzyChen/serverloom`.
 - Portable builds check public release metadata and open a version download page. Install the NSIS edition once to enable in-app installation. Development builds cannot self-install.
-- Stable excludes prereleases; Alpha includes preview releases and subsequent stable versions. Neither channel automatically downgrades.
+- Stable receives only stable releases. Beta receives Beta and stable releases. Alpha receives Alpha, Beta and stable releases. All three require a higher semantic version. Changing channels clears the previous offer.
+- The first launch defaults to the build's channel. An existing selection survives upgrades. To stop receiving newer Alpha builds after moving to Beta, select **Beta · 公测版** in **设置 → 关于与更新**. An app that already has a pending download or installation must finish or cancel that operation first.
 - The desktop and pinned public Codex runtime are updated together. Authentication, SSH credentials, attachments, conversations and task data remain in the application user-data directory.
 - GitHub publication must be completed before real update discovery can succeed. No GitHub access token is shipped in the client.
 

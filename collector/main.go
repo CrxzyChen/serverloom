@@ -48,7 +48,7 @@ func (s *Service) answer(q Query) Reply {
 	switch q.Op {
 	case "status":
 		reply.Data = map[string]any{
-			"version": Version, "protocol": Protocol, "schema": Schema, "capabilities": []string{"network", "system", "history", "catalog", "resources.v1"},
+			"version": Version, "protocol": Protocol, "schema": Schema, "capabilities": []string{"network", "system", "history", "catalog", "resources.v1", "resources.history.v1"},
 			"modules": s.Modules, "config": s.Config, "startedAt": s.Started, "lastSample": s.Last,
 			"storageBytes": s.Store.size(), "error": s.Failure, "resources": s.Resources,
 		}

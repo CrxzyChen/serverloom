@@ -262,3 +262,53 @@ test('queue progress is incremental and does not retransmit prior paths or privi
   assert.ok(changes.every((msg,i)=>!i || msg.revision===changes[i-1].revision+1))
   assert.equal(changes.at(-1).items[0].state,'completed')
 })
+
+for (const upload of [true,false]) test((upload?'upload':'download')+' review is read-only, reports the partial file and binds the original host',async()=>{
+  const {wb,jobs,begin,drop,server}=await scenario(upload)
+  drop()
+  await begin()
+  const [entry]=jobs.center.snapshot().reviews
+  assert.equal(entry.kind,upload?'upload':'download')
+  assert.match(entry.stage,/\.part$/)
+  const result=await wb.reviews.recheck(entry.id)
+  assert.equal(result.target.state,'absent')
+  assert.equal(result.source.state,'unchanged')
+  assert.ok(result.stage.size>=262144)
+  assert.equal(result.retrySafe,true)
+  assert.equal(wb.sessions.size,0)
+  server.authorizationId='replaced'
+  await assert.rejects(wb.reviews.recheck(entry.id),/已变化/)
+  await assert.rejects(wb.reviews.recheck('/etc/file'),/失效/)
+})
+
+test('a lost upload acknowledgement cannot be blindly retried or treated as a success',async()=>{
+  const {wb,jobs,begin,sftp,result,bytes}=await scenario(true)
+  const commit=sftp.ext_openssh_hardlink.bind(sftp)
+  sftp.ext_openssh_hardlink=(stage,remote,cb)=>commit(stage,remote,()=>cb(Error('reply lost')))
+  const interrupted=await begin()
+  assert.equal(interrupted.count,0)
+  const [entry]=jobs.center.snapshot().reviews
+  const [row]=jobs.center.snapshot().items
+  assert.ok(row.needsReview)
+  await assert.rejects(jobs.center.control(row.key,'retry'),/核对结果/)
+  await assert.rejects(jobs.start({id:'first',upload:true,retry:interrupted.retry}),/核对结果/)
+  const check=await wb.reviews.recheck(entry.id)
+  assert.equal(check.target.state,'matches')
+  assert.equal(check.stage.state,'absent')
+  assert.equal(check.retrySafe,false)
+  assert.deepEqual(await result(),bytes)
+  await assert.rejects(jobs.center.control(row.key,'retry'),/核对结果/)
+  sftp.put('/data/payload','other')
+  assert.equal((await wb.reviews.recheck(entry.id)).target.state,'differs')
+  assert.doesNotMatch(JSON.stringify(jobs.center.snapshot().reviews),/digest|expected|sourceVersion|authorizationId/)
+})
+test('unconfirmed upload that did not commit can be explicitly retried only after a safe check',async()=>{
+  const {wb,jobs,begin,sftp,result,bytes}=await scenario(true)
+  sftp.ext_openssh_hardlink=(stage,remote,cb)=>cb(Error('reply lost'))
+  await begin()
+  const [entry]=jobs.center.snapshot().reviews
+  const [row]=jobs.center.snapshot().items
+  assert.ok((await wb.reviews.recheck(entry.id)).retrySafe)
+  await jobs.center.control(row.key,'retry')
+  assert.deepEqual(await result(),bytes)
+})

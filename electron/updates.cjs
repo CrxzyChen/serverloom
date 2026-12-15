@@ -2,12 +2,14 @@ const { valid, gt, prerelease } = require('semver')
 const RELEASES = 'https://github.com/CrxzyChen/serverloom/releases'
 const busyStates = new Set(['checking', 'downloading', 'waiting', 'installing'])
 function eligible(version, current, channel) {
-  return !!valid(version) && gt(version, current) && (channel === 'alpha' || !prerelease(version))
+  if (!valid(version) || !gt(version,current) || !['stable','beta','alpha'].includes(channel)) return false
+  const stage=prerelease(version)?.[0]
+  return stage===undefined || stage==='beta' && channel!=='stable' || stage==='alpha' && channel==='alpha'
 }
 class Updates {
   constructor({ version, installed, updater, store, fetch, emit, activity, suspend, resume, install, confirm }) {
     Object.assign(this, { updater, store, fetch, emit, activity, suspend, resume, install, confirm })
-    this.state = { version, installed, phase: 'idle', channel: prerelease(version) ? 'alpha' : 'stable', autoCheck: true, available: null, progress: 0, error: '', checkedAt: null, blockers: null }
+    this.state = { version, installed, phase: 'idle', channel: prerelease(version)?.[0]==='beta' ? 'beta' : prerelease(version) ? 'alpha' : 'stable', autoCheck: true, available: null, progress: 0, error: '', checkedAt: null, blockers: null }
     this.blockNew = false
     if (updater) {
       updater.autoDownload = false
@@ -20,7 +22,7 @@ class Updates {
   set(value) { Object.assign(this.state, value); this.emit(this.snapshot()) }
   async init() {
     const preferences = (await this.store.read()).updates
-    if (preferences) Object.assign(this.state, { channel: ['stable', 'alpha'].includes(preferences.channel) ? preferences.channel : this.state.channel, autoCheck: preferences.autoCheck !== false })
+    if (preferences) Object.assign(this.state, { channel: ['stable','beta','alpha'].includes(preferences.channel) ? preferences.channel : this.state.channel, autoCheck: preferences.autoCheck !== false })
     this.startTimer = setTimeout(() => this.automatic(), 30000); this.startTimer.unref?.()
     this.checkTimer = setInterval(() => this.automatic(), 6 * 3600000); this.checkTimer.unref?.()
     return this.snapshot()
@@ -28,7 +30,7 @@ class Updates {
   automatic() { if (this.state.autoCheck && !busyStates.has(this.state.phase) && this.state.phase !== 'ready') void this.check().catch(() => {}) }
   async settings(value) {
     if (busyStates.has(this.state.phase) || this.state.phase === 'ready') throw new Error('请先完成或取消当前更新，再切换设置')
-    if (!value || !['stable', 'alpha'].includes(value.channel) || typeof value.autoCheck !== 'boolean') throw new Error('更新设置无效')
+    if (!value || !['stable','beta','alpha'].includes(value.channel) || typeof value.autoCheck !== 'boolean') throw new Error('更新设置无效')
     await this.store.update(d => { d.updates = { channel: value.channel, autoCheck: value.autoCheck } })
     this.set({ channel: value.channel, autoCheck: value.autoCheck, available: null, phase: 'idle', error: '' }); return this.snapshot()
   }
@@ -38,8 +40,8 @@ class Updates {
     try {
       let info
       if (this.state.installed) {
-        this.updater.channel = this.state.channel === 'stable' ? 'latest' : 'alpha'
-        this.updater.allowPrerelease = this.state.channel === 'alpha'
+        this.updater.channel = this.state.channel === 'stable' ? 'latest' : this.state.channel
+        this.updater.allowPrerelease = this.state.channel !== 'stable'
         this.updater.allowDowngrade = false // Setting channel enables downgrade implicitly: always reset it.
         const result = await this.updater.checkForUpdates()
         info = result?.updateInfo
@@ -47,14 +49,19 @@ class Updates {
         const response = await this.fetch('https://api.github.com/repos/CrxzyChen/serverloom/releases?per_page=100', { headers: { Accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(20000) })
         if (!response.ok) throw new Error('Release source unavailable')
         const releases = await response.json()
-        const candidates = releases.filter(r => !r.draft && (this.state.channel === 'alpha' || !r.prerelease) && eligible(r.tag_name?.replace(/^v/, ''), this.state.version, this.state.channel))
+        const candidates = releases.filter(r => !r.draft && (!r.prerelease || (this.state.channel!=='stable' && prerelease(r.tag_name?.replace(/^v/, '')))) && eligible(r.tag_name?.replace(/^v/, ''), this.state.version, this.state.channel))
         candidates.sort((a,b) => gt(a.tag_name.replace(/^v/, ''), b.tag_name.replace(/^v/, '')) ? -1 : 1)
         const release = candidates[0]
         if (release) info = { version: release.tag_name.replace(/^v/, ''), releaseNotes: release.body }
       }
       const available = info && eligible(info.version, this.state.version, this.state.channel) ? { version: info.version, notes: (typeof info.releaseNotes === 'string' ? info.releaseNotes : (info.releaseNotes || []).map(n => n.note).join('\n')).slice(0, 30000), url: `${RELEASES}/tag/v${info.version}` } : null
       this.set({ phase: available ? 'available' : 'current', available, checkedAt: new Date().toISOString() })
-    } catch { this.set({ phase: 'error', error: '无法检查更新，请检查网络或稍后重试；发布源可能尚未就绪。' }) }
+    } catch (error) {
+      if (error?.code==='ERR_UPDATER_NO_PUBLISHED_VERSIONS' && this.state.channel==='beta') {
+        this.set({phase:'current',available:null,checkedAt:new Date().toISOString()})
+        return this.snapshot()
+      }
+      this.set({ phase: 'error', error: '无法检查更新，请检查网络或稍后重试；发布源可能尚未就绪。' }) }
     return this.snapshot()
   }
   async download() {
