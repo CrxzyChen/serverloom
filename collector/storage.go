@@ -67,6 +67,9 @@ func openStorage(path string) (*Storage, error) {
 	return &Storage{db, path}, nil
 }
 func (s *Storage) save(at int64, mono float64, boot string, interval int, metrics []Metric) error {
+	return s.saveSample(at, mono, boot, interval, metrics, nil)
+}
+func (s *Storage) saveSample(at int64, mono float64, boot string, interval int, metrics []Metric, resources *resourceSnapshot) error {
 	tx, e := s.DB.Begin()
 	if e != nil {
 		return e
@@ -100,6 +103,10 @@ func (s *Storage) save(at int64, mono float64, boot string, interval int, metric
 					peak = total / elapsed
 					invalid = 0
 				}
+			}
+			// Reuse the exact delta and validity checks used by the history graph.
+			if resources != nil {
+				resources.recordRate(m, peak, invalid == 0)
 			}
 			_, e = tx.Exec("INSERT OR REPLACE INTO baseline VALUES(?,?,?,?,?,?)", m.Name, m.Entity, m.Identity, boot, mono, strconv.FormatUint(*m.Counter, 10))
 			if e != nil {
@@ -175,33 +182,89 @@ type Point struct {
 	Invalid  int      `json:"invalid"`
 }
 
+// Each write updates all three tiers atomically. Retention and budget
+// eviction remove the oldest fine buckets first. Prefer the finest tier
+// that still covers the beginning of this metric/entity's requested range.
+// Read one tier throughout so overlapping rollups are never counted twice.
+func historyResolution(tx *sql.Tx, q Query) (int64, error) {
+	resolution := int64(5)
+	var first int64
+	found := false
+	for _, candidate := range []int64{5, 60, 3600} {
+		var at int64
+		var samples int
+		err := tx.QueryRow(`SELECT time,samples FROM points
+			WHERE name=? AND entity=? AND resolution=? AND time>=?
+			ORDER BY time LIMIT 1`, q.Metric, q.Entity, candidate, q.From).Scan(&at, &samples)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return 0, err
+		}
+		if found {
+			if at >= first || at >= q.To {
+				continue
+			}
+			// Slower sampling and bucket alignment can put the first fine
+			// sample later in the same rollup. Check that rollup's count
+			// before falling back, including samples past the query end.
+			if first-at < candidate {
+				var retained int
+				err = tx.QueryRow(`SELECT COALESCE(SUM(samples),0) FROM points
+					WHERE name=? AND entity=? AND resolution=? AND time>=? AND time<?`,
+					q.Metric, q.Entity, resolution, at, at+candidate).Scan(&retained)
+				if err != nil {
+					return 0, err
+				}
+				if retained >= samples {
+					continue
+				}
+			}
+		}
+		resolution, first, found = candidate, at, true
+	}
+	return resolution, nil
+}
+
 func (s *Storage) history(q Query) (any, error) {
 	if q.From < 0 || q.To <= q.From || q.To-q.From > 366*86400 || q.MaxPoints < 2 || q.MaxPoints > 1000 || len(q.Metric) > 80 || len(q.Entity) > 128 {
 		return nil, errors.New("invalid query range or limits")
 	}
-	resolution := int64(5)
-	now := time.Now().Unix()
-	if q.From < now-2*86400 {
-		resolution = 60
+	// Keep tier selection and aggregation on one snapshot, even during eviction.
+	tx, e := s.DB.Begin()
+	if e != nil {
+		return nil, e
 	}
-	if q.From < now-30*86400 {
-		resolution = 3600
+	defer tx.Rollback()
+	resolution, e := historyResolution(tx, q)
+	if e != nil {
+		return nil, e
 	}
-	step := ((q.To-q.From)/int64(q.MaxPoints) + resolution - 1) / resolution * resolution
-	if step < resolution {
-		step = resolution
-	}
-	rows, e := s.DB.Query(`SELECT time / ? * ? AS bucket,SUM(total),MAX(peak),SUM(weight),SUM(samples),SUM(invalid),kind FROM points WHERE resolution=? AND name=? AND entity=? AND time>=? AND time<? GROUP BY bucket,kind ORDER BY bucket LIMIT 1001`, step, step, resolution, q.Metric, q.Entity, q.From, q.To)
+	span := q.To - q.From
+	// Round up before division, then align to the first eligible source
+	// bucket. Epoch-aligned groups could introduce an extra partial bucket.
+	step := ((span-1)/(int64(q.MaxPoints)*resolution) + 1) * resolution
+	origin := q.From + min((resolution-q.From%resolution)%resolution, span)
+	rows, e := tx.Query(`SELECT (time-?)/? AS bucket,SUM(total),MAX(peak),SUM(weight),SUM(samples),SUM(invalid),kind
+		FROM points WHERE resolution=? AND name=? AND entity=? AND time>=? AND time<?
+		GROUP BY bucket,kind ORDER BY bucket`, origin, step, resolution, q.Metric, q.Entity, q.From, q.To)
 	if e != nil {
 		return nil, e
 	}
 	defer rows.Close()
 	out := []Point{}
+	var coverage float64
 	for rows.Next() {
 		var p Point
+		var bucket int64
 		var kind string
-		if e = rows.Scan(&p.Time, &p.Total, &p.Peak, &p.Coverage, &p.Samples, &p.Invalid, &kind); e != nil {
+		if e = rows.Scan(&bucket, &p.Total, &p.Peak, &p.Coverage, &p.Samples, &p.Invalid, &kind); e != nil {
 			return nil, e
+		}
+		p.Time = origin + bucket*step
+		if len(out) >= q.MaxPoints || (len(out) > 0 && p.Time <= out[len(out)-1].Time) {
+			return nil, errors.New("inconsistent history buckets")
 		}
 		if p.Coverage > 0 {
 			v := p.Total / p.Coverage
@@ -212,9 +275,14 @@ func (s *Storage) history(q Query) (any, error) {
 		if kind != "counter" {
 			p.Coverage = 0
 		}
+		coverage += p.Coverage
 		out = append(out, p)
 	}
-	return map[string]any{"points": out, "stepSeconds": step, "resolutionSeconds": resolution, "from": q.From, "to": q.To, "metric": q.Metric, "entity": q.Entity, "boundaryPolicy": "buckets selected by start time; partial boundaries are approximate"}, rows.Err()
+	return map[string]any{
+		"points": out, "stepSeconds": step, "resolutionSeconds": resolution, "coverageSeconds": coverage,
+		"from": q.From, "to": q.To, "metric": q.Metric, "entity": q.Entity,
+		"boundaryPolicy": "buckets selected by start time; partial boundaries are approximate",
+	}, rows.Err()
 }
 func (s *Storage) catalog() (any, error) {
 	rows, e := s.DB.Query("SELECT name,entity,unit,kind,MIN(time),MAX(time) FROM points GROUP BY name,entity,unit,kind ORDER BY name,entity")

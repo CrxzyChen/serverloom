@@ -31,9 +31,12 @@ class Store {
   update(fn) {
     const job = this.queue.then(async () => {
       const data = await this.read(); const result = await fn(data)
+      this.beforeCommit?.(data)
       await mkdir(dirname(this.file), { recursive: true })
       await writeFile(this.file + '.tmp', JSON.stringify(data, null, 2), { mode: 0o600 })
       await replaceFile(this.file + '.tmp', this.file)
+      // Observe each committed target set, including an edit immediately followed by a revert.
+      this.onInventoryCommitted?.(data.servers, data)
       return result
     })
     this.queue = job.catch(() => {}); return job
@@ -121,5 +124,18 @@ function assignGroup(data, server, patch) {
     server.groupId = group?.id || ''; server.group = group?.name || ''
   }
 }
-function sameConnection(a, b) { return ['host', 'port', 'user', 'authType', 'privateKeyPath', 'knownHostsPath'].every(key => (a[key] ?? '') === (b[key] ?? '')) }
-module.exports = { replaceFile, Store, validateServer, sameConnection, assignGroup }
+const connectionFields = ['host', 'port', 'user', 'authType', 'privateKeyPath', 'knownHostsPath']
+function sameConnection(a, b) { return connectionFields.every(key => (a[key] ?? '') === (b[key] ?? '')) }
+function connectionVersion(server) {
+  const fields = [server.id, ...connectionFields.map(key => server[key] ?? '')]
+  return createHash('sha256').update(JSON.stringify(fields)).digest('hex')
+}
+function forRenderer(server) {
+  return {...server, connectionVersion: connectionVersion(server)}
+}
+function checkConnectionVersion(server, expected) {
+  if (!server || expected !== connectionVersion(server)) {
+    throw new Error('服务器连接配置已变化，请核对目标后重新打开工具。原草稿不会自动转移。')
+  }
+}
+module.exports = { replaceFile, Store, validateServer, sameConnection, assignGroup, connectionVersion, forRenderer, checkConnectionVersion }

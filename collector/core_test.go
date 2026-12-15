@@ -204,3 +204,118 @@ func TestGaugeWeightIsNotReportedAsSeconds(t *testing.T) {
 		t.Fatalf("incorrect gauge semantics: %+v", p)
 	}
 }
+
+func insertHistory(t *testing.T, s *Storage, entity string, resolution, start, n int64) {
+	t.Helper()
+	_, err := s.DB.Exec(`WITH RECURSIVE idx(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM idx WHERE i+1<?)
+		INSERT INTO points SELECT ?,?+i*?,'network.rx_bytes',?,'bytes','counter',?,10,?,?,0 FROM idx`,
+		n, resolution, start, resolution, entity, resolution*10, resolution, resolution/5)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func checkHistory(t *testing.T, s *Storage, q Query, resolution, expectedSeconds, last int64) []Point {
+	t.Helper()
+	r, err := s.history(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := r.(map[string]any)
+	points := data["points"].([]Point)
+	step := data["stepSeconds"].(int64)
+	if data["resolutionSeconds"] != resolution || len(points) > q.MaxPoints || step%resolution != 0 {
+		t.Fatalf("resolution=%v step=%d points=%d, expected resolution=%d limit=%d", data["resolutionSeconds"], step, len(points), resolution, q.MaxPoints)
+	}
+	var total, coverage float64
+	for i, p := range points {
+		if p.Time < q.From || p.Time >= q.To || (i > 0 && p.Time <= points[i-1].Time) {
+			t.Fatalf("bucket outside window or out of order: %+v", p)
+		}
+		if p.Value == nil || *p.Value != 10 || p.Peak != 10 {
+			t.Fatalf("lost counter rate or peak: %+v", p)
+		}
+		total += p.Total
+		coverage += p.Coverage
+	}
+	if total != float64(expectedSeconds*10) || coverage != float64(expectedSeconds) || data["coverageSeconds"] != coverage {
+		t.Fatalf("total=%v coverage=%v expected %d seconds", total, coverage, expectedSeconds)
+	}
+	if expectedSeconds > 0 {
+		end := points[len(points)-1].Time
+		if end > last || end+step <= last {
+			t.Fatalf("last sample %d not represented by bucket %d (step %d)", last, end, step)
+		}
+	}
+	return points
+}
+
+func TestHistoryBoundsIncludeLastBucket(t *testing.T) {
+	s := storeTest(t)
+	start := time.Now().Unix()/3600*3600 - 7200
+	insertHistory(t, s, "eth0", 5, start, 1300)
+	for _, tc := range []struct {
+		offset, span int64
+		limit        int
+	}{
+		{0, 5900, 1000}, {0, 1795, 300}, {5, 6000, 1000}, {3, 6000, 300},
+		{2, 5904, 2}, {4, 1, 2}, {1, 5, 2}, {0, 6000, 2}, {5, 5000, 1000},
+	} {
+		t.Run(fmt.Sprintf("offset%d_span%d_limit%d", tc.offset, tc.span, tc.limit), func(t *testing.T) {
+			from := start + tc.offset
+			to := from + tc.span
+			q := Query{From: from, To: to, Metric: "network.rx_bytes", Entity: "eth0", MaxPoints: tc.limit}
+			first, last := (from+4)/5*5, (to-1)/5*5
+			checkHistory(t, s, q, 5, last-first+5, last)
+		})
+	}
+}
+
+func TestHistoryUsesAvailableTierWithoutOverlappingRollups(t *testing.T) {
+	s := storeTest(t)
+	start := time.Now().Unix()/3600*3600 - 3600
+	q := Query{From: start, To: start + 3600, Metric: "network.rx_bytes", Entity: "eth0", MaxPoints: 300}
+	insertHistory(t, s, "eth1", 5, start, 720)
+	checkHistory(t, s, q, 5, 0, 0)
+	insertHistory(t, s, "eth0", 60, start, 60)
+	insertHistory(t, s, "eth0", 3600, start, 1)
+	checkHistory(t, s, q, 60, 3600, start+3540)
+	// The first half minute was evicted, but the rest is still in all tiers.
+	insertHistory(t, s, "eth0", 5, start+30, 714)
+	checkHistory(t, s, q, 60, 3600, start+3540)
+	// A narrower window has complete fine data.
+	q.From = start + 30
+	checkHistory(t, s, q, 5, 3570, start+3595)
+	q.From = start
+	insertHistory(t, s, "eth0", 5, start, 6)
+	checkHistory(t, s, q, 5, 3600, start+3595)
+	q.Entity = "eth2"
+	insertHistory(t, s, q.Entity, 3600, start, 1)
+	insertHistory(t, s, q.Entity, 60, start+120, 58)
+	checkHistory(t, s, q, 3600, 3600, start)
+}
+
+func TestHistoryDoesNotMistakeSampleOffsetsForEviction(t *testing.T) {
+	s := storeTest(t)
+	start := time.Now().Unix()/3600*3600 - 3600
+	for i := int64(0); i < 60; i++ {
+		m := Metric{Name: "system.load1", Entity: "host", Value: float64(i)}
+		if err := s.save(start+35+i*60, float64(i*60), "boot", 60, []Metric{m}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	q := Query{From: start, To: start + 3600, Metric: "system.load1", Entity: "host", MaxPoints: 300}
+	r, err := s.history(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := r.(map[string]any)
+	if data["resolutionSeconds"] != int64(5) || len(data["points"].([]Point)) != 60 || data["coverageSeconds"] != float64(0) {
+		t.Fatal("unexpected aggregation of sparse samples")
+	}
+	q.To = start + 30
+	r, err = s.history(q)
+	if err != nil || len(r.(map[string]any)["points"].([]Point)) != 0 {
+		t.Fatalf("included a later sample via a coarser bucket: %v", err)
+	}
+}

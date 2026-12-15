@@ -2,6 +2,19 @@ const {test}=require('node:test'),assert=require('node:assert/strict')
 const {mkdtemp,writeFile}=require('node:fs/promises'),{tmpdir}=require('node:os'),{join}=require('node:path')
 const {Store}=require('../electron/store.cjs'),{Attachments}=require('../electron/attachments.cjs'),{Copilot,validateSettings,turnOptions}=require('../electron/copilot.cjs'),{Runtime}=require('../electron/runtime.cjs')
 const models=[{id:'one',model:'one',displayName:'One',isDefault:true,defaultReasoningEffort:'medium',supportedReasoningEfforts:[{reasoningEffort:'low'},{reasoningEffort:'medium'}],inputModalities:['text','image']},{id:'two',model:'two',defaultReasoningEffort:'high',supportedReasoningEfforts:[{reasoningEffort:'high'}],inputModalities:['text']}]
+test('preference revisions are session-local and stale writes cannot change persisted permissions', async () => {
+ const {store,files} = await fixture()
+ const cp = new Copilot({},store,files)
+ cp.models = models
+ cp.modes = [{mode:'default'}]
+ const base = {model:'one',mode:'default',effort:'medium'}
+ assert.deepEqual(await cp.preferences('chat'), {settings:null, settingsVersion:0})
+ const saved = await cp.settings('chat', {...base, permissionMode:'readonly'}, 0)
+ assert.equal(saved.settingsVersion, 1)
+ await assert.rejects(cp.settings('chat', {...base, permissionMode:'full'}, 0), /设置已变化/)
+ assert.deepEqual(await cp.preferences('chat'), {settings:{...base,permissionMode:'readonly'},settingsVersion:1})
+ assert.equal((await cp.preferences('other')).settingsVersion, 0)
+})
 async function fixture(){const dir=await mkdtemp(join(tmpdir(),'servers-copilot-'));const store=new Store(join(dir,'data.json'));return{dir,store,files:new Attachments(store,join(dir,'attachments'))}}
 test('settings validate against model capabilities and native mode settings match outer overrides',()=>{assert.throws(()=>validateSettings({model:'absent',mode:'default'},models));assert.throws(()=>validateSettings({model:'two',effort:'low',mode:'default'},models));const s=validateSettings({model:'one',effort:'low',mode:'plan'},models);const o=turnOptions(s);assert.equal(o.model,o.collaborationMode.settings.model);assert.equal(o.effort,o.collaborationMode.settings.reasoning_effort);assert.equal(o.collaborationMode.mode,'plan');assert.equal(o.collaborationMode.settings.developer_instructions,null)})
 test('catalog paginates, hides hidden entries, persists per-session choices and rejects plan mutations',async()=>{const {store,files}=await fixture();const runtime={questions:new Map(),request:async(method,p)=>method==='model/list'?(p.cursor?{data:[models[1]],nextCursor:null}:{data:[models[0],{...models[1],hidden:true}],nextCursor:'next'}):{data:[{mode:'plan'},{mode:'default'}]}};const c=new Copilot(runtime,store,files);assert.equal((await c.catalog()).models.length,2);await c.settings('a',{model:'one',effort:'low',mode:'plan'});await c.settings('b',{model:'two',effort:'high',mode:'default'});assert.equal((await c.snapshot('a')).settings.mode,'plan');assert.equal((await c.snapshot('b')).settings.model,'two');assert.equal((await c.snapshot('new')).running,false);c.threadModes.set('t','plan');assert.throws(()=>c.checkTool('t','servers_exec'));assert.throws(()=>c.checkTool('t','servers_upsert'));c.checkTool('t','servers_inspect_hardware')})

@@ -17,7 +17,7 @@ const permissionTitle = computed(() => props.settings.mode === 'plan'
   ? `权限模式 · ${permission.value.label}（Agent 生效，Plan 只读）`
   : `权限模式 · ${permission.value.label}`)
 const model=computed(()=>props.models.find(m=>m.model===props.settings.model))
-const effortLabels={none:'无',minimal:'极低',low:'低',medium:'中',high:'高',xhigh:'更高',max:'最高',ultra:'Ultra'}
+const effortLabels={none:'无',minimal:'极低',low:'低',medium:'中',high:'高',xhigh:'更高',max:'最高',ultra:'Ultra',persistent:'持续推理'}
 function toggle(which){menu.value=menu.value===which?'':which}
 function choose(patch){emit('settings',patch);menu.value=''}
 async function openPermissions() {

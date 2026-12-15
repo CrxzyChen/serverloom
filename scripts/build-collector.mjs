@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { mkdir, readFile, writeFile, copyFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { resolve } from 'node:path'
 const root=resolve('collector'), out=resolve('resources/collector')
@@ -12,7 +12,9 @@ for(const arch of ['amd64','arm64']){
  if(result.status!==0)throw new Error(`Collector build failed: ${arch}`)
  manifest.files[name]=createHash('sha256').update(await readFile(`${out}/${name}`)).digest('hex')
 }
-await copyFile(`${root}/install.sh`,`${out}/install.sh`)
+// Also handle pre-existing Windows checkouts made before the LF attribute.
+const installer = (await readFile(`${root}/install.sh`, 'utf8')).replace(/\r\n/g, '\n')
+await writeFile(`${out}/install.sh`, installer)
 manifest.files['install.sh']=createHash('sha256').update(await readFile(`${out}/install.sh`)).digest('hex')
 await writeFile(`${out}/manifest.json`,JSON.stringify(manifest,null,2)+'\n')
 await import('./collector-notices.mjs')

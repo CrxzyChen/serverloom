@@ -1,6 +1,41 @@
 const test=require('node:test'),assert=require('node:assert/strict')
 const {ScheduleApprovals}=require('../electron/schedule-approvals.cjs')
 const {executeScheduleTool}=require('../electron/schedule-tools.cjs')
+const {ServerTools}=require('../electron/server-tools.cjs')
+test('scheduled lists expose only authorized targets and this schedule’s lifecycle', async () => {
+ const task = { id:'allowed', serverIds:['a'], operations:'readonly', name:'check', prompt:'private prompt', enabled:true }
+ const servers = [
+  {id:'a', name:'alpha', host:'alpha.invalid', notes:'private notes', privateKeyPath:'private key', knownHostsPath:'private hosts', lastHardware:{message:'private result'}},
+  {id:'b', name:'private server'}
+ ]
+ const tools = new ServerTools({read: async () => ({servers})})
+ const list = {tool:'servers_list', arguments:{}, task:{serverIds:['b']}}
+ const result = await tools.execute(list, undefined, task)
+ assert.deepEqual(result.servers.map(s => s.id), ['a'])
+ assert.equal(result.servers[0].host, 'alpha.invalid')
+ assert.doesNotMatch(JSON.stringify(result), /private/)
+ assert.deepEqual((await tools.execute(list, undefined, {...task,serverIds:[]})).servers, [])
+ assert.deepEqual((await tools.execute(list)).servers, servers)
+ await assert.rejects(tools.execute({tool:'servers_test_connection',arguments:{id:'b'}}, undefined, task), /授权范围/)
+ const snapshot = {
+  tasks:[task, {id:'other',name:'private task'}], current:'private manual', paused:true,
+  runs:[
+   {id:'one',scheduleId:'allowed',status:'completed',result:'private result',task,error:'private error',conversationId:'private thread'},
+   {id:'two',scheduleId:'other',status:'queued',task:{prompt:'private task'}},
+   {id:'private manual',source:'manual',value:{text:'private message',attachments:['private file']}}
+  ]
+ }
+ const scheduler = { snapshot: async () => snapshot }
+ const schedules = {tool:'schedules_list', arguments:{}}
+ const scoped = await executeScheduleTool(scheduler, schedules, task)
+ assert.deepEqual(scoped.tasks.map(t => t.id), ['allowed'])
+ assert.deepEqual(scoped.runs.map(r => r.id), ['one'])
+ assert.equal(scoped.runs[0].status, 'completed')
+ assert.equal(scoped.current, null)
+ assert.doesNotMatch(JSON.stringify(scoped), /private/)
+ assert.deepEqual(await executeScheduleTool(scheduler, schedules), snapshot)
+ await assert.rejects(executeScheduleTool(scheduler, {tool:'schedules_run',arguments:{id:'allowed'}}, task), /后台任务/)
+})
 test('scheduled tools enforce server scope, readonly mode and one-shot approval',async()=>{
  const events=[],guard=new ScheduleApprovals(e=>events.push(e)),controller=new AbortController()
  const run={conversationId:'chat',task:{serverIds:['home'],operations:'readonly'}}

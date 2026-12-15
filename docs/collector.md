@@ -1,8 +1,10 @@
 # ServerLoom Collector 首轮交付
 
-状态：首轮实现，采集器 `0.1.0-alpha.2`，查询协议 1，数据库结构 2，配置结构 1。
+当前采集器版本为 `0.1.0-alpha.4`，查询协议 1，数据库结构 2，配置结构 1。
 
-兼容修复：安装器要求 systemd 219+，根据版本选择服务配置。219–234 使用 `ProtectSystem=full` 和 `MemoryLimit`，不写入这些版本不支持的 StateDirectory、ProtectKernelTunables、ProtectControlGroups、MemoryMax 或 TasksMax。安装器显式创建数据目录并设置专用账户权限；RuntimeDirectory 在重启后重建查询目录。235+ 保留原有较强的隔离及资源限制。旧版没有 TasksMax 限制，不能把兼容配置描述为与新版完全等价。旧版配置生成、目录权限与失败回退经过隔离测试；实际 systemd 服务测试使用本机现代 Linux，不等于在每个旧发行版实测。
+安装器支持 systemd 219 及以上版本。安装时先启用再启动服务，停用与卸载时先停止再禁用服务，兼容不支持 `--now` 的版本。启用或启动失败均触发回退。
+
+systemd 219–234 使用 `ProtectSystem=full` 和 `MemoryLimit`。安装器显式创建数据目录并设置专用账户权限，`RuntimeDirectory` 在重启后重建查询目录。235 及以上版本另启用 `StateDirectory`、`ProtectSystem=strict`、`ProtectKernelTunables`、`ProtectControlGroups`、`MemoryMax` 和 `TasksMax`。旧版兼容测试使用隔离的命令替身，覆盖参数检查、目录权限和失败回退。
 
 ## 产品行为
 
@@ -14,7 +16,9 @@
 
 设置支持采集间隔、存储预算、安装内置版本、启动、停止、取消开机启动及卸载；首轮 UI 默认启用两个模块。配置文件支持按模块启停。卸载需确认具体程序/服务文件清单，检查安装标记及规范路径后只删除这些文件，保留配置、历史、账户和组。首轮没有“一键删除全部历史”操作。安装上传的临时文件保留用于诊断，不自动递归删除任何目录。
 
-页面提供安装引导、实时模式、1 小时/24 小时/7 天/30 天历史、网卡切换、采集健康、模块状态、已记录流量和绑定服务器/时间段的 Copilot 分析。当前页面保留上次查询结果，连接失败明确标为旧数据；第一版尚未实现跨客户端重启的本地缓存。
+页面提供安装引导、实时模式、1 小时/24 小时/7 天/30 天历史、网卡切换、采集健康、模块状态和已记录流量。当前页面保留上次查询结果，连接失败明确标为旧数据。关闭客户端后不会保留监控曲线缓存。
+
+**多服务器巡检** 只探测安装状态和读取 `status`。进入单机监控后才查询完整指标目录和历史。点 **对照系统指标** 时，主进程按相同起止时间读取 `system.load1`、`system.load5`、`system.load15`、`system.MemAvailable` 与 `system.MemTotal`，在本地筛查异常。可先审阅固定摘要，确认后交由独立的只读会话诊断。选择目标、阈值、时效和发送范围见[工作台使用指南](workspace.md)。
 
 ## 架构与扩展合同
 
@@ -30,6 +34,21 @@
 
 首轮 system 模块采集负载均值、总内存和可用内存，证明新模块复用核心链路。负载不冒充 CPU 利用率。network 模块通过 Linux sysfs 读取各接口的字节、包、错误、丢弃和状态；读取不到字段时报告模块不可用。优先保证明确的接口级统计，不抓包、不保存连接明细、不提供进程带宽归因。
 
+## 最新资源快照
+
+自 `0.1.0-alpha.4` 起，`status` 的 `capabilities` 包含 `resources.v1`。桌面端沿用同一条状态查询。快照保存在服务进程内，采样事务成功提交后才发布。没有有效快照时 `resources` 为 `null`，缺测字段省略，真实的零值正常返回。桌面端检查 `resources.sampledAt` 与 `lastSample` 一致，并检查时间、存储错误和对应模块的状态。CPU 与分区使用率仅提供最新值，历史表和查询协议保持兼容。
+
+| `resources` 字段 | 来源和换算 |
+| --- | --- |
+| `sampledAt` | 本次采样的 Unix 秒 |
+| `cpuPercent` | `/proc/stat` 的总 CPU 行，相邻采样中 user、nice、system、irq、softirq 的增量之和除以前八项增量之和，再乘 100。分子排除 idle、iowait 和 steal，guest 两项已包含在前两项中。首次启动、重启、计数回退或长断档后重新建立基线。 |
+| `memoryPercent` | `/proc/meminfo` 中 `100 × (MemTotal − MemAvailable) / MemTotal`，可用内存缺失或越界时留空。 |
+| `disks[]` | 每个 `mount` 的 `usedPercent` 为 `100 × 已用块 / (已用块 + 普通用户可用块)`。检查根目录和挂载表中受支持的本地文件系统，按设备去重，不遍历文件。 |
+| `network[]` | 按网卡 `name` 返回 `rxBytesPerSecond` 和 `txBytesPerSecond`。沿用历史计算的有效速率，排除 `lo`。桌面端除以 125,000 得到 Mbps，两个方向分别取峰值。 |
+| `diskPartial`、`networkPartial` | 各类型最多返回 64 个设备，读取受限时标记覆盖不完整。桌面端还会逐方向检查速率缺失。有效高值仍可触发，缺测不能确认恢复。 |
+
+计数器与内存字段定义参见 [Linux 内核 /proc 文档](https://docs.kernel.org/filesystems/proc.html)。文件系统空闲块与可用块的区别见 [statfs(2)](https://man7.org/linux/man-pages/man2/statfs.2.html)。桌面端的阈值、更新与恢复策略见[自定义资源告警](workspace.md#自定义资源告警)。
+
 ## 数据语义
 
 - 时间戳为 UTC Unix 秒，界面按客户端时区展示并携带明确查询范围。
@@ -38,7 +57,8 @@
 - 首轮对长断档采取保守策略：不把累计增量分配给未知时间桶。因此区间流量只表示已完整记录的增量，不宣称恢复了全部流量。
 - 每个指标分别保存 5 秒、1 分钟和1 小时桶，保留48小时、30天、365天。较慢采样仍按实际时长计算，不补造5秒样本。
 - 聚合保存增量/值之和、权重、峰值、样本数和无效数。计数器平均值按有效覆盖秒数加权，gauge 按样本数平均。
-- 查询选择最早时间对应的可用精度，按目标点数再次聚合。边界按桶开始时间选择，部分边界流量为近似值；分钟/小时峰值仅代表采样峰值。
+- 按指标和实体检查实际保留的时间桶。预算提前淘汰高精度数据时，整个区间选用仍覆盖起始数据的最细一级，避免重复计数。按桶起点选取数据，部分边界流量为近似值，分钟和小时峰值仅代表采样峰值。
+- 从查询范围内的首个对齐桶开始聚合，最多返回 `maxPoints` 个点。计数器的 `coverageSeconds` 为实际记录的有效秒数，缺失或全部无效的区间显示为未知。图表使用采集间隔和聚合步长判断断档，刷新失败时标注缓存的网卡和时间范围并暂停区间分析。
 - 每块网卡独立展示，不把物理接口和 Docker/bridge 重复汇总。网卡流量不代表供应商计费流量。
 
 ## 存储与资源限制
@@ -47,7 +67,7 @@ SQLite 单写入者、WAL、FULL 同步；查询经本机服务返回，PC 不�
 
 默认1 GiB预算；数据库页上限取预算的75%，为WAL和元数据留余量。每分钟清理过期记录；接近预算时优先淘汰最旧高精度记录、回收空闲页并checkpoint。磁盘可用空间低于64 MiB时暂停写入并暴露错误。预算是数据库管理预算，不是整个操作系统目录的硬配额；迁移备份、安装暂存、旧程序和journald日志不计入该预算。对现有大型数据库调低预算不会立即抹除历史，也不保证瞬时缩到目标大小。
 
-systemd 服务设置128 MiB内存、10% CPU quota、32任务上限，无网络监听、无额外capability、只写自身状态目录。具体性能需在目标服务器验证。客户端查询每15秒一次，一次刷新共用一个SSH连接；隐藏视图暂停查询。
+systemd 服务配置 128 MiB 内存和 10% CPU 配额。235 及以上版本还设置 32 个任务的上限。服务使用本机 Unix 套接字，无公网监听。具体性能需在目标服务器验证。客户端查询每15秒一次，一次刷新共用一个SSH连接；隐藏视图暂停查询。
 
 ## 查询协议
 
@@ -69,7 +89,7 @@ systemd 服务设置128 MiB内存、10% CPU quota、32任务上限，无网络�
 
 协议1只接受status、catalog和history，不接受任意SQL或命令。请求≤4 KiB、历史≤366天、请求点数≤1000、最多8个并发socket请求、连接读写超时。客户端进一步限制为300个目标点和256 KiB响应；超限明确报错。
 
-`servers_monitor_query` 为Copilot提供同一只读接口，Agent、Plan以及授权服务器范围内的只读定时任务均可用。不会通过该工具安装采集器或改变配置。
+`servers_monitor_query` 为Copilot提供同一只读接口，Agent、Plan以及授权服务器范围内的只读定时任务均可用。不会通过该工具安装采集器或改变配置。返回给模型的状态会移除新增的 `resources` 快照。
 
 ## 版本与升级
 
@@ -85,10 +105,13 @@ systemd 服务设置128 MiB内存、10% CPU quota、32任务上限，无网络�
 
 ```text
 npm run collector:test
+go -C collector mod download all
 npm run collector:build
 npm test
 npm run build
 node scripts/smoke-monitor.mjs
+node scripts/smoke-inspection-watch.mjs
+node scripts/smoke-resource-alerts.mjs
 npm run privacy:check
 ```
 
@@ -98,4 +121,8 @@ systemd权限测试（仅用于测试机，管理员运行）：`python3 scripts
 
 Windows Go单元测试覆盖存储和协议；Linux集成覆盖真实指标、断开客户端仍采集、服务重启、数据库完整性。Electron测试采用真实窗口/IPC和模拟远程响应验证交互，不将其描述为真实服务器部署。ARM64交叉构建不等于ARM64设备运行验收。
 
-后续迭代：TCP连接趋势、网络质量探测、告警规则、Webhook、长期流量账期、Docker/服务模块及外部离线探测。首轮不提供这些能力，也不宣称服务器自身宕机后能发送离线告警。
+桌面端可通过[定时巡检](workspace.md#定时巡检和后台通知)只读查询多个采集器的 `status`，按模块的 `collectedAt` 和资源的 `sampledAt` 区分采样周期，确认异常与恢复并在本机通知。查询失败不能推断服务器宕机。桌面端完全退出时只保留服务端采集。
+
+在 PowerShell 中设置 `$env:SERVERS_WATCH_WALL_CLOCK='1'` 后运行 `node scripts/smoke-resource-alerts.mjs`，可用四个真实的一分钟周期验证窗口关闭到托盘后的首次告警、去重、恢复确认与通知。该测试使用隔离数据、模拟服务器和拦截的桌面通知。
+
+后续可评估 TCP 连接趋势、网络质量探测、按时间段应用不同阈值、Webhook、长期流量账期、Docker 或服务模块和外部离线探测。

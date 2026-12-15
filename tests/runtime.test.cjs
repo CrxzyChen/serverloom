@@ -44,3 +44,21 @@ test('ending a turn aborts only its tool calls and suppresses their late replies
   await Promise.all(calls)
   assert.deepEqual(sent, [1, 2])
 })
+
+test('isolated diagnostics reject questions, approvals and dynamic tool calls without publishing them to a normal chat', () => {
+  const runtime = new Runtime('unused', 'unused')
+  const sent = [], events = []
+  runtime.on('event', event => events.push(event))
+  runtime.blockRequests = () => true
+  const rpc = { send: reply => sent.push(reply) }
+  const methods = ['item/tool/requestUserInput', 'item/tool/call', 'item/commandExecution/requestApproval', 'item/fileChange/requestApproval']
+  for (const [id, method] of methods.entries()) runtime.handleRequest({ id, method, params: { threadId: 'isolated' } }, rpc)
+  assert.deepEqual(sent.map(r=>r.id), [0,1,2,3])
+  assert.ok(sent.every(r=>r.error && !r.result))
+  assert.equal(runtime.questions.size + runtime.approvals.size + runtime.toolCalls.size, 0)
+  assert.deepEqual(events, [])
+  runtime.blockRequests = () => false
+  runtime.handleRequest({ id: 4, method: methods[0], params: { threadId: 'normal' } }, rpc)
+  assert.equal(events.length, 1)
+  assert.equal(runtime.questions.size, 1)
+})

@@ -7,7 +7,7 @@ const data = await mkdtemp(resolve('artifacts/markdown-ui-'))
 const app = await electron.launch({ args: ['.'], env: { ...process.env, SERVERS_TEST_DATA: data, SERVERS_DEV: '0' } })
 try {
   const page = await app.firstWindow()
-  await page.getByRole('heading', { name: '把运维交给工作台。' }).waitFor()
+  await page.getByRole('textbox', { name: '发送给 Codex 的任务', exact: true }).waitFor()
   // Capture IPC side effects without changing the user's clipboard or opening a browser.
   await app.evaluate(({ clipboard, shell }) => {
     clipboard.writeText = text => { globalThis.markdownCopied = text }

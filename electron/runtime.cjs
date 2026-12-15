@@ -70,23 +70,30 @@ class Runtime extends EventEmitter {
       this.emit('event', message)
     })
     rpc.on('protocolError', detail => this.emit('diagnostic', detail))
-    rpc.on('request', message => {
-      if (message.method === 'item/tool/requestUserInput') { this.questions.set(message.id, message); this.emit('event', message); return }
-      if (message.method === 'item/tool/call') { void this.dispatchTool(message, rpc); return }
-      if (['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(message.method)) {
-        const request = { ...message, params: { ...message.params, item: this.items.get(message.params.itemId) } }
-        this.approvals.set(message.id, request)
-        this.emit('event', request)
-      } else {
-        rpc.send({ id: message.id, error: { code: -32601, message: 'This client does not support this interaction yet' } })
-        this.emit('event', { method: 'runtime/unsupported', params: { method: message.method } })
-      }
-    })
+    rpc.on('request', message => this.handleRequest(message, rpc))
     try {
       await rpc.request('initialize', { clientInfo: { name: 'servers_desktop', title: 'ServerLoom', version: require('../package.json').version }, capabilities: { experimentalApi: true } })
       rpc.send({ method: 'initialized', params: {} }); this.status('ready')
       return { state: this.state }
     } catch (error) { child.kill(); this.status('error', error.message); throw error }
+  }
+  handleRequest(message, rpc) {
+    // Isolated diagnostics have no interactive UI or delegated tools. Never
+    // leave an approval or question queued where no one can resolve it.
+    if (this.blockRequests?.()) {
+      rpc.send({ id: message.id, error: { code: -32601, message: '只读诊断不接受工具、审批或交互请求' } })
+      return
+    }
+    if (message.method === 'item/tool/requestUserInput') { this.questions.set(message.id, message); this.emit('event', message); return }
+    if (message.method === 'item/tool/call') { void this.dispatchTool(message, rpc); return }
+    if (['item/commandExecution/requestApproval', 'item/fileChange/requestApproval'].includes(message.method)) {
+      const request = { ...message, params: { ...message.params, item: this.items.get(message.params.itemId) } }
+      this.approvals.set(message.id, request)
+      this.emit('event', request)
+    } else {
+      rpc.send({ id: message.id, error: { code: -32601, message: 'This client does not support this interaction yet' } })
+      this.emit('event', { method: 'runtime/unsupported', params: { method: message.method } })
+    }
   }
   request(method, params) { if (this.state !== 'ready') throw new Error('请先启动 Codex runtime'); return this.rpc.request(method, params) }
   answer(id, answers) {

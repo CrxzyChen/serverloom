@@ -2,7 +2,7 @@
 
 **A desktop workspace for AI-assisted server operations.**
 
-ServerLoom brings your server inventory, SSH terminals, SFTP files, network monitoring and a Codex-powered Copilot into one Electron + Vue 3 app. The current development build is **0.11.0-alpha.6**, for Windows x64; published downloads are listed separately in Releases.
+ServerLoom brings your server inventory, SSH terminals, SFTP files, network monitoring and a Codex-powered Copilot into one Electron + Vue 3 app. The Windows x64 development build is **0.11.0-alpha.7**. Published downloads are listed separately in Releases.
 
 > Alpha software: start with a non-production server. Remote commands run with the permissions of your SSH account. This is an independent project, not an official OpenAI product.
 
@@ -12,38 +12,52 @@ ServerLoom brings your server inventory, SSH terminals, SFTP files, network moni
 
 Download the Windows installer (recommended for in-app updates) or portable ZIP from [Releases](https://github.com/CrxzyChen/serverloom/releases). For the portable edition, extract the **entire archive**, then run `ServerLoom.exe`; do not move the executable away from its resources folder.
 
-The release includes the public upstream Codex 0.173.0 runtime. Sign in with your own supported account. Model access and usage limits depend on that account; no account, credentials, API keys or server connections are included.
+The development build bundles the public [Codex 0.177.4](https://github.com/openai/codex/releases/tag/rust-v0.177.4) runtime. Sign in with your own supported account. Model access and usage limits depend on that account. The bundle contains no accounts, credentials, API keys or server connections.
 
 ## Features
 
 - Persistent network monitoring: modular Linux collector, server-local SQLite history, existing-SSH queries, installation/maintenance and historical Copilot analysis. Closing the PC does not stop remote collection. [Architecture, scope and development](docs/collector.md).
 - In-app updates: Stable/Alpha channels, download progress, restart coordination and preserved queued tasks. [Update behavior and publishing](docs/updates.md).
-- Open a UTF-8 text file up to 256 KiB in the SFTP file manager, choose **编辑**, and save to the server with **Ctrl+S**. A conflicting remote change leaves your draft open.
 - Server inventory, groups, direct SSH/SFTP/bandwidth tabs and encrypted connection export/import.
+- **多服务器巡检** checks a group on demand, ranks collector errors and stale samples, and lets you retry failed checks. The group check needs no Codex sign-in.
+- **资源阈值** lets you set separate alert and recovery thresholds per plan for CPU, memory, disk usage and inbound and outbound traffic rates. Upgrade the remote collector to `0.1.0-alpha.4` to enable resource readings. Existing plans keep their current coverage until you opt in. [Threshold settings](docs/workspace.md#自定义资源告警).
+- **定时巡检** runs opt-in, read-only checks on selected servers while ServerLoom is open or in the tray. It groups new alerts and recoveries into local notifications and keeps the last 200 events. No Codex login is required. [Setup and alert rules](docs/workspace.md#定时巡检和后台通知).
+- **对照系统指标** aligns load and memory with the selected network history. Review the exact summary before requesting an isolated AI diagnosis. See the [Chinese operations guide](docs/workspace.md) for thresholds, data sharing and limitations.
+- Open independent terminals on the same host, search scrollback with **Ctrl+Shift+F** and check OpenSSH, the interactive shell and SFTP separately in **分项诊断**.
+- In an SSH terminal, select a command or output and press **Ctrl+C**, **Ctrl+Shift+C** or **Ctrl+Insert**. You can also right-click the selection or use **复制选区**. With no selection, **Ctrl+C** still interrupts the remote command.
+- Paste text with **Ctrl+V**, **Ctrl+Shift+V**, **Shift+Insert**, the **粘贴** button or a right-click with no selection. The terminal asks for confirmation before sending text containing line breaks or control characters, including a trailing newline.
+- Search an entire directory, pin locations, create or move entries, and transfer multiple files with progress, cancellation and selective retry. Uploads require the SFTP `hardlink@openssh.com` extension and owner-only permissions. Existing remote names are preserved.
+- Edit UTF-8 text files up to 256 KiB in the SFTP file manager with **编辑** and **Ctrl+S**. Changing a connection disables its old tabs and preserves unsaved drafts for copying.
 - Independent Copilot panel with conversation history, Markdown, attachments, model/reasoning selectors and Agent/Plan modes. Use the Composer's permissions menu to choose standard permissions, per-operation approval, fixed read-only checks or full local access for each conversation. Full access applies to manual Agent turns and uses the current Windows account's permissions.
 - Native plan/goal status and account usage in the status bar, when supported by the runtime/account.
 - Local Scheduler: once, interval, daily or weekly, explicit timezone, skip/catch-up-once policy and run history.
 - One serial queue for manual and scheduled turns. Scheduled tasks can start a new conversation or resume an existing one.
-- Fixed read-only scheduled checks or per-operation approval, with target-server restrictions.
+- Scheduled checks support fixed read-only operations or per-operation approval. Scheduled tools list only the authorized servers and the current schedule's status and run summaries. A reused conversation must be global or bound to an authorized server.
 - Tray operation, single instance, optional Windows login startup and hidden startup. Closing the window keeps tasks running; **Exit** stops the application.
 
 ## Quick start / 快速开始
 
-1. Start ServerLoom and sign in to Codex.
+1. Start ServerLoom. Sign in to Codex when you want AI assistance.
 2. Add a server, for example `demo-server`, `192.0.2.10`, SSH user `admin`. Replace these documentation values with your own connection details.
 3. Choose an SSH Agent or select your private key locally. Private key bytes are not sent to the model. Verify the host fingerprint through your normal SSH workflow.
 4. Click the server to open its overview; use its menu for SSH, files or bandwidth. Ask Copilot to perform work within the intended scope.
 5. Open **Scheduler** to create a task. Keep the PC powered on and the application running; closing to tray is supported, shutting down the PC is not.
 
-简体中文界面。服务器支持分组、直接打开终端和文件管理器；Copilot 可创建连接配置、执行运维任务和安排定时任务。托盘菜单提供暂停调度、打开窗口及完全退出。分享私钥时仅使用应用的加密连接包，并通过独立安全渠道传递口令。
+简体中文界面。服务器支持分组、直接打开终端和文件管理器。Copilot 可创建连接配置、执行运维任务和安排定时任务。通过 **多服务器巡检 → 定时巡检 → 新建计划** 可单独启用后台检查，关闭窗口后留在托盘继续运行。点 [**资源阈值**](docs/workspace.md#自定义资源告警) 分别设置 CPU、内存、磁盘、入站和出站网速的告警值与恢复值。远端采集器需另行升级到 `0.1.0-alpha.4`。托盘菜单可查看告警、暂停调度或完全退出。分享私钥时仅使用应用的加密连接包，并通过独立安全渠道传递口令。
+
+文件管理、终端快捷键、断线恢复和监控异常的处理步骤见[工作台使用指南](docs/workspace.md)。
 
 ## Development
 
-Requirements: Windows x64, Node.js 22+, npm, Go (the collector module pins its toolchain), and network access for the public runtime and locked Go dependencies. The desktop alpha is tested on Windows; the collector targets Linux amd64/arm64 with systemd.
+The [proposed iteration plan / 下一步迭代提案](docs/roadmap.md) covers upgrade validation, read-only group checks and monitoring follow-up.
+
+Requirements: Windows x64, Node.js 22.12+ (22.x) or a newer LTS, npm, Go (the collector module pins its toolchain), and network access for the public runtime and locked Go dependencies. The desktop alpha is tested on Windows; the collector targets Linux amd64/arm64 with systemd.
 
 ```sh
 npm ci
 npm run runtime:fetch
+npm run runtime:check
+go -C collector mod download all
 npm run collector:build
 npm run collector:test
 npm test
@@ -51,7 +65,15 @@ npm run build
 npm run dev
 ```
 
-`runtime:fetch` downloads the pinned **public** Codex release, verifies the archive SHA-256, and extracts only the four required executables. No desktop-app installation or private build is needed.
+`runtime:fetch` verifies the public archive and all four Windows x64 executables against the [pinned SHA-256 digests](scripts/codex-runtime.cjs) before installation. Packaging checks the installed files against the same pins.
+
+`runtime:check` starts the bundled app-server in a fresh home and checks its model catalog, modes and tool registration. A local test provider simulates model replies to exercise tool calls, resume a conversation after restart and verify diagnostic isolation without signing in or connecting to an SSH server.
+
+After building the UI and provisioning the runtime, run the ten [isolated Electron checks](scripts/check-workspace.mjs). They cover startup, SSH clipboard behavior, file transfers and recovery, group checks, custom resource thresholds, scheduled alerts and recovery notifications, monitoring, Copilot permissions, approvals and Markdown. The tests use fixture data and simulated SSH and model operations.
+
+```sh
+npm run test:workspace
+```
 
 ```sh
 npm run notices

@@ -1,3 +1,4 @@
+const { scheduledBinding } = require('./scheduler.cjs')
 // A queue slot remains occupied until the native turn ends, including approval waits.
 function createExecutor(runtime, submit, store) {
   return async (run, signal, progress) => {
@@ -5,10 +6,12 @@ function createExecutor(runtime, submit, store) {
     if (runtime.state !== 'ready') throw new Error('Runtime 未就绪，请启动后手动重试')
     const task = run.task
     const data = await store.read()
-    const existing = task?.conversationMode === 'existing' ? data.chatThreads?.[run.conversationId] : null
+    signal.throwIfAborted()
     const value = run.value || {
       conversationId: run.conversationId,
-      serverId: existing?.serverId || (task.serverIds.length === 1 ? task.serverIds[0] : undefined),
+      serverId: task.conversationMode === 'existing'
+        ? scheduledBinding(data, run.conversationId, task.serverIds)
+        : (task.serverIds.length === 1 ? task.serverIds[0] : undefined),
       settings: task.settings || undefined,
       text: `定时任务：${task.name}\n计划时间：${run.scheduledAt}\n授权范围：${task.operations === 'readonly' ? '仅固定只读检查；禁止任意远程命令和配置修改' : '需要逐次批准命令及修改'}\n目标服务器 ID：${JSON.stringify(task.serverIds)}\n\n${task.prompt}`
     }

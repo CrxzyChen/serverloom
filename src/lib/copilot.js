@@ -7,8 +7,10 @@ export function useCopilot(api, sessions, conversationId, runtimeState, reportEr
   return { model: fallback?.model || '', effort: fallback?.defaultReasoningEffort || '', mode: 'default', permissionMode: 'default', ...session.value?.settings }
  })
  const model=computed(()=>models.value.find(m=>m.model===settings.value.model))
- let catalogPromise, limitsPromise, limitTimer, savingSession
- const settingsRevision = new Map()
+ let catalogPromise, limitsPromise, limitTimer, preferenceRequest = 0
+ const confirmed = ref(null), preferencesError = ref('')
+ const settingsReady = computed(() => !!conversationId.value && confirmed.value?.id === conversationId.value)
+ const settingsVersion = computed(() => settingsReady.value ? confirmed.value.version : null)
  function setState(id,patch){states.value[id]={...states.value[id],...patch}}
  async function catalog(refresh=false) {
   if(!api||runtimeState.value!=='ready')return
@@ -17,30 +19,55 @@ export function useCopilot(api, sessions, conversationId, runtimeState, reportEr
   catalogPromise=(async()=>{try{const data=await api.catalog(refresh);models.value=data.models;modes.value=data.modes}catch(e){catalogError.value=e.message}finally{loading.value=false;catalogPromise=null}})();return catalogPromise
  }
  async function refreshLimits(){if(!api||runtimeState.value!=='ready')return;if(limitsPromise)return limitsPromise;limitsLoading.value=true;limitsPromise=(async()=>{try{limits.value=await api.limits();limitsAt.value=Date.now();limitsError.value=''}catch(e){limitsError.value=e.message}finally{limitsLoading.value=false;limitsPromise=null}})();return limitsPromise}
+ // Only the lightweight main-process read can confirm the controls. A slow
+ // thread/history response must never overwrite a more recent permission choice.
+ async function refreshPreferences() {
+  const id = conversationId.value, request = ++preferenceRequest
+  confirmed.value = null
+  preferencesError.value = ''
+  if (!api || !id) return
+  let timeout
+  try {
+   const snapshot = await Promise.race([
+    api.copilotSnapshot(id, true),
+    new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('读取会话权限超时')), 10000) })
+   ])
+   if (request !== preferenceRequest || conversationId.value !== id) return
+   const target = sessions.value.find(s => s.id === id)
+   if (!target || !Number.isSafeInteger(snapshot.settingsVersion)) throw new Error('无法确认当前会话权限')
+   target.settings = snapshot.settings || undefined
+   confirmed.value = {id, version: snapshot.settingsVersion}
+  } catch (e) {
+   if (request === preferenceRequest) preferencesError.value = e.message
+  } finally { clearTimeout(timeout) }
+ }
  async function restore(id = conversationId.value) {
   if (!api || !id) return
-  const revision = settingsRevision.get(id)
   try {
    const snapshot = await api.copilotSnapshot(id)
    setState(id, snapshot)
-   const target = sessions.value.find(s => s.id === id)
-   if (target && snapshot.settings && savingSession !== id && revision === settingsRevision.get(id)) target.settings = snapshot.settings
   } catch (e) { setState(id, {restoreError: e.message}) }
  }
  async function changeSettings(patch) {
   const id = conversationId.value, target = session.value
-  if (!target || saving.value) return
-  const { model, effort, mode } = settings.value
-  const next = {model, effort, mode, ...patch}
+  if (!target || saving.value || !settingsReady.value) return false
+  const next = {...settings.value, ...patch}
   const selectedModel = models.value.find(m => m.model === next.model)
   if (selectedModel && !selectedModel.supportedReasoningEfforts.some(e => e.reasoningEffort === next.effort)) next.effort = selectedModel.defaultReasoningEffort
-  savingSession = id
   saving.value = true
   try {
-   target.settings = await api.saveCopilotSettings({conversationId: id, settings: next})
-   settingsRevision.set(id, (settingsRevision.get(id) || 0) + 1)
-  } catch (e) { reportError(e.message) }
-  finally { savingSession = null; saving.value = false }
+   const {settingsVersion: version, ...saved} = await api.saveCopilotSettings({conversationId: id, settings: next, settingsVersion: settingsVersion.value})
+   target.settings = saved
+   if (id !== conversationId.value) return false
+   preferenceRequest++
+   preferencesError.value = ''
+   confirmed.value = {id, version}
+   return true
+  } catch (e) {
+   reportError(e.message)
+   if (id === conversationId.value) await refreshPreferences()
+   return false
+  } finally { saving.value = false }
  }
  async function add(files){if(attaching.value)return;const id=conversationId.value;attaching.value=true;try{const result=await api.addAttachments(id,files);setState(id,{attachments:[...(states.value[id]?.attachments||[]),...result]})}catch(e){reportError(e.message)}finally{attaching.value=false}}
  async function drop(event){event.preventDefault();const files=[...(event.dataTransfer?.files||[])];if(files.length)await add(files)}
@@ -63,8 +90,9 @@ export function useCopilot(api, sessions, conversationId, runtimeState, reportEr
   if(method==='turn/completed'){setState(id,{running:false,questions:[]});refreshLimits()}
   if(method==='model/rerouted')reportError(`运行时将本次模型从 ${p.fromModel} 调整为 ${p.toModel}：${p.reason}`)
  }
+ watch(conversationId, () => { void refreshPreferences() }, {immediate:true, flush:'sync'})
  watch(conversationId, id => restore(id))
  watch(runtimeState,async value=>{if(value==='ready'){await Promise.allSettled([catalog(true),refreshLimits(),restore()])}else{for(const [id,s]of Object.entries(states.value))setState(id,{running:false,questions:[]});catalogError.value='运行时尚未就绪'}})
  onMounted(()=>{restore();if(runtimeState.value==='ready'){catalog();refreshLimits()}});onUnmounted(()=>clearTimeout(limitTimer))
- return {models,modes,catalogError,loading,saving,attaching,settings,model,state,attachments,limits,limitsError,limitsAt,limitsLoading,preview,catalog,refreshLimits,restore,changeSettings,add,drop,paste,remove,view,answer,event,setState}
+ return {models,modes,catalogError,loading,saving,attaching,settings,settingsReady,settingsVersion,preferencesError,refreshPreferences,model,state,attachments,limits,limitsError,limitsAt,limitsLoading,preview,catalog,refreshLimits,restore,changeSettings,add,drop,paste,remove,view,answer,event,setState}
 }

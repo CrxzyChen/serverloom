@@ -9,7 +9,7 @@ try {
   const result = await page.evaluate(async host => {
     const server = (await window.servers.load()).servers.find(s => s.host === host && s.configStatus === 'configured')
     if (!server) throw new Error('Configured home-server required')
-    const files = await window.servers.openTool({ serverId: server.id, kind: 'files' })
+    const files = await window.servers.openTool({ serverId: server.id, kind: 'files', connectionVersion: server.connectionVersion })
     try {
       const listing = await window.servers.listFiles(files.id, '/etc')
       const preview = await window.servers.previewFile(files.id, '/etc/os-release')

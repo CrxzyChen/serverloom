@@ -1,5 +1,35 @@
 const test=require('node:test'),assert=require('node:assert/strict')
 const {request,configuration,Collector}=require('../electron/collector.cjs')
+test('bundle rejects a stale collector or a CRLF installer even with matching packaged hashes', async () => {
+ const {verifyCollector} = require('../scripts/verify-bundle.cjs')
+ const {mkdtemp, mkdir, writeFile} = require('node:fs/promises')
+ const {join} = require('node:path')
+ const {createHash} = require('node:crypto')
+ const root = await mkdtemp(join(require('node:os').tmpdir(), 'serverloom-bundle-'))
+ const source = join(root, 'collector'), out = join(root, 'resources/collector')
+ await mkdir(source)
+ await mkdir(out, {recursive:true})
+ const script = '#!/bin/sh\necho fixture\n'
+ await writeFile(join(source,'core.go'), 'const Version = "1.0.0"\n')
+ await writeFile(join(source,'install.sh'), script.replaceAll('\n','\r\n'))
+ async function bundle(version, installer) {
+  const files = {}
+  for (const name of ['serverloom-collector-linux-amd64','serverloom-collector-linux-arm64','install.sh']) {
+   const bytes = name === 'install.sh' ? installer : name
+   await writeFile(join(out, name), bytes)
+   files[name] = createHash('sha256').update(bytes).digest('hex')
+  }
+  await writeFile(join(out,'manifest.json'), JSON.stringify({protocol:1, schema:2, version, files}))
+ }
+ await bundle('1.0.0', script)
+ await verifyCollector(root)
+ await bundle('0.9.0', script)
+ await assert.rejects(verifyCollector(root), /version is stale/)
+ await bundle('1.0.0', script.replaceAll('\n','\r\n'))
+ await assert.rejects(verifyCollector(root), /CRLF/)
+ await bundle('1.0.0', '#!/bin/sh\n')
+ await assert.rejects(verifyCollector(root), /installer is stale/)
+})
 test('missing socket is classified using actual systemd state, not guessed authentication',()=>{
  const {serviceDiagnosis}=require('../electron/collector.cjs'),raw='dial unix /run/serverloom-collector/query.sock: connect: no such file or directory'
  assert.equal(serviceDiagnosis('LoadState=loaded\nActiveState=inactive\nResult=success',raw).reason,'service_stopped')
@@ -16,6 +46,33 @@ test('start does not report success until collector health passes',async()=>{
  }}
  const result=await new Collector(wb,'unused').manage('server','start')
  assert.equal(result.completed,false);assert.equal(result.diagnostic.reason,'service_failed')
+})
+test('monitor queries and maintenance pin their SSH connection and verify it again before changes', async () => {
+ const calls = [], closed = []
+ const wb = {
+  async open(id, kind, cols, rows, quiet, version) {
+   assert.equal(id, 'server')
+   assert.equal(version, 'version-a')
+   return {id: 'session'}
+  },
+  close: id => closed.push(id),
+  command: async (id, cmd) => {
+   calls.push(cmd)
+   return {code: 0, stdout: cmd === 'id -u' ? '1000' : 'absent'}
+  },
+  async verifyTarget(id) {
+   assert.equal(id, 'session')
+   throw new Error('服务器连接配置已变化')
+  }
+ }
+ const collector = new Collector(wb, 'unused')
+ await collector.snapshot('server', {from:1,to:2,entity:''}, 'version-a')
+ await collector.query('server', {op:'status'}, 'version-a')
+ for (const action of ['start', 'stop', 'disable', 'uninstall']) {
+  await assert.rejects(collector.manage('server', action, 'version-a'), /连接配置已变化/)
+ }
+ assert.equal(closed.length, 6)
+ assert.ok(calls.every(command => command === 'id -u' || command.startsWith('if ')))
 })
 test('collector requests are versioned, bounded and readonly',()=>{
  assert.deepEqual(request({op:'status',command:'ignored'}),{protocol:1,op:'status'})
@@ -37,13 +94,58 @@ test('historical chart never bridges missing or reset data',async()=>{
  const points=[{time:0,value:1,invalid:0},{time:5,value:2,invalid:0},{time:10,value:null,invalid:1},{time:15,value:3,invalid:0},{time:40,value:4,invalid:0}]
  assert.equal(seriesPaths(points,0,60,10,5).length,3)
 })
+test('trend lines follow the saved sample interval and display isolated readings as dots',async()=>{
+ const {chartGeometry}=await import('../src/lib/monitor.mjs')
+ for(const interval of [5,30,60,300]){
+  const step = interval === 5 ? 5 : 15
+  const points = Array.from({length:3600/interval},(_,i)=>({time:i*interval,value:1,invalid:0}))
+  const data={from:0,to:3600,points,stepSeconds:step}
+  const chart=chartGeometry(data,10,interval)
+  assert.equal(chart.lines.length,1)
+  assert.equal(chart.lines[0].split(' ').length,points.length)
+  assert.deepEqual(chart.dots,[])
+  const broken=chartGeometry({...data,points:[points[0],points[3],points[4],{...points[5],invalid:1,value:null},points[6]]},10,interval)
+  assert.equal(broken.lines.length,1)
+  assert.equal(broken.dots.length,2)
+ }
+ for(const [interval,step] of [[6,5],[16,15],[31,15]]){
+  const points=Array.from({length:60},(_,i)=>({time:Math.floor(i*interval/step)*step,value:1,invalid:0}))
+  const chart=chartGeometry({from:0,to:3600,points,stepSeconds:step},10,interval)
+  assert.equal(chart.lines.length,1)
+  assert.equal(chart.dots.length,0)
+ }
+})
+test('totals distinguish zero from missing history and count only recorded traffic', async () => {
+ const {recordedTotal,chartGeometry}=await import('../src/lib/monitor.mjs')
+ const reset={time:0,total:0,value:null,invalid:1,coverageSeconds:0}
+ assert.equal(recordedTotal(null),null)
+ assert.equal(recordedTotal({points:[]}),null)
+ assert.equal(recordedTotal({points:[reset]}),null)
+ assert.equal(recordedTotal({points:[reset,{total:0,value:0,invalid:0}]}),0)
+ const data={from:0,to:60,stepSeconds:10,points:[reset,{time:10,total:200,value:40,invalid:1,coverageSeconds:5},{time:20,total:100,value:10,invalid:0}]}
+ assert.equal(recordedTotal(data),300)
+ const chart=chartGeometry(data,50,5)
+ assert.equal(chart.dots.length,2)
+ assert.deepEqual(chart.lines,[])
+})
 test('unavailable installed collector still exposes version and recovery state',async()=>{
  const wb={open:async()=>({id:'s'}),close:()=>{},command:async(id,cmd)=>cmd.startsWith('if ')?{code:0,stdout:'installed'}:cmd.endsWith(' version')?{code:0,stdout:JSON.stringify({version:'0.1.0-alpha.1',protocol:1,schema:2})}:{code:1,stderr:'connection refused'}}
  const result=await new Collector(wb,'unused').snapshot('server',{from:1,to:2,entity:''})
  assert.equal(result.installed,true);assert.equal(result.unavailable,true);assert.equal(result.status.version,'0.1.0-alpha.1')
 })
+test('disable performs stop and disable with independent noninteractive privileges on old systemd', async () => {
+ const calls = []
+ const wb = { open:async()=>({id:'s'}), close:()=>{}, command:async (id,command)=>{
+  calls.push(command)
+  return {code:0,stdout:command === 'id -u' ? '1001' : ''}
+ }}
+ await new Collector(wb,'unused').manage('server','disable')
+ assert.deepEqual(calls, ['id -u','sudo -n systemctl stop serverloom-collector && sudo -n systemctl disable serverloom-collector'])
+})
 test('uninstall is explicit, scoped to managed program files, and retains history',async()=>{
  let command='';const wb={open:async()=>({id:'s'}),close:()=>{},command:async(id,cmd)=>{if(cmd==='id -u')return {code:0,stdout:'0'};command=cmd;return {code:0,stdout:''}}}
  const result=await new Collector(wb,'unused').manage('server','uninstall')
+ assert.doesNotMatch(command,/--now/)
+ assert.match(command,/systemctl stop serverloom-collector; systemctl disable serverloom-collector/)
  assert.equal(result.retainedData,true);assert.match(command,/readlink -f/);assert.match(command,/serverloom-collector-v1/);assert.match(command,/rm -f --/);assert.doesNotMatch(command,/rm -rf|\/var\/lib\/serverloom-collector/)
 })

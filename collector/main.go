@@ -25,13 +25,15 @@ type Reply struct {
 	Error    string `json:"error,omitempty"`
 }
 type Service struct {
-	mu      sync.Mutex
-	Store   *Storage
-	Config  Config
-	Modules map[string]ModuleState
-	Started int64
-	Last    int64
-	Failure string
+	mu        sync.Mutex
+	Store     *Storage
+	Config    Config
+	Modules   map[string]ModuleState
+	Started   int64
+	Last      int64
+	Failure   string
+	Resources *resourceSnapshot
+	cpu       cpuBaseline
 }
 
 func (s *Service) answer(q Query) Reply {
@@ -45,7 +47,11 @@ func (s *Service) answer(q Query) Reply {
 	var e error
 	switch q.Op {
 	case "status":
-		reply.Data = map[string]any{"version": Version, "protocol": Protocol, "schema": Schema, "capabilities": []string{"network", "system", "history", "catalog"}, "modules": s.Modules, "config": s.Config, "startedAt": s.Started, "lastSample": s.Last, "storageBytes": s.Store.size(), "error": s.Failure}
+		reply.Data = map[string]any{
+			"version": Version, "protocol": Protocol, "schema": Schema, "capabilities": []string{"network", "system", "history", "catalog", "resources.v1"},
+			"modules": s.Modules, "config": s.Config, "startedAt": s.Started, "lastSample": s.Last,
+			"storageBytes": s.Store.size(), "error": s.Failure, "resources": s.Resources,
+		}
 	case "catalog":
 		reply.Data, e = s.Store.catalog()
 	case "history":
@@ -63,6 +69,16 @@ func (s *Service) sample(ctx context.Context, root string, modules []Module) {
 	metrics, states := collect(ctx, modules)
 	boot, mono, e := bootClock(root)
 	at := time.Now().Unix()
+	resources := &resourceSnapshot{SampledAt: at}
+	if e == nil && states["system"].Available {
+		resources.CPU = s.cpu.observe(root, boot, at, mono, s.Config.Interval)
+		resources.Memory = memoryPercent(metrics)
+		disks, cancel := context.WithTimeout(ctx, 2*time.Second)
+		resources.Disks, resources.DiskPartial = diskUsage(disks, root)
+		cancel()
+	} else {
+		s.cpu = cpuBaseline{}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Modules = states
@@ -74,12 +90,14 @@ func (s *Service) sample(ctx context.Context, root string, modules []Module) {
 		}
 	}
 	if e == nil {
-		e = s.Store.save(at, mono, boot, s.Config.Interval, metrics)
+		e = s.Store.saveSample(at, mono, boot, s.Config.Interval, metrics, resources)
 	}
 	if e != nil {
+		s.Resources = nil
 		s.Failure = e.Error()
 		log.Printf("sample: %v", e)
 	} else {
+		s.Resources = resources
 		s.Last = at
 		s.Failure = ""
 	}

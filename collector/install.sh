@@ -108,7 +108,9 @@ printf '\n[Install]\nWantedBy=multi-user.target\n' >> "$unit"
 printf 'Service compatibility profile: systemd %s\n' "$systemd_version"
 systemctl daemon-reload
 systemctl reset-failed serverloom-collector 2>/dev/null || true
-systemctl enable --now serverloom-collector
+# systemd 219 requires separate enable and start operations.
+systemctl enable serverloom-collector
+systemctl start serverloom-collector
 attempt=0
 until "$base/collector" health > "$stage/status.json" 2> "$stage/health-error"; do
   attempt=$((attempt+1))

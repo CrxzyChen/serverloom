@@ -1,5 +1,5 @@
 import { _electron as electron } from 'playwright'
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { resolve, join } from 'node:path'
 import assert from 'node:assert/strict'
 await mkdir('artifacts', { recursive: true })
@@ -27,6 +27,8 @@ try {
   assert.match(await page.getByRole('textbox', { name: '发送给 Codex 的任务' }).inputValue(), /巡检/)
   await page.screenshot({ path: 'artifacts/workspace-server.png' })
   await page.getByRole('button', { name: '运行时设置', exact: true }).click()
+  const { version } = JSON.parse(await readFile('resources/runtime/manifest.json', 'utf8'))
+  await page.getByText(version + ' · 本地 stdio 通信', { exact: true }).waitFor()
   await page.getByRole('button', { name: '停止运行时', exact: true }).waitFor({ timeout: 45000 })
   assert.equal(await page.getByRole('main').getByRole('button', { name: '登录 ChatGPT', exact: true }).isEnabled(), true)
   await page.screenshot({ path: 'artifacts/runtime-ready.png' })

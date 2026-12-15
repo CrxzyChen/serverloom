@@ -16,7 +16,7 @@ npm run runtime:fetch
 npm test
 npm run build
 npm run privacy:check
-node scripts/check-runtime.cjs
+npm run runtime:check
 node scripts/smoke-scheduler.mjs
 node scripts/smoke-scheduler-approvals.mjs
 npm run notices
@@ -29,15 +29,15 @@ node scripts/smoke-package.mjs release-alpha/win-unpacked/ServerLoom.exe
 - The approval desktop fixture simulates external model/SSH execution. It does not contact a real server and must not be confused with native model execution.
 - Optional `check-scheduler-live.mjs` uses a signed-in runtime home and account quota. Set `SERVERLOOM_TEST_RUNTIME_HOME` explicitly for an isolated test account. Its tasks emit synthetic text and create one disabled local test schedule.
 
-## Public runtime provenance
+## Public runtime for current development builds
 
-Runtime: official `openai/codex` tag `rust-v0.173.0`.
+ServerLoom currently bundles the official [`openai/codex` release `rust-v0.177.4`](https://github.com/openai/codex/releases/tag/rust-v0.177.4) for Windows x64.
 
-Archive: `codex-package-x86_64-pc-windows-msvc.tar.gz`.
+The archive is `codex-package-x86_64-pc-windows-msvc.tar.gz`.
 
-SHA-256: `94cc5b3632769504c809f6c0364b693c0dfddc5c30c8361095d2263a07ac45a4`.
+Its SHA-256 is `16e5d6075f1df947e1df994eef322f18b5fadba095ea61ad60b70d4553c8526a`.
 
-The build verifier requires this public version and source. Local desktop-app binaries, runtime homes, authentication files and machine-specific configuration are not distributed.
+The installer and build verifier share [the release version, source and executable digests](../scripts/codex-runtime.cjs). Local desktop-app binaries, runtime homes, authentication files and machine-specific configuration are excluded.
 
 ## Privacy review
 

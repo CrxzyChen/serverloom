@@ -2,6 +2,7 @@ const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { Readable } = require('node:stream')
 const { Workbench } = require('../electron/workbench.cjs')
+const { connectionVersion, forRenderer } = require('../electron/store.cjs')
 
 const remotePath = '/etc/example.conf'
 const limit = 256 * 1024
@@ -69,11 +70,54 @@ function fixture(content) {
   const manager = new Workbench({ record: async event => audit.push(event) }, () => {})
   manager.sessions.set('files', { kind: 'files', server: { id: 'test', name: 'test' }, sftp })
   return {
-    files, sftp, audit, original: () => files.get(remotePath),
+    files, sftp, audit, manager, original: () => files.get(remotePath),
     preview: () => manager.preview('files', remotePath),
     save: (text, revision) => manager.save('files', remotePath, text, revision)
   }
 }
+
+test('file revisions are bound to the account, address, trust settings and path even for identical files', async () => {
+  const file = fixture('base')
+  const session = file.manager.sessions.get('files')
+  const original = { id: 'one', name: 'server', user: 'alice', host: 'one.invalid', port: 22, authType: 'sshAgent' }
+  session.server = original
+  const { revision } = await file.preview()
+  for (const patch of [{id:'other'}, {host:'two.invalid'}, {port:2222}, {user:'bob'}, {authType:'privateKey'},
+    {privateKeyPath:'another-key'}, {knownHostsPath:'other-hosts'}]) {
+    session.server = { ...original, ...patch }
+    await assert.rejects(file.save('edit for one', revision), /文件已更改/)
+  }
+  session.server = { ...original, name: 'renamed', notes: 'updated', group: 'new' }
+  file.files.set('/etc/other.conf', makeFile('base'))
+  await assert.rejects(file.manager.save('files', '/etc/other.conf', 'edit', revision), /文件已更改/)
+  assert.equal(file.original().data.toString(), 'base')
+  assert.equal(file.files.get('/etc/other.conf').data.toString(), 'base')
+  await file.save('same target', revision)
+  assert.equal(file.original().data.toString(), 'same target')
+})
+
+test('a connection edit blocks stale opens and cancels staged saves without replacing the original', async () => {
+  const file = fixture('base')
+  const target = { id: 'one', name: 'server', host: 'one.invalid', user: 'alice', port: 22, authType: 'sshAgent' }
+  const session = file.manager.sessions.get('files')
+  const version = connectionVersion(target)
+  assert.equal(forRenderer(target).connectionVersion, version)
+  assert.equal('connectionVersion' in target, false)
+  Object.assign(session, { server: target, version })
+  let stored = { ...target, host: 'two.invalid' }
+  file.manager.store.read = async () => ({ servers: [stored] })
+  for (const kind of ['files', 'ssh']) {
+    await assert.rejects(file.manager.open(target.id, kind, 80, 24, false, version), /连接配置已变化/)
+  }
+  stored = { ...target, notes: 'ok' }
+  const { revision } = await file.preview()
+  const write = file.sftp.write
+  file.sftp.write = (...args) => { stored.user = 'bob'; write(...args) }
+  await assert.rejects(file.save('obsolete', revision), /连接配置已变化/)
+  assert.equal(file.files.size, 1)
+  assert.equal(file.original().data.toString(), 'base')
+  assert.equal(file.audit.length, 0)
+})
 
 test('edits round trip UTF-8, BOM and CRLF and preserve the original owner and permissions', async () => {
   const file = fixture('\uFEFF角色=旧\r\n')

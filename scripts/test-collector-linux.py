@@ -42,10 +42,22 @@ try:
     subprocess.run([binary, 'health', '--socket', str(sock)], stdout=subprocess.DEVNULL, check=True, timeout=15)
     assert first['modules']['network']['available']
     assert first['modules']['system']['available']
+    assert 'resources.v1' in first['capabilities']
+    assert first['resources']['sampledAt'] == first['lastSample']
+    assert 'cpuPercent' not in first['resources']
     # No query client is connected during this interval.
     time.sleep(11)
     second = query('status')['data']
     assert second['lastSample'] > first['lastSample']
+    resources = second['resources']
+    assert resources['sampledAt'] == second['lastSample']
+    assert 0 <= resources['cpuPercent'] <= 100 and 0 <= resources['memoryPercent'] <= 100
+    assert any(d['mount'] == '/' and 0 <= d['usedPercent'] <= 100 for d in resources['disks'])
+    links = resources.get('network', [])
+    assert not any(link['name'] == 'lo' for link in links)
+    if links:
+        assert any(link.get('rxBytesPerSecond', -1) >= 0 and link.get('txBytesPerSecond', -1) >= 0 for link in links)
+    print('PASS fresh CPU, memory, disk and per-interface rates in status')
     catalog = query('catalog')['data']
     assert any(m['name'] == 'system.load1' for m in catalog)
     nic = next(m['entity'] for m in catalog if m['name'] == 'network.rx_bytes')
@@ -55,11 +67,31 @@ try:
     assert not query('unsupported')['ok']
     p.terminate();p.wait(timeout=10)
     assert not sock.exists(), 'graceful shutdown leaves stale socket'
+    # Seed independent fixture entities while the temporary service is stopped.
+    # Both should report 10 bytes/s, including the final partial output bucket.
+    stamp = int(time.time()) // 3600 * 3600 - 7200
+    db = sqlite3.connect(data / 'metrics.sqlite')
+    with db:
+        for entity, resolution, samples in [('fixture-raw',5,1180), ('fixture-minute',60,60)]:
+            db.executemany('INSERT INTO points VALUES (?,?,?,?,?,?,?,?,?,?,?)', (
+                (resolution,stamp+i*resolution,'network.rx_bytes',entity,'bytes','counter',
+                 resolution*10,10,resolution,resolution//5,0) for i in range(samples)
+            ))
+    db.close()
     # Restart against the same on-disk database, preserving history and counter baseline.
     p = start()
+    assert 'cpuPercent' not in query('status')['data']['resources']
     after = query('history', **{'from': first['startedAt']-10, 'to': int(time.time())+1, 'metric': 'network.rx_bytes', 'entity': nic, 'maxPoints': 100})['data']
     assert len(after['points']) >= len(history['points'])
     assert query('status')['data']['version'] == first['version']
+    for entity, span, limit, resolution in [('fixture-raw',5900,1000,5), ('fixture-raw',1795,300,5), ('fixture-minute',3600,300,60)]:
+        result = query('history', **{'from':stamp,'to':stamp+span,'metric':'network.rx_bytes','entity':entity,'maxPoints':limit})['data']
+        points = result['points']
+        assert 0 < len(points) <= limit
+        assert result['resolutionSeconds'] == resolution and result['coverageSeconds'] == span
+        assert sum(point['total'] for point in points) == span*10
+        assert points[-1]['time'] <= stamp+span-resolution < points[-1]['time'] + result['stepSeconds']
+        print(f"PASS {entity} {span}s, {len(points)}/{limit} points, {span*10} bytes")
 finally:
     if p.poll() is None:
         p.terminate();p.wait(timeout=10)

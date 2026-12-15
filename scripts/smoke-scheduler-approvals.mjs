@@ -1,7 +1,8 @@
 import {_electron as electron} from 'playwright'
-import {mkdtemp,readFile} from 'node:fs/promises'
+import {mkdir,mkdtemp,readFile} from 'node:fs/promises'
 import {resolve} from 'node:path'
 import assert from 'node:assert/strict'
+await mkdir('artifacts',{recursive:true})
 const data=await mkdtemp(resolve('artifacts/scheduler-approval-'))
 const app=await electron.launch({args:['.'],env:{...process.env,SERVERS_TEST_DATA:data,SERVERS_DEV:'0'}})
 async function until(page,fn){for(let i=0;i<450;i++){if(await page.evaluate(fn))return;await new Promise(r=>setTimeout(r,100))}throw new Error('Expected scheduler state not reached: '+JSON.stringify(await page.evaluate(()=>window.servers.schedulerSnapshot())))}
@@ -15,7 +16,13 @@ try{
   const {Runtime}=require(process.cwd()+'/electron/runtime.cjs'),{ServerTools}=require(process.cwd()+'/electron/server-tools.cjs'),{randomUUID}=require('node:crypto')
   global.testCalls=0;global.testNotifications=[];let firstScheduledTurn=true
   Notification.prototype.show=function(){global.testNotifications.push(this)}
-  ServerTools.prototype.execute=async()=>{global.testCalls++;return{stdout:'MOCK_COMMAND_OK'}}
+  const originalExecute = ServerTools.prototype.execute
+  ServerTools.prototype.execute = async function(params, signal, task) {
+   if (params.tool === 'servers_list') return originalExecute.call(this, params, signal, task)
+   if (params.tool !== 'servers_exec') throw new Error('unexpected fixture tool')
+   global.testCalls++
+   return {stdout:'MOCK_COMMAND_OK'}
+  }
   const original=Runtime.prototype.request
   Runtime.prototype.request=async function(method,p){
    if(method==='model/list')return{data:[{model:'mock-model',displayName:'Mock',isDefault:true,defaultReasoningEffort:'low',supportedReasoningEfforts:[{reasoningEffort:'low'}]}],nextCursor:null}
@@ -30,7 +37,11 @@ try{
     const turnId=randomUUID(),threadId=p.threadId;global.testRuntime=this;this.currentTurn={threadId,turnId};this.emit('event',{method:'turn/started',params:{threadId,turn:{id:turnId}}})
     setTimeout(async()=>{const controller=new AbortController(),key=randomUUID();this.toolCalls.set(key,{controller,threadId,turnId})
      try{if(!p.input[0].text.startsWith('MANUAL_TEST')){
-       const commands=firstScheduledTurn?['uptime','hostname']:['uptime'];firstScheduledTurn=false
+       if (p.input[0].text.startsWith('定时任务')) {
+        const list = tool => this.toolHandler({threadId,turnId,tool,arguments:{}},controller.signal)
+        global.lists = {servers:await list('servers_list'),schedules:await list('schedules_list')}
+       }
+       const commands=p.input[0].text.endsWith('READ_SCOPE_ONLY')?[]:firstScheduledTurn?['uptime','hostname']:['uptime'];firstScheduledTurn=false
        await Promise.all(commands.map(command=>this.toolHandler({threadId,turnId,tool:'servers_exec',arguments:{id:global.testServer,command,purpose:'mock approval test'}},controller.signal)))
       }
       if(controller.signal.aborted)return
@@ -44,15 +55,21 @@ try{
    return original.call(this,method,p)
   }
  })
- const server=await page.evaluate(()=>window.servers.saveServer({name:'Mock server',host:'example.invalid',user:'test',port:22,authType:'sshAgent'}))
+ const server=await page.evaluate(()=>window.servers.saveServer({name:'Mock server',host:'example.invalid',user:'test',port:22,authType:'sshAgent',notes:'fixture-private-notes'}))
+ await page.evaluate(()=>window.servers.saveServer({name:'fixture-private-server',host:'other.invalid'}))
  await app.evaluate((_,id)=>{global.testServer=id},server.id)
  const task=await page.evaluate(serverId=>window.servers.saveSchedule({name:'审批测试',prompt:'APPROVAL_TEST',timezone:'UTC',rule:{type:'daily',time:'09:00'},serverIds:[serverId],conversationMode:'new',operations:'approval',missedPolicy:'once',notification:'attention',timeoutMinutes:5,enabled:false}),server.id)
  await page.evaluate(id=>window.servers.runSchedule(id),task.id)
  await until(page,async()=>(await window.servers.schedulerSnapshot()).runs[0]?.status==='waiting')
  assert.equal(await app.evaluate(()=>global.testCalls),0)
+ const lists = await app.evaluate(()=>global.lists)
+ assert.deepEqual(lists.servers.servers.map(s=>s.id),[server.id])
+ assert.deepEqual(lists.schedules.tasks.map(t=>t.id),[task.id])
+ assert.doesNotMatch(JSON.stringify(lists),/fixture-private|APPROVAL_TEST/)
  await page.evaluate(()=>window.servers.windowControl('close'))
  const manual=await page.evaluate(()=>window.servers.send({conversationId:'manual-test',text:'MANUAL_TEST'}))
  assert.equal((await page.evaluate(()=>window.servers.schedulerSnapshot())).runs[1].status,'queued')
+ assert.ok(manual.runId)
  await until(page,async()=>{const s=await window.servers.schedulerSnapshot();return s.runs[0]?.status==='waiting'})
  const cards=page.locator('.approval')
  assert.equal(await cards.count(),0)
@@ -62,7 +79,7 @@ try{
  await uptime.waitFor();await hostname.waitFor()
  await page.reload()
  await uptime.waitFor();await hostname.waitFor()
- await page.screenshot({path:'artifacts/scheduler-approval.png'})
+ await page.screenshot({path:resolve(data,'scheduler-approval.png')})
  const stale=await page.evaluate(async()=>(await window.servers.load()).approvalSnapshot)
  await uptime.getByRole('button',{name:'批准本次',exact:true}).click()
  await uptime.waitFor({state:'detached'});await hostname.waitFor()
@@ -151,6 +168,36 @@ try{
  })
  assert.deepEqual(await app.evaluate(()=>global.lastTurnPermissions),{sandbox:{type:'dangerFullAccess'},approval:'never'})
  assert.equal(await cards.count(),0);assert.equal(await app.evaluate(()=>global.testCalls),4)
+ // Hold a real settings save while a user presses Enter immediately after
+ // selecting Plan. The old Agent permission must not be used for that draft.
+ await app.evaluate(()=>{
+  const require = process.getBuiltinModule('module').createRequire(process.cwd()+'/package.json')
+  const {Copilot} = require('./electron/copilot.cjs')
+  const save = Copilot.prototype.settings
+  const gate = new Promise(resolve=>{global.allowPlan=resolve})
+  Copilot.prototype.settings = async function(...args){
+   Copilot.prototype.settings=save
+   await gate
+   return save.apply(this,args)
+  }
+ })
+ const mode=page.getByLabel('选择工作模式',{exact:true})
+ await input.fill('MANUAL_TEST_PLAN')
+ await mode.click()
+ await page.getByRole('menuitemradio',{name:'Plan · 先研究并制定计划'}).click()
+ assert.equal(await send.isDisabled(),true)
+ await input.press('Enter')
+ assert.equal(await input.inputValue(),'MANUAL_TEST_PLAN')
+ assert.equal((await page.evaluate(()=>window.servers.schedulerSnapshot())).runs.at(-1).name,'MOCK_FULL_ACCESS_COMMAND')
+ await app.evaluate(()=>global.allowPlan())
+ await send.click()
+ await until(page,async()=>{
+  const r=(await window.servers.schedulerSnapshot()).runs.at(-1)
+  return r?.name==='MANUAL_TEST_PLAN' && r.status==='completed'
+ })
+ assert.deepEqual(await app.evaluate(()=>global.lastTurnPermissions),{sandbox:{type:'readOnly',networkAccess:false},approval:'never'})
+ await mode.click()
+ await page.getByRole('menuitemradio',{name:'Agent · 执行任务'}).click()
  await permissions.click()
  await page.getByRole('menuitemradio',{name:/^只读检查/}).click()
  await input.fill('MOCK_READONLY_COMMAND')
@@ -161,14 +208,50 @@ try{
  assert.equal(readonlyRun.value.settings.permissionMode,'readonly');assert.match(readonlyRun.error,/只读/)
  assert.equal(await cards.count(),0);assert.equal(await app.evaluate(()=>global.testCalls),4)
  assert.deepEqual(await app.evaluate(()=>global.lastTurnPermissions),{sandbox:{type:'readOnly',networkAccess:false},approval:'never'})
+ const failed = page.locator('article.user').filter({hasText:'MOCK_READONLY_COMMAND'})
+ await failed.locator('.form-error').filter({hasText:'任务执行失败'}).waitFor()
+ await input.fill('MANUAL_TEST_AFTER_FAILURE')
+ await send.click()
+ await until(page,async()=>{
+  const r=(await window.servers.schedulerSnapshot()).runs.at(-1)
+  return r.name==='MANUAL_TEST_AFTER_FAILURE' && r.status==='completed'
+ })
+ const successful = page.locator('article.user').filter({hasText:'MANUAL_TEST_AFTER_FAILURE'})
+ await successful.waitFor()
+ await page.waitForFunction(()=>JSON.parse(localStorage.getItem('servers-workbench')).messages?.some(m=>m.text==='MANUAL_TEST_AFTER_FAILURE' && m.runId))
+ await page.reload()
+ await successful.waitFor()
+ await failed.locator('.form-error').filter({hasText:'任务执行失败'}).waitFor()
+ assert.equal(await successful.locator('.form-error').count(),0)
+ const stored = await page.evaluate(()=>JSON.parse(localStorage.getItem('servers-workbench')).messages)
+ assert.equal(stored.find(m=>m.text==='MOCK_READONLY_COMMAND').runId,readonlyRun.id)
+ assert.notEqual(stored.find(m=>m.text==='MANUAL_TEST_AFTER_FAILURE').runId,readonlyRun.id)
+ assert.equal(await app.evaluate(()=>global.testCalls),4)
+ const globalChat=approvedRun.conversationId
+ const snapshot=await page.evaluate(()=>window.servers.schedulerSnapshot())
+ assert.equal(snapshot.bindings[globalChat],'')
+ const reuse={...task,id:undefined,operations:'readonly',conversationMode:'existing',conversationId:globalChat,prompt:'READ_SCOPE_ONLY'}
+ await assert.rejects(page.evaluate(value=>window.servers.saveSchedule(value),{...reuse,conversationId:snapshot.runs[0].conversationId,serverIds:[]}),/授权范围/)
+ const scopedTask=await page.evaluate(value=>window.servers.saveSchedule(value),reuse)
+ await page.evaluate(id=>window.servers.runSchedule(id),scopedTask.id)
+ await until(page,async()=>(await window.servers.schedulerSnapshot()).runs.at(-1)?.status==='completed')
+ const checked=await page.evaluate(()=>window.servers.schedulerSnapshot())
+ assert.equal(checked.runs.at(-1).conversationId,globalChat)
+ assert.equal(checked.bindings[globalChat],'')
+ assert.deepEqual(await app.evaluate(()=>global.lists.schedules.tasks.map(t=>t.id)),[scopedTask.id])
+ assert.equal(await app.evaluate(()=>global.testCalls),4)
  await page.evaluate(id=>window.servers.runSchedule(id),task.id)
  await until(page,async()=>(await window.servers.schedulerSnapshot()).runs.at(-1)?.status==='waiting')
+ const latestLists=await app.evaluate(()=>global.lists)
+ assert.ok(latestLists.schedules.runs.every(run=>run.scheduleId===task.id))
+ assert.doesNotMatch(JSON.stringify(latestLists),/fixture-private|MANUAL_TEST|MOCK_RESULT|APPROVAL_TEST/)
  await app.evaluate(({dialog})=>{global.quitChoice=0;dialog.showMessageBox=async(_,options)=>{global.quitMessage=options.message;return{response:global.quitChoice}}})
  await page.evaluate(()=>window.servers.quit());assert.match(await app.evaluate(()=>global.quitMessage),/1 个任务/);assert.equal((await page.evaluate(()=>window.servers.schedulerSnapshot())).runs.at(-1).status,'waiting')
  await app.evaluate(()=>{global.quitChoice=1});const exit=app.waitForEvent('close');await page.evaluate(()=>window.servers.quit()).catch(()=>{});await exit;closed=true
  const persisted=JSON.parse(await readFile(resolve(data,'servers.json'),'utf8'));assert.equal(persisted.runs.at(-1).status,'interrupted')
  console.log('PASS quit confirmation cancels or stops active work and persists interruption')
  console.log('PASS renderer: concurrent native command/file and tool approvals, stale snapshots, chat switching, reload, accept/decline/cancel')
- console.log('PASS manual composer: approval waits, full access executes without approval, readonly restores the sandbox on the same thread')
- console.log('PASS simulated external turn: hidden approval, notification navigation, serial manual queue')
+ console.log('PASS manual composer: approval waits, full access, pending Plan save, readonly sandbox on the same thread')
+ console.log('PASS global chat reuse with one target, rejection of out-of-scope threads')
+ console.log('PASS hidden approval, notification navigation, scoped lists, serial manual queue, failures stay with their run after reload')
 }finally{if(!closed)await app.close()}

@@ -6,7 +6,7 @@ const { join, posix } = require('node:path')
 const { homedir } = require('node:os')
 const { randomUUID, createHash } = require('node:crypto')
 const { isUtf8 } = require('node:buffer')
-const { validateServer } = require('./store.cjs')
+const { validateServer, connectionVersion, checkConnectionVersion } = require('./store.cjs')
 const { validateKeyPath } = require('./ssh.cjs')
 const exec = promisify(execFile)
 function trustedKeys(output) {
@@ -26,12 +26,17 @@ function remotePath(value) {
 function dimensions(cols, rows) {
   if (![cols, rows].every(n => Number.isInteger(n) && n >= 2 && n <= 500)) throw new Error('终端尺寸无效')
 }
-const call = (obj, method, ...args) => new Promise((resolve, reject) => obj[method](...args, (error, value) => error ? reject(error) : resolve(value)))
+const { call, closeChannel, ensureAbsent, downloadFile, uploadFile } = require('./file-transfer.cjs')
+function entryOf(name, attrs) {
+  if (!name || name === '.' || name === '..' || /[\/\x00\r\n]/.test(name)) throw new Error('服务器返回无效文件名')
+  return { name, directory: attrs.isDirectory(), link: attrs.isSymbolicLink(), size: attrs.size, modified: attrs.mtime * 1000, mode: (attrs.mode & 0o777).toString(8) }
+}
 const textLimit = 256 * 1024
 const utf8BOM = Buffer.from([0xef, 0xbb, 0xbf])
-const revisionOf = bytes => createHash('sha256').update(bytes).digest('hex')
+const revisionOf = (bytes, binding) => createHash('sha256').update(binding).update(bytes).digest('hex')
+const fileBinding = (server, path) => JSON.stringify([connectionVersion(server), path])
 
-async function textSnapshot(sftp, path) {
+async function textSnapshot(sftp, path, binding) {
   const attrs = await call(sftp, 'lstat', path)
   const link = attrs.isSymbolicLink()
   const file = link ? await call(sftp, 'stat', path) : attrs
@@ -48,7 +53,7 @@ async function textSnapshot(sftp, path) {
   if (truncated) editReason = '超过 256 KiB 的文件仅支持预览'
   else if (link) editReason = '符号链接仅支持预览，请打开目标文件编辑'
   else if (!isUtf8(bytes)) editReason = '仅支持编辑 UTF-8 文本'
-  const revision = editReason ? null : revisionOf(bytes)
+  const revision = editReason ? null : revisionOf(bytes, binding)
   return { attrs, bom, preview: { text, truncated, revision, editReason } }
 }
 
@@ -68,8 +73,8 @@ async function replaceFile(sftp, temp, path) {
   }
 }
 
-async function saveText(sftp, path, text, revision) {
-  const original = await textSnapshot(sftp, path)
+async function saveText(sftp, path, text, revision, binding, checkTarget) {
+  const original = await textSnapshot(sftp, path, binding)
   checkRevision(original, revision)
   const bytes = Buffer.from(text, 'utf8')
   const data = original.bom ? Buffer.concat([utf8BOM, bytes]) : bytes
@@ -95,11 +100,12 @@ async function saveText(sftp, path, text, revision) {
       }
     } finally { await call(sftp, 'close', handle) }
 
-    const current = await textSnapshot(sftp, path)
+    const current = await textSnapshot(sftp, path, binding)
     checkRevision(current, revision)
     if (['uid', 'gid', 'mode'].some(key => original.attrs[key] !== current.attrs[key])) throw new Error('服务器文件权限已更改，请重新打开后再编辑')
+    await checkTarget()
     await replaceFile(sftp, temp, path)
-    return { revision: revisionOf(data), size: data.length, modified: staged.mtime * 1000 }
+    return { revision: revisionOf(data, binding), size: data.length, modified: staged.mtime * 1000 }
   } catch (error) {
     try { await call(sftp, 'unlink', temp) }
     catch { throw new Error(`${error.message}；请重新打开文件核实保存状态，并检查临时文件 ${temp}`) }
@@ -109,47 +115,109 @@ async function saveText(sftp, path, text, revision) {
 
 class Workbench {
   constructor(store, emit) { this.store = store; this.emit = emit; this.sessions = new Map(); this.savingFiles = new Set() }
-  async open(serverId, kind, cols = 80, rows = 24, quiet = false) {
+  get available() { return Math.max(0, 12 - this.sessions.size) }
+  async open(serverId, kind, cols = 80, rows = 24, quiet = false, expectedVersion, options = {}) {
     if (!['ssh', 'files'].includes(kind)) throw new Error('工具类型无效')
     dimensions(cols, rows)
-    if (this.sessions.size >= 12) throw new Error('最多同时打开 12 个 SSH / 文件连接')
+    const { signal, requestId } = options
+    signal?.throwIfAborted()
+    if (requestId !== undefined && (typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(requestId))) throw new Error('无效的连接请求')
+    if (requestId && [...this.sessions.values()].some(s => s.requestId === requestId)) throw new Error('连接请求重复')
+    if (!this.available) throw new Error('最多同时打开 12 个 SSH / 文件连接，请关闭闲置标签后重试')
+    // Reserve before the very first await, including key lookup and handshake.
+    const id = randomUUID(), slot = { id, kind, requestId, opening: true }
+    this.sessions.set(id, slot)
+    const abort = () => this.close(id)
+    signal?.addEventListener('abort', abort, { once: true })
+    try {
+      const result = await this.connect(slot, serverId, cols, rows, quiet, expectedVersion, options)
+      signal?.throwIfAborted()
+      this.get(id)
+      slot.opening = false
+      return result
+    } catch (error) {
+      this.close(id)
+      signal?.throwIfAborted()
+      throw error
+    } finally { signal?.removeEventListener('abort', abort) }
+  }
+  cancelOpen(requestId) {
+    if (!requestId) return
+    for (const slot of this.sessions.values()) {
+      if (slot.requestId === requestId && slot.opening) this.close(slot.id)
+    }
+  }
+  async connect(session, serverId, cols, rows, quiet, expectedVersion, { signal, execOnly = false, probe = false }) {
+    const { id, kind, requestId } = session
     const stored = (await this.store.read()).servers.find(s => s.id === serverId)
+    this.get(id)
     if (!stored) throw new Error('服务器不存在')
+    if (expectedVersion !== undefined) checkConnectionVersion(stored, expectedVersion)
     const server = validateServer(stored)
     if (server.configStatus !== 'configured') throw new Error('请先补全服务器连接配置')
     const host = server.host.replace(/^\[|\]$/g, '')
     const target = server.port === 22 ? host : `[${host}]:${server.port}`
     const keygen = process.platform === 'win32' ? join(process.env.SystemRoot || 'C:\\Windows', 'System32/OpenSSH/ssh-keygen.exe') : '/usr/bin/ssh-keygen'
     let known
-    try { known = (await exec(keygen, ['-F', target, '-f', server.knownHostsPath || join(homedir(), '.ssh/known_hosts')], { windowsHide: true, timeout: 5000 })).stdout }
+    try { known = (await exec(keygen, ['-F', target, '-f', server.knownHostsPath || join(homedir(), '.ssh/known_hosts')], { windowsHide: true, timeout: 5000, signal })).stdout }
     catch { throw new Error('未找到已信任主机指纹，请先在系统 SSH 核实一次') }
     const auth = server.authType === 'privateKey' ? { privateKey: await readFile(await validateKeyPath(server.privateKeyPath)) } : { agent: process.env.SSH_AUTH_SOCK || (process.platform === 'win32' ? '\\\\.\\pipe\\openssh-ssh-agent' : undefined) }
-    const client = new Client(), id = randomUUID(), session = { id, client, server, kind }
-    this.sessions.set(id, session)
-    const notify = (type, value) => this.emit({ method: 'workbench/event', params: { id, type, ...value } })
+    const version = connectionVersion(stored)
+    signal?.throwIfAborted()
+    this.get(id)
+    const client = new Client()
+    Object.assign(session, { client, server, version })
+    const notify = (type, value) => {
+      if (!quiet) this.emit({ method: 'workbench/event', params: { id, requestId, type, ...value } })
+    }
     try {
       await new Promise((resolve, reject) => {
         client.once('ready', resolve)
         client.on('error', error => { reject(error); notify('error', { message: error.message }); this.close(id) })
-        client.on('close', () => { this.sessions.delete(id); reject(new Error('SSH 连接已关闭')); notify('closed', {}) })
+        client.on('close', () => { closeChannel(session.sftp); this.sessions.delete(id); reject(new Error('SSH 连接已关闭')); notify('closed', {}) })
         client.connect({ host, port: server.port, username: server.user, ...auth, hostVerifier: trustedKeys(known), readyTimeout: 10000, keepaliveInterval: 15000, keepaliveCountMax: 3 })
       })
+      this.get(id)
       if (kind === 'ssh') {
         session.stream = await call(client, 'shell', { term: 'xterm-256color', cols, rows })
         session.stream.setEncoding('utf8')
-        session.stream.on('data', data => notify('data', { data }))
+        session.stream.on('data', data => { if (!probe) notify('data', { data }) })
         session.stream.on('error', error => { notify('error', { message: error.message }); this.close(id) })
         session.stream.on('close', () => this.close(id))
         // Data can arrive before IPC open resolves; renderer subscribes before opening.
-      } else session.sftp = await call(client, 'sftp')
-      if (!quiet) await this.store.record({ kind: 'connection', title: kind === 'ssh' ? '打开 SSH 终端' : '打开文件管理器', detail: `${server.name} · ${server.user}@${host}:${server.port}` })
-      return { id, server: { id: server.id, name: server.name, host, user: server.user }, home: kind === 'files' ? await call(session.sftp, 'realpath', '.') : undefined }
+      } else if (!execOnly) {
+        session.sftp = await call(client, 'sftp')
+        session.sftp.on('error', error => { notify('error', { message: error.message }); this.close(id) })
+        session.sftp.on('close', () => this.close(id))
+      }
+      if (!quiet) {
+        try { await this.store.record({ kind: 'connection', title: kind === 'ssh' ? '打开 SSH 终端' : '打开文件管理器', detail: `${server.name} · ${server.user}@${host}:${server.port}` }) }
+        catch (error) { this.emit({ method: 'runtime/storageError', params: { message: error.message } }) }
+      }
+      await this.verifyTarget(id)
+      return { id, server: { id: server.id, name: server.name, host, port: server.port, user: server.user, connectionVersion: version }, home: session.sftp ? await call(session.sftp, 'realpath', '.') : undefined }
     } catch (error) { this.close(id); throw error }
   }
   get(id, kind) { const s = this.sessions.get(id); if (!s || (kind && s.kind !== kind)) throw new Error('连接已关闭，请重新连接'); return s }
+  async verifyTarget(id) {
+    const session = this.get(id)
+    if (session.version !== undefined) {
+      const stored = (await this.store.read()).servers.find(s => s.id === session.server.id)
+      checkConnectionVersion(stored, session.version)
+      if (this.sessions.get(id) !== session) throw new Error('连接已关闭，请重新连接')
+    }
+  }
   input(id, data) { if (typeof data !== 'string' || data.length > 65536) throw new Error('终端输入过长'); this.get(id, 'ssh').stream.write(data) }
   resize(id, cols, rows) { dimensions(cols, rows); this.get(id, 'ssh').stream.setWindow(rows, cols, 0, 0) }
-  close(id) { const s = this.sessions.get(id); if (s) { this.sessions.delete(id); s.stream?.close(); s.client.end(); s.client.destroy() } }
+  close(id) {
+    const s = this.sessions.get(id)
+    if (!s) return
+    this.sessions.delete(id)
+    closeChannel(s.sftp)
+    s.stream?.close()
+    s.client?.end()
+    s.client?.destroy()
+  }
   closeAll() { for (const id of this.sessions.keys()) this.close(id) }
   async command(id, command, input = '', timeoutMs = 15000) {
     const client = this.get(id, 'files').client
@@ -170,13 +238,62 @@ class Workbench {
       })
     })
   }
-  async list(id, path) {
-    const sftp = this.get(id, 'files').sftp, actual = await call(sftp, 'realpath', remotePath(path))
+  async list(id, path, options = {}) {
+    const { offset = 0, limit = 2000, search = '', hidden = true, sort = 'name', descending = false, revision } = options
+    if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 2000 ||
+        typeof search !== 'string' || search.length > 255 || !['name', 'size', 'modified'].includes(sort)) throw new Error('文件列表参数无效')
+    const sftp = this.get(id, 'files').sftp
+    const actual = remotePath(await call(sftp, 'realpath', remotePath(path)))
     const entries = await call(sftp, 'readdir', actual)
-    return { path: actual, truncated: entries.length > 2000, entries: entries.slice(0, 2000).map(e => ({ name: e.filename, directory: e.attrs.isDirectory(), link: e.attrs.isSymbolicLink(), size: e.attrs.size, modified: e.attrs.mtime * 1000, mode: (e.attrs.mode & 0o777).toString(8) })).sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name)) }
+    const query = search.toLowerCase()
+    const matching = entries.filter(e => e.filename !== '.' && e.filename !== '..' &&
+      (hidden || !e.filename.startsWith('.')) && e.filename.toLowerCase().includes(query)).map(e => entryOf(e.filename, e.attrs))
+    const direction = descending ? -1 : 1
+    matching.sort((a, b) => Number(b.directory) - Number(a.directory) ||
+      direction * ((sort === 'name' ? 0 : a[sort] - b[sort]) || a.name.localeCompare(b.name) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)))
+    const hash = createHash('sha256')
+    for (const item of matching) hash.update(item.name).update('\0')
+    const stamp = hash.digest('hex')
+    if (offset && revision !== stamp) throw new Error('目录内容已变化，请先刷新目录')
+    return { path: actual, total: matching.length, revision: stamp, truncated: matching.length > offset + limit, entries: matching.slice(offset, offset + limit) }
+  }
+  async stat(id, path) {
+    const target = remotePath(path), sftp = this.get(id, 'files').sftp
+    return entryOf(posix.basename(target), await call(sftp, 'lstat', target))
+  }
+  async audit(title, server, target) {
+    try { await this.store.record({ kind: 'command', title, detail: server.name + ' · ' + target }) }
+    catch (error) {
+      this.emit({ method: 'runtime/storageError', params: { message: error.message } })
+      return '操作已完成，但记录未保存'
+    }
+  }
+  async changeFile(id, action, path, destination) {
+    const { sftp, server } = this.get(id, 'files')
+    const target = remotePath(path)
+    if (target === '/' || target.endsWith('/') || !['file', 'directory', 'move'].includes(action)) throw new Error('文件操作或路径无效')
+    await this.verifyTarget(id)
+    const to = action === 'move' ? remotePath(destination) : target
+    if (to === '/' || to.endsWith('/')) throw new Error('目标必须包含完整名称')
+    await ensureAbsent(sftp, to)
+    await this.verifyTarget(id)
+    if (action === 'file') {
+      const handle = await call(sftp, 'open', to, 'wx', 0o600)
+      await call(sftp, 'close', handle)
+    } else if (action === 'directory') {
+      await call(sftp, 'mkdir', to, { mode: 0o700 })
+    } else {
+      // The ordinary SFTP v3 rename rejects occupied targets. Never request POSIX replacement.
+      await call(sftp, 'rename', target, to)
+    }
+    const title = { file: '新建文件', directory: '新建目录', move: '移动或重命名' }[action]
+    const warning = await this.audit(title, server, action === 'move' ? target + ' → ' + to : to)
+    return { path: to, completed: true, warning }
   }
   async preview(id, path) {
-    return (await textSnapshot(this.get(id, 'files').sftp, remotePath(path))).preview
+    const {server, sftp} = this.get(id, 'files')
+    const target = remotePath(path)
+    return (await textSnapshot(sftp, target, fileBinding(server, target))).preview
   }
   async save(id, path, text, revision) {
     const { sftp, server } = this.get(id, 'files')
@@ -184,26 +301,28 @@ class Workbench {
     if (typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision)) throw new Error('请先打开完整的文本文件')
     if (typeof text !== 'string' || text.includes('\0') || !text.isWellFormed()) throw new Error('仅支持保存 UTF-8 文本')
     if (Buffer.byteLength(text) > textLimit) throw new Error('保存的文件不能超过 256 KiB')
+    await this.verifyTarget(id)
     const parent = await call(sftp, 'realpath', posix.dirname(target))
     const actual = posix.join(remotePath(parent), posix.basename(target))
     const key = JSON.stringify([server.host, server.port, actual])
     if (this.savingFiles.has(key)) throw new Error('此文件正在保存，请稍后重试')
     this.savingFiles.add(key)
     try {
-      const saved = await saveText(sftp, actual, text, revision)
+      const saved = await saveText(sftp, actual, text, revision, fileBinding(server, target), () => this.verifyTarget(id))
       await this.store.record({ kind: 'command', title: '编辑文件', detail: `${server.name} · ${target}` })
         .catch(error => this.emit({ method: 'runtime/storageError', params: { message: error.message } }))
       return saved
     } finally { this.savingFiles.delete(key) }
   }
-  async transfer(id, remote, local, upload) {
+  async transfer(id, remote, local, upload, options = {}) {
     const session = this.get(id, 'files'), target = remotePath(remote)
-    // Upload uses exclusive creation: no silent overwrite of a remote file.
-    if (upload) {
-      const { createReadStream } = require('node:fs'), { pipeline } = require('node:stream/promises')
-      await pipeline(createReadStream(local), session.sftp.createWriteStream(target, { flags: 'wx' }))
-    } else await call(session.sftp, 'fastGet', target, local)
-    await this.store.record({ kind: 'command', title: upload ? '上传文件' : '下载文件', detail: `${session.server.name} · ${target}` })
+    await this.verifyTarget(id)
+    const run = upload ? uploadFile : downloadFile
+    const warning = await run(session.sftp, target, local, {
+      progress: () => {}, ...options, verify: () => this.verifyTarget(id)
+    })
+    const audit = await this.audit(upload ? '上传文件' : '下载文件', session.server, target)
+    return { completed: true, warning: [warning, audit].filter(Boolean).join('。') }
   }
 }
 module.exports = { Workbench, trustedKeys, remotePath, dimensions }

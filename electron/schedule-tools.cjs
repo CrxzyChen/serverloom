@@ -6,12 +6,28 @@ const scheduleTools = [
   definition('schedules_run','立即执行一次已有任务，进入串行队列。',{id:{type:'string'}},['id']),
   definition('schedules_remove','按用户要求删除指定定时任务，保留运行记录。',{id:{type:'string'}},['id'])
 ]
-async function executeScheduleTool(scheduler,params) {
+function scheduleSummary(snapshot, task) {
+  // Only expose this schedule's lifecycle. Runs can contain manual inputs,
+  // attachment IDs, prior task configurations and arbitrary model output.
+  const tasks = snapshot.tasks.filter(t => t.id === task.id).map(
+    ({ id, name, enabled, nextRunAt }) => ({ id, name, enabled, nextRunAt })
+  )
+  const runs = snapshot.runs.filter(r => r.scheduleId && r.scheduleId === task.id).map(
+    ({ id, scheduleId, status, scheduledAt, startedAt, endedAt }) => ({ id, scheduleId, status, scheduledAt, startedAt, endedAt })
+  )
+  const current = runs.some(r => r.id === snapshot.current) ? snapshot.current : null
+  return { tasks, runs, paused: snapshot.paused, current }
+}
+async function executeScheduleTool(scheduler,params,task) {
   const def=scheduleTools.find(d=>d.name===params.tool), args=params.arguments
   if(!def || params.namespace || !args || Array.isArray(args) || typeof args!=='object')throw new Error('定时任务工具参数无效')
   for(const key of Object.keys(args))if(!def.inputSchema.properties[key] || typeof args[key]!==def.inputSchema.properties[key].type)throw new Error('定时任务工具字段无效')
   for(const key of def.inputSchema.required)if(args[key]===undefined)throw new Error(`缺少 ${key}`)
-  if(params.tool==='schedules_list')return scheduler.snapshot()
+  if (params.tool === 'schedules_list') {
+    const snapshot = await scheduler.snapshot()
+    return task ? scheduleSummary(snapshot, task) : snapshot
+  }
+  if (task) throw new Error('后台任务不能自行修改或创建定时任务')
   if(params.tool==='schedules_save'){
     if(args.config.length>40000)throw new Error('配置过长')
     const config=JSON.parse(args.config)

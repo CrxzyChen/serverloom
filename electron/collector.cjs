@@ -34,7 +34,27 @@ function configuration(value={}){
 }
 class Collector {
  constructor(workbench,resourceDir,emit=()=>{}){this.workbench=workbench;this.resourceDir=resourceDir;this.emit=emit;this.busy=new Set()}
- async connected(serverId,fn){const s=await this.workbench.open(serverId,'files',80,24,true);try{return await fn(s)}finally{this.workbench.close(s.id)}}
+ async connected(serverId, version, fn, options = {}) {
+  const session = await this.workbench.open(serverId, 'files', 80, 24, true, version, options)
+  const stop = () => this.workbench.close(session.id)
+  options.signal?.addEventListener('abort', stop, { once: true })
+  try { options.signal?.throwIfAborted(); return await fn(session) }
+  finally { options.signal?.removeEventListener('abort', stop); stop() }
+ }
+ async lightStatus(serverId, version, signal) {
+  // Keep the group path independent of history, installation, sudo and service logs.
+  return this.connected(serverId, version, async s => {
+   const probe = await this.command(s, `if [ -x ${binary} ]; then printf installed; else printf absent; fi`)
+   if (probe === 'absent') return { installed: false }
+   if (probe !== 'installed') throw new Error('无法识别安装状态')
+   signal.throwIfAborted()
+   const raw = await this.command(s, `${binary} query`, JSON.stringify(request({ op: 'status' })))
+   const reply = JSON.parse(raw)
+   if (reply?.protocol !== 1) return { installed: true, incompatible: true }
+   if (reply.ok !== true) throw new Error('采集器暂时无法返回状态')
+   return { installed: true, status: reply.data }
+  }, { signal, execOnly: true })
+ }
  async command(s,cmd,input='',timeout=15000){const r=await this.workbench.command(s.id,cmd,input,timeout);if(r.code!==0)throw new Error(r.stderr.trim().slice(-3000)||`远程操作失败 (${r.code})`);return r.stdout}
  async diagnose(s,error){
   let output='',logs='',diagnosticError=''
@@ -43,24 +63,24 @@ class Collector {
   try{logs=await this.command(s,'if sudo -n true 2>/dev/null; then sudo -n journalctl -u serverloom-collector.service -n 30 --no-pager -o cat; else journalctl -u serverloom-collector.service -n 30 --no-pager -o cat; fi')}catch(e){logs=`无法读取日志：${e.message}`}
   return {...serviceDiagnosis(output,error.message||String(error)),logs:logs.slice(-10000),diagnosticError}
  }
- async query(serverId,value){const q=request(value);return this.connected(serverId,async s=>{
+ async query(serverId,value,version){const q=request(value);return this.connected(serverId,version,async s=>{
   const probe=await this.command(s,`if [ -x ${binary} ]; then printf installed; else printf absent; fi`)
   if(probe==='absent')return {installed:false}
   let raw;try{raw=await this.command(s,`${binary} query`,JSON.stringify(q))}catch(e){const diagnostic=await this.diagnose(s,e);return {installed:true,unavailable:true,error:diagnostic.message,diagnostic}}
   const reply=JSON.parse(raw);if(reply.protocol!==1)throw new Error('采集器查询协议不兼容，请升级客户端');if(!reply.ok)throw new Error(reply.error||'采集器查询失败');return {installed:true,...reply}
  })}
- async snapshot(serverId,value){
+ async snapshot(serverId,value,version){
   const q=request({op:'history',...value,metric:'network.rx_bytes',entity:value.entity||''})
-  return this.connected(serverId,async s=>{
+  return this.connected(serverId,version,async s=>{
    const probe=await this.command(s,`if [ -x ${binary} ]; then printf installed; else printf absent; fi`)
    if(probe==='absent')return {installed:false}
    const read=async query=>{const reply=JSON.parse(await this.command(s,`${binary} query`,JSON.stringify(query)));if(reply.protocol!==1)throw new Error('查询协议不兼容，请升级客户端');if(!reply.ok)throw new Error(reply.error);return reply.data}
    let status
    try { status=await read({protocol:1,op:'status'}) }
    catch(error){
-    const version=JSON.parse(await this.command(s,`${binary} version`))
+    const info=JSON.parse(await this.command(s,`${binary} version`))
     const diagnostic=await this.diagnose(s,error)
-    return {installed:true,unavailable:true,error:diagnostic.message,diagnostic,status:{...version,error:diagnostic.message,modules:{}},catalog:[]}
+    return {installed:true,unavailable:true,error:diagnostic.message,diagnostic,status:{...info,error:diagnostic.message,modules:{}},catalog:[]}
    }
    const catalog=await read({protocol:1,op:'catalog'})
    const interfaces=catalog.filter(m=>m.name==='network.rx_bytes').map(m=>m.entity)
@@ -70,13 +90,29 @@ class Collector {
    return {installed:true,status,catalog,entity,rx,tx}
   })
  }
- async install(serverId,value){
+ async systemHistory(serverId, { from, to }, version, signal) {
+  const metrics = ['load1', 'load5', 'load15', 'MemAvailable', 'MemTotal']
+  return this.connected(serverId, version, async s => {
+   const readings = {}
+   for (const field of metrics) {
+    signal?.throwIfAborted()
+    const query = request({ op: 'history', from, to, entity: 'host', metric: 'system.' + field })
+    const reply = JSON.parse(await this.command(s, binary + ' query', JSON.stringify(query)))
+    if (reply.protocol !== 1 || reply.ok !== true) throw new Error('系统指标不可用，请检查采集器版本和服务状态')
+    const data = reply.data
+    if (data?.metric !== query.metric || data.entity !== query.entity || data.from !== from || data.to !== to) throw new Error('系统指标与目标时间范围不匹配')
+    readings[field] = data
+   }
+   return readings
+  }, { signal, execOnly: true })
+ }
+ async install(serverId,value,version){
   if(this.busy.has(serverId))throw new Error('此服务器已有采集器维护任务');this.busy.add(serverId)
   const progress=message=>this.emit({method:'collector/progress',params:{serverId,message}})
   try {
    const config=configuration(value), manifest=JSON.parse(await readFile(join(this.resourceDir,'manifest.json'),'utf8'))
    if(manifest.protocol!==1||manifest.schema!==2||!semver.valid(manifest.version))throw new Error('客户端采集器资源版本不兼容')
-   const result=await this.connected(serverId,async s=>{
+   const result=await this.connected(serverId,version,async s=>{
     progress('检查 Linux、systemd 和管理员权限')
     const env=JSON.parse(await this.command(s,`test "$(uname -s)" = Linux && test -d /run/systemd/system && printf '{"arch":"%s","user":"%s","uid":%s}' "$(uname -m)" "$(id -un)" "$(id -u)"`))
     const arch={x86_64:'amd64',aarch64:'arm64'}[env.arch];if(!arch)throw new Error('首版支持 Linux x64 / ARM64 和 systemd')
@@ -99,27 +135,29 @@ class Collector {
     const checksum=(await this.command(s,`sha256sum ${quote(stage+'/collector')} ${quote(stage+'/install.sh')} ${quote(stage+'/config.json')}`)).trim().split('\n').map(line=>line.trim().split(/\s+/)[0])
     const expectedConfig=createHash('sha256').update(JSON.stringify(config)).digest('hex')
     if(checksum[0]!==manifest.files[name]||checksum[1]!==manifest.files['install.sh']||checksum[2]!==expectedConfig)throw new Error('服务器上传校验失败')
+    if (version) await this.workbench.verifyTarget(s.id)
     progress('安装系统服务并验证；失败时恢复旧程序和配置')
     await this.command(s,`${sudo}sh ${quote(stage+'/install.sh')} ${quote(stage)} ${quote(env.user)}`,'',60000)
     return {installed:true}
    })
    progress('重新连接并验证监控查询权限')
-   const status=await this.query(serverId,{op:'status'});if(!status.data?.lastSample)throw new Error(status.error||'服务已安装，但尚未验证首批采样；请重试查询')
+   const status=await this.query(serverId,{op:'status'},version);if(!status.data?.lastSample)throw new Error(status.error||'服务已安装，但尚未验证首批采样；请重试查询')
    progress('采集器已启用');return {...result,status}
   } finally {this.busy.delete(serverId)}
  }
- async manage(serverId,action){
+ async manage(serverId,action,version){
   if(!['start','stop','disable','uninstall'].includes(action))throw new Error('不支持的维护操作')
   if(this.busy.has(serverId))throw new Error('请等待当前维护任务完成');this.busy.add(serverId)
-  try{return await this.connected(serverId,async s=>{
+  try{return await this.connected(serverId,version,async s=>{
    const sudo=await this.command(s,'id -u');const prefix=sudo.trim()==='0'?'':'sudo -n '
-   let command=action==='disable'?`${prefix}systemctl disable --now serverloom-collector`:`${prefix}systemctl ${action} serverloom-collector`
+   let command=action==='disable'?`${prefix}systemctl stop serverloom-collector && ${prefix}systemctl disable serverloom-collector`:`${prefix}systemctl ${action} serverloom-collector`
    if(action==='uninstall'){
     const base='/usr/local/lib/serverloom-collector',config='/etc/serverloom-collector'
     const files=[`${base}/collector`,`${base}/previous`,`${base}/collector.next`,'/etc/systemd/system/serverloom-collector.service']
-    const script=`set -eu; test "$(readlink -f ${quote(base)})" = ${quote(base)}; test "$(readlink -f ${quote(config)})" = ${quote(config)}; test ! -L ${quote(config+'/managed')}; test "$(cat ${quote(config+'/managed')})" = serverloom-collector-v1; printf '%s\\n' ${files.map(quote).join(' ')}; systemctl disable --now serverloom-collector; rm -f -- ${files.map(quote).join(' ')}; systemctl daemon-reload; ls -ld ${quote(base)} ${quote(config)}`
+    const script=`set -eu; test "$(readlink -f ${quote(base)})" = ${quote(base)}; test "$(readlink -f ${quote(config)})" = ${quote(config)}; test ! -L ${quote(config+'/managed')}; test "$(cat ${quote(config+'/managed')})" = serverloom-collector-v1; printf '%s\\n' ${files.map(quote).join(' ')}; systemctl stop serverloom-collector; systemctl disable serverloom-collector; rm -f -- ${files.map(quote).join(' ')}; systemctl daemon-reload; ls -ld ${quote(base)} ${quote(config)}`
     command=`${prefix}sh -c ${quote(script)}`
    }
+   if (version) await this.workbench.verifyTarget(s.id)
    await this.command(s,command,'',30000)
    if(action==='start'){
     try{await this.command(s,`attempt=0; until ${binary} health; do attempt=$((attempt+1)); if [ "$attempt" -ge 10 ]; then exit 1; fi; sleep 1; done`,'',25000)}

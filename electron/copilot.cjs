@@ -1,5 +1,25 @@
 const { sessionId } = require('./attachments.cjs')
 const { READONLY: PLAN_TOOLS } = require('./schedule-approvals.cjs')
+const staleSettings = '会话设置已变化，请核对当前权限和模式后重新发送'
+function preferences(session) {
+ const settings = session?.settings
+ return {
+  settings: settings ? {permissionMode: 'default', ...settings} : null,
+  settingsVersion: session?.settingsVersion ?? 0
+ }
+}
+function manualSettings(session, value) {
+ const {settings: saved, settingsVersion} = preferences(session)
+ const selected = value.settings
+ // Validate the displayed settings in the same store transaction that queues the turn.
+ if ((value.settingsVersion ?? 0) !== settingsVersion ||
+     (selected?.permissionMode ?? 'default') !== (saved?.permissionMode ?? 'default') ||
+     (selected?.mode ?? 'default') !== (saved?.mode ?? 'default') ||
+     (saved && (value.settingsVersion === undefined || selected?.model !== saved.model || selected?.effort !== saved.effort))) {
+  throw new Error(staleSettings)
+ }
+ return {permissionMode: 'default', ...(saved || selected)}
+}
 function validateSettings(value, models) {
  const model=models.find(m=>m.model===value.model); if(!model)throw new Error('所选模型不在当前模型列表，请刷新后选择')
  const effort=value.effort||model.defaultReasoningEffort
@@ -30,16 +50,22 @@ class Copilot {
   if (!this.modes.some(m => m.mode === settings.mode)) throw new Error('运行时暂不支持此模式')
   return settings
  }
- async settings(id,value) {
+ async preferences(id) {
+  sessionId(id)
+  return preferences((await this.store.read()).copilotSessions?.[id])
+ }
+ async settings(id,value,expectedVersion) {
   sessionId(id)
   await this.catalog()
   return this.store.update(data => {
    data.copilotSessions ||= {}
    const session = data.copilotSessions[id]
+   const {settingsVersion} = preferences(session)
+   if (expectedVersion !== undefined && expectedVersion !== settingsVersion) throw new Error(staleSettings)
    const {permissionMode = session?.settings?.permissionMode} = value
    const settings = this.validated({...value, permissionMode})
-   data.copilotSessions[id] = {...session, settings}
-   return settings
+   data.copilotSessions[id] = {...session, settings, settingsVersion: settingsVersion + 1}
+   return {...settings, settingsVersion: settingsVersion + 1}
   })
  }
  async resolveSettings(id,value,scheduledOperations) {
@@ -76,4 +102,4 @@ class Copilot {
   return {...cached,attachments:(await this.attachments.list(id)).filter(a=>!queuedAttachments.has(a.id)),questions:[...this.runtime.questions.values()].filter(q=>q.params.threadId===threadId),running:!!threadId && this.runtime.currentTurn?.threadId===threadId,activeConversationId:Object.entries(data.chatThreads||{}).find(([,v])=>v.threadId===this.runtime.currentTurn?.threadId)?.[0]||''}
  }
 }
-module.exports={Copilot,validateSettings,turnOptions,PLAN_TOOLS}
+module.exports={Copilot,validateSettings,turnOptions,PLAN_TOOLS,manualSettings}

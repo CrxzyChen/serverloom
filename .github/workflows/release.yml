@@ -33,8 +33,11 @@ jobs:
       - run: npm test
       - run: npm run privacy:check
       - run: npm run runtime:fetch
+      - run: npm run runtime:check
       - run: npm run notices
       - run: npm run dist
+      - name: Verify isolated desktop workflows
+        run: npm run test:workspace
       - run: npm run release:check
       - uses: actions/upload-artifact@v4
         with:

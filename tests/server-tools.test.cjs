@@ -60,3 +60,24 @@ test('JSON-RPC tool dispatch returns structured persistence results and failures
   await runtime.dispatchTool({ id: 43, params: { tool: 'shell', arguments: {} } }, rpc)
   assert.equal(sent[1].result.success, false); assert.equal(runtime.toolCalls.size, 0)
 })
+
+test('panel tool paths are confined to file navigation, never terminal input', async () => {
+  const panels = []
+  const server = { id:'one', configStatus:'configured' }
+  const tools = new ServerTools({ read: async () => ({ servers:[server] }) })
+  tools.openPanel = value => panels.push(value)
+  const open = (kind, path) => tools.execute({ tool:'servers_open_panel', arguments:{ id:server.id, kind, ...(path ? { path } : {}) } })
+  await assert.rejects(open('ssh','/etc'), /只有文件管理器/)
+  await open('ssh')
+  await open('files','/etc')
+  assert.deepEqual(panels, [{server,kind:'ssh',path:undefined},{server,kind:'files',path:'/etc'}])
+})
+test('status tool keeps local resource watch paths out of model replies', async () => {
+  const { tools, call } = await fixture()
+  const snapshot = { sampledAt: 99, disks: [{ mount: '/private-test', usedPercent: 96 }] }
+  const status = { lastSample: 99, resources: snapshot }
+  tools.collector = { query: async () => ({ installed: true, data: status }) }
+  const response = await call('servers_monitor_query', { id: 'demo', op: 'status' })
+  assert.deepEqual(response.data, { lastSample: 99 })
+  assert.equal(status.resources, snapshot)
+})
