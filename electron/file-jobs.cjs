@@ -3,20 +3,13 @@ const { randomUUID } = require('node:crypto')
 const { localVersion, sourceVersion, requireUploadSupport } = require('./file-transfer.cjs')
 const { remotePath } = require('./workbench.cjs')
 
-function downloadName(path) {
-  const name = posix.basename(path)
-  // A remote name must stay a single valid local component, including on Windows.
-  if (!name || /[\\/:*?"<>|\x00-\x1f]|[. ]$/.test(name) ||
-      /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\..*)?$/i.test(name)) {
-    throw new Error('文件名不适用于 Windows，请单独下载并另存为')
-  }
-  return name
-}
+const { FileBatches, downloadName, transferTreeItem } = require('./file-batch.cjs')
 
 class FileJobs {
   constructor(workbench, dialogs, parent, emit, { cancelGraceMs = 3000 } = {}) {
     this.cancelGraceMs = cancelGraceMs
     this.workbench = workbench
+    this.batches = new FileBatches(workbench,dialogs,parent)
     this.dialogs = dialogs
     this.parent = parent
     this.emit = emit
@@ -95,11 +88,12 @@ class FileJobs {
     const { id, upload } = value
     const { signal } = job.controller
     if (upload) requireUploadSupport(this.workbench.get(id, 'files').sftp)
-    const items = await this.select(value)
+    const batch = value.batch ? this.batches.take(id,value.batch,upload,value.policy) : null
+    const items = batch ? batch.items : await this.select(value)
     if (!items.length) return { canceled: true, count: 0, total: 0 }
     if (items.length > 1000) throw new Error('每次最多选择 1000 个文件')
     this.retries.delete(id)
-    const errors = [], warnings = [], failed = []
+    const errors = [], warnings = batch?.warnings || [], failed = [], failedParents = []
     const results = items.map(item => ({ path: item.remote, state: 'pending' }))
     let count = 0
     for (const [index, item] of items.entries()) {
@@ -117,12 +111,15 @@ class FileJobs {
       }
       try {
         job.transferring = true
-        const result = await this.workbench.transfer(id, item.remote, item.local, upload,
-          { progress, signal, version: item.version, overwrite: item.overwrite })
+        if (failedParents.some(path=>item.remote.startsWith(path+'/'))) throw new Error('上级目录未创建，已跳过')
+        const options = { progress, signal, version: item.version, overwrite: item.overwrite }
+        const result = item.tree ? await transferTreeItem(this.workbench,id,item,upload,options)
+          : await this.workbench.transfer(id, item.remote, item.local, upload, options)
         count++
         results[index].state = result.warning ? 'warning' : 'completed'
         if (result.warning) warnings.push(item.remote + ' · ' + result.warning)
       } catch (error) {
+        if (item.directory) failedParents.push(item.remote)
         failed.push(item)
         results[index].state = signal.aborted ? 'cancelled' : 'failed'
         if (error !== signal.reason) errors.push(item.remote + ' · ' + error.message)

@@ -48,6 +48,7 @@ class SftpFixture extends EventEmitter {
   close(handle, cb) { this.op(cb, 'close', () => { this.handles.delete(handle) }) }
   fstat(handle, cb) { this.op(cb, 'fstat', () => attributes(handle.item)) }
   fchmod(handle, mode, cb) { this.op(cb, 'fchmod', () => { handle.item.mode = mode }) }
+  chmod(path, mode, cb) { this.op(cb,'chmod',()=>{ this.at(path).mode=mode }) }
   read(handle, buf, offset, length, pos, cb) {
     this.op(cb, 'read', () => {
       this.onRead?.(handle, pos)
@@ -81,7 +82,16 @@ class SftpFixture extends EventEmitter {
   }
   ext_openssh_hardlink(from, to, cb) { this.op(cb, 'link', () => this.link(from, to)) }
   ext_openssh_rename(from, to, cb) { this.op(cb, 'replace', () => { this.files.set(to, this.at(from)); this.files.delete(from) }) }
-  rename(from, to, cb) { this.op(cb, 'rename', () => { this.link(from, to); this.files.delete(from) }) }
+  rename(from, to, cb) {
+    this.op(cb, 'rename', () => {
+      this.link(from,to)
+      this.files.delete(from)
+      for (const [name,item] of [...this.files]) if (name.startsWith(from+'/')) {
+        this.files.set(to+name.slice(from.length),item)
+        this.files.delete(name)
+      }
+    })
+  }
   unlink(path, cb) { this.op(cb, 'unlink', () => { if (this.unlinkError) throw problem('disconnect'); this.files.delete(path) }) }
 }
 module.exports = { SftpFixture }

@@ -28,10 +28,7 @@ function dimensions(cols, rows) {
 }
 const { call, closeChannel, ensureAbsent, downloadFile, uploadFile, setDeadline } = require('./file-transfer.cjs')
 const { readTextBytes } = require('./file-read.cjs')
-function validName(name) {
-  return typeof name === 'string' && !!name && name !== '.' && name !== '..' &&
-    name.isWellFormed() && !/[\/\x00-\x1f\x7f\uFFFD]/.test(name)
-}
+const { validName, managedName } = require('./file-tree.cjs')
 function entryOf(name, attrs) {
   if (!validName(name)) throw new Error('服务器返回无效文件名')
   return { name, directory: attrs.isDirectory(), link: attrs.isSymbolicLink(), size: attrs.size, modified: attrs.mtime * 1000, mode: (attrs.mode & 0o7777).toString(8).padStart(3,'0'), uid:attrs.uid, gid:attrs.gid }
@@ -273,7 +270,7 @@ class Workbench {
     const matching = [], seen = new Set()
     let skipped = 0
     for (const {filename,attrs} of entries) {
-      if (filename === '.' || filename === '..') continue
+      if (filename === '.' || filename === '..' || managedName(filename)) continue
       if (!validName(filename) || seen.has(filename)) { skipped++; continue }
       if ((!hidden && filename.startsWith('.')) || !filename.toLowerCase().includes(query)) continue
       seen.add(filename)
@@ -308,6 +305,7 @@ class Workbench {
     await this.verifyTarget(id)
     const to = action === 'move' ? remotePath(destination) : target
     if (to === '/' || to.endsWith('/')) throw new Error('目标必须包含完整名称')
+    if ([target,to].some(p=>p.split('/').some(managedName))) throw new Error('请勿操作暂存文件或回收项')
     await ensureAbsent(sftp, to)
     await this.verifyTarget(id)
     if (action === 'file') {

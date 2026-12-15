@@ -4,8 +4,12 @@ import { ArrowUp, Check, ChevronRight, Copy, Download, FilePlus2, FileText, Fold
 import { applyTextareaInput, textareaText } from '../lib/file-text.mjs'
 import { changedRegion, fileDestination, joinFile, parentOf } from '../lib/file-workspace.mjs'
 import { bytes } from '../lib/monitor.mjs'
+import { ArrowLeft, ArrowRight, ClipboardPaste, CopyPlus, FolderUp, Info, MoreHorizontal, Scissors, Trash2, Undo2 } from 'lucide-vue-next'
+import FileMenu from './FileMenu.vue'
+import FileActionDialog from './FileActionDialog.vue'
+import { fileClipboard, canPasteFiles } from '../lib/file-session.js'
 
-const props = defineProps({ server: Object, initialPath: String, pathRequest:Number, stale: Boolean })
+const props = defineProps({ server: Object, initialPath: String, pathRequest:Number, stale: Boolean, active:Boolean })
 const emit = defineEmits(['ask', 'dirty', 'operation', 'terminal'])
 const api = window.servers
 const directory = ref('/'), pathInput = ref('/'), entries = ref([]), selected = ref(null)
@@ -31,7 +35,12 @@ const keyword = ref(''), applied = ref(''), hidden = ref(true), sort = ref('name
 const total = ref(0), more = ref(false), checked = ref(new Set())
 const files = computed(() => entries.value.filter(item => !item.directory))
 const checkedAll = computed(() => files.value.length > 0 && files.value.every(f => checked.value.has(f.name)))
-const chosen = computed(() => checked.value.size ? [...checked.value] : selected.value && !selected.value.directory ? [selected.value.name] : [])
+const chosen = computed(() => checked.value.size ? [...checked.value] : selected.value ? [selected.value.name] : [])
+const picked = computed(() => checked.value.size ? entries.value.filter(row=>checked.value.has(row.name)) : selected.value?[selected.value]:[])
+const menu = ref(null), operations = ref(null), address = ref(null), dragOver = ref(false)
+const timeline = ref([]), position = ref(-1)
+const pasteReady = computed(()=>canPasteFiles(props.server))
+let anchor
 const downloadTitle = computed(() => chosen.value.length === 1 ? '下载 ' + chosen.value[0] : '下载已选的 ' + chosen.value.length + ' 项')
 const action = ref(''), actionName = ref(''), actionError = ref(''), dialog = ref(null), nameField = ref(null)
 const withContent = ref(false)
@@ -91,6 +100,9 @@ function onEvent(event) {
   if (event.method === 'workbench/transfer' && id && p.id === id && transferring.value) progress.value = p
   if (event.method !== 'workbench/event' || !((id && p.id === id) || (opening && p.requestId === opening))) return
   if (!['closed','error'].includes(p.type)) return
+  menu.value?.close()
+  operations.value?.close()
+  dialog.value?.close()
   const previous = id
   id = opening = undefined
   connected.value = false
@@ -127,8 +139,22 @@ async function connect() {
   connected.value = true
   return result.home
 }
-function select(entry) {
+function select(entry,event) {
   if (busy.value) return
+  if (event?.shiftKey && anchor && !blocked.value) {
+    const start = entries.value.findIndex(row=>row.name===anchor)
+    const end = entries.value.indexOf(entry)
+    if (start>=0 && end>=0) {
+      checked.value = new Set(entries.value.slice(Math.min(start,end),Math.max(start,end)+1).map(row=>row.name))
+      preview.value=selected.value=null
+      return
+    }
+  }
+  if (event?.ctrlKey || event?.metaKey) {
+    if (selected.value) checked.value.add(selected.value.name)
+    return checkFiles(!checked.value.has(entry.name),entry)
+  }
+  anchor=entry.name
   checked.value.clear()
   if (entry?.name !== selected.value?.name) preview.value = null
   selected.value = entry
@@ -136,11 +162,12 @@ function select(entry) {
 function checkFiles(isChecked, entry) {
   if (blocked.value) return
   preview.value = selected.value = null
+  anchor=entry?.name
   if (!entry) checked.value = isChecked ? new Set(files.value.map(f => f.name)) : new Set()
   else if (isChecked) checked.value.add(entry.name)
   else checked.value.delete(entry.name)
 }
-async function list(target, append = false, search = '') {
+async function list(target, append = false, search = '', index = -1) {
   const session = id
   const options = { search, hidden:hidden.value, sort:sort.value, descending:sort.value !== 'name',
     limit:500, offset:append ? entries.value.length : 0, revision:append ? revision : undefined }
@@ -155,6 +182,12 @@ async function list(target, append = false, search = '') {
   more.value = data.truncated
   entries.value = append ? entries.value.concat(data.entries) : data.entries
   if (!append) {
+    anchor=undefined
+    if (index>=0) position.value=index
+    else if (timeline.value[position.value]!==data.path) {
+      timeline.value=[...timeline.value.slice(0,position.value+1),data.path].slice(-100)
+      position.value=timeline.value.length-1
+    }
     scrollTop.value = 0
     if (table.value) table.value.scrollTop = 0
     selected.value = preview.value = null
@@ -169,6 +202,7 @@ function resetAddress() {
   error.value = ''
 }
 async function loadPreview(entry, button) {
+  anchor = entry.name
   const filePath = join(entry.name)
   selected.value = entry
   checked.value.clear()
@@ -222,7 +256,7 @@ async function refreshAfterWrite() {
   try { await list(directory.value, false, applied.value) }
   catch (e) { error.value = '目录刷新失败，请仅刷新列表。' + message(e) }
 }
-function transfer(upload, retryToken) {
+function transfer(upload, retryToken, plan, policy) {
   if (blocked.value) return
   const target = upload ? directory.value : chosen.value.map(join)
   run(async () => {
@@ -230,7 +264,8 @@ function transfer(upload, retryToken) {
     cancelling.value = false
     progress.value = null
     try {
-      const result = await api.transferFile(id, target, upload, retryToken)
+        const result = plan ? await api.transferBatch(id,upload,plan.token,policy)
+          : await api.transferFile(id, target, upload, retryToken)
       if (!result.total || disposed || props.stale) return
       transferResult.value = { ...result, upload, directory:directory.value }
       if (connected.value && result.count && upload) await refreshAfterWrite()
@@ -287,14 +322,22 @@ function applyRequest() {
 }
 watch(() => props.stale, stale => {
   if (!stale) return
+  menu.value?.close()
+  operations.value?.close()
+  if (pasteReady.value) fileClipboard.value=null
   dialog.value?.close()
   editorStatus.value = ''
   error.value = targetChanged
   if (!saving.value) disconnect().catch(() => {})
 })
-onMounted(() => { unsubscribe = api.onEvent(onEvent); retry() })
+onMounted(() => {
+  unsubscribe = api.onEvent(onEvent)
+  window.addEventListener('keydown',fileKey)
+  retry()
+})
 onBeforeUnmount(() => {
   disposed = true
+  window.removeEventListener('keydown',fileKey)
   unsubscribe?.()
   disconnect().catch(() => {})
 })
@@ -421,14 +464,149 @@ async function confirmAction() {
     finally { saving.value = false; if (props.stale) await disconnect() }
   })
 }
+
+function historyMove(step) {
+  const index=position.value+step
+  if (!locked.value && timeline.value[index]) run(()=>list(timeline.value[index],false,'',index))
+}
+function selectedPaths() { return chosen.value.map(join) }
+function openMenu(event,entry) {
+  if (blocked.value || editing.value) return
+  if (entry && !checked.value.has(entry.name)) select(entry)
+  if (!entry && event.type==='contextmenu') { selected.value=preview.value=null;checked.value.clear() }
+  const any=!!chosen.value.length && chosen.value.length<=1000
+  const single=any && chosen.value.length===1
+  const command=(id,label,icon,enabled=true,key='',separate=false)=>({id,label,icon,disabled:!enabled,key,separate})
+  menu.value.open(event,[
+    command('open','打开',Folder,single,'Enter'),
+    command('copy','复制文件',CopyPlus,any,'Ctrl+C',true),
+    command('cut','剪切',Scissors,any,'Ctrl+X'),
+    command('paste','粘贴到当前目录',ClipboardPaste,pasteReady.value,'Ctrl+V'),
+    command('path','复制路径',Copy,true,'Ctrl+Shift+C'),
+    command('rename','重命名或移动',Pencil,single,'F2',true),
+    command('download','下载所选项',Download,any),
+    command('uploadFolder','上传文件夹',FolderUp),
+    command('properties','属性与权限',Info,single,'Alt+Enter'),
+    command('trash','移入回收站',Trash2,any,'Delete',true),
+    command('recovery','回收站',Undo2)
+  ])
+}
+function chooseAction(kind) {
+  if (blocked.value || editing.value) return
+  const item=picked.value.length===1 ? picked.value[0] : null
+  if (kind==='open' && item) return open(item)
+  if (kind==='rename' && item) { select(item); return begin('move') }
+  if (kind==='path') return copy(copyPaths.value.join('\n'),'完整路径已复制')
+  if (kind==='uploadFolder') return prepareBatch(true)
+  if (kind==='download' && chosen.value.length) return download()
+  if (kind==='properties' && item) return run(async()=>{
+    const info=await api.fileProperties(id,join(item.name))
+    if(!disposed && !props.stale && id) operations.value.show({type:'properties',...info})
+  })
+  if (kind==='recovery') return run(async()=>{
+    const rows=await api.fileTrash(id)
+    if(!disposed && !props.stale && id) operations.value.show({type:'recovery',rows})
+  })
+  if (kind==='paste' && pasteReady.value) {
+    const {kind,paths}=fileClipboard.value
+    return planAction({kind,paths,directory:directory.value})
+  }
+  if (!chosen.value.length || chosen.value.length>1000) return
+  if (kind==='trash') return planAction({kind,paths:selectedPaths()})
+  if (kind==='copy' || kind==='cut') {
+    fileClipboard.value={id:props.server.id,version:props.server.connectionVersion,kind:kind==='cut'?'move':'copy',paths:selectedPaths()}
+    notice.value=(kind==='cut'?'已剪切 ':'已复制 ')+chosen.value.length+' 项，打开目标目录后粘贴'
+  }
+}
+function planAction(request) {
+  if (blocked.value) return
+  run(async()=>{
+    try {
+      const plan=await api.planFileAction(id,request)
+      if(!disposed && !props.stale && id) await operations.value.show({type:'plan',...plan})
+    } catch(e) {
+      if (document.querySelector('dialog.file-action[open]')) operations.value.error(message(e))
+      else throw e
+    }
+  })
+}
+function applyAction(plan) {
+  if (blocked.value) return
+  run(async()=>{
+    saving.value=true
+    try {
+      const result=await api.applyFileAction(id,plan.token)
+      if (disposed || props.stale || !id) return
+      if (plan.kind==='move' && pasteReady.value) fileClipboard.value=null
+      if (result.done.length) await refreshAfterWrite()
+      if (result.errors.length || result.warnings.length) await operations.value.show({type:'result',...result})
+      else {
+        operations.value.close()
+        notice.value=({move:'移动',copy:'复制',trash:'移入回收站',restore:'还原',chmod:'修改权限'})[plan.kind]+'完成 · '+result.done.length+' 项'
+      }
+    } catch(e) {
+      if (!disposed) { operations.value?.close(); error.value=message(e) }
+    } finally { saving.value=false; if (props.stale) await disconnect() }
+  })
+}
+function prepareBatch(upload, dropped) {
+  if (blocked.value) return
+  const request={upload,directory:directory.value,paths:upload?undefined:selectedPaths()}
+  run(async()=>{
+    const plan=await api.planTransfer(id,request,dropped)
+    if (plan && !disposed && !props.stale && id) await operations.value.show({type:'batch',...plan})
+  })
+}
+function dropFiles(event) {
+  dragOver.value=false
+  if(blocked.value || editing.value) return
+  const files=Array.from(event.dataTransfer?.files || [])
+  if (files.length) prepareBatch(true,files)
+}
+function confirmBatch(plan,policy) {
+  operations.value.close()
+  transfer(plan.upload,undefined,plan,policy)
+}
+function download() {
+  if (picked.value.some(entry=>entry.directory)) return prepareBatch(false)
+  transfer(false)
+}
+function fileKey(event) {
+  if(!props.active || props.stale || editing.value || event.defaultPrevented || event.isComposing ||
+    document.querySelector('dialog[open], [role="menu"]') || event.target?.closest?.('[contenteditable="true"]')) return
+  const key=event.key.toLowerCase(), ctrl=event.ctrlKey||event.metaKey
+  const inField=event.target?.closest?.('textarea,select,input:not([type=checkbox])')
+  if (inField && !(ctrl && key==='l' && event.target===address.value)) return
+  if (event.target?.closest?.('.asset-panel,.copilot-pane,.activity-rail')) return
+  let action
+  if (ctrl && key==='l') action=()=>{address.value?.focus();address.value?.select()}
+  else if (event.altKey && key==='arrowleft') action=()=>historyMove(-1)
+  else if (event.altKey && key==='arrowright') action=()=>historyMove(1)
+  else if (event.altKey && key==='arrowup') action=()=>go(parentOf(directory.value))
+  else if (key==='f5') action=filterFiles
+  else if (!blocked.value) {
+    const command = ctrl ? ({c:event.shiftKey?'path':'copy',x:'cut',v:'paste'})[key]
+      : ({f2:'rename',delete:'trash',enter:event.altKey?'properties':undefined})[key]
+    if (command==='copy' && window.getSelection()?.toString()) return
+    if (command) action=()=>chooseAction(command)
+  }
+  if (!action || event.repeat) return
+  event.preventDefault()
+  action()
+}
 </script>
 
 <template>
-  <section class="tool-pane files-pane">
+  <section class="tool-pane files-pane" :class="{dragging:dragOver}" @dragover.prevent.stop="dragOver=!blocked && !editing && $event.dataTransfer.types.includes('Files')" @dragleave="!$event.currentTarget.contains($event.relatedTarget) && (dragOver=false)" @drop.stop.prevent="dropFiles">
+    <FileMenu ref="menu" @choose="chooseAction"/>
+    <FileActionDialog ref="operations" :server="server" :busy="busy" :saving="saving" @plan="planAction" @apply="applyAction" @transfer="confirmBatch" @interrupt="interruptWrite"/>
+    <div v-if="dragOver" class="drop-zone">上传到 {{server.name}} · {{directory}}<small>松开后先核对传输清单</small></div>
     <div v-show="!editing" class="file-controls" ref="controls">
       <form class="tool-toolbar paths" @submit.prevent="navigate">
+        <button type="button" aria-label="后退" title="后退 (Alt+←)" :disabled="locked || position<=0" @click="historyMove(-1)"><ArrowLeft :size="15"/></button>
+        <button type="button" aria-label="前进" title="前进 (Alt+→)" :disabled="locked || position>=timeline.length-1" @click="historyMove(1)"><ArrowRight :size="15"/></button>
         <button type="button" aria-label="上级目录" title="上级目录" :disabled="blocked || directory === '/'" @click="go(parentOf(directory))"><ArrowUp :size="15"/></button>
-          <input v-model="pathInput" :disabled="locked" :class="{ pending: pendingPath }" @keydown.esc="resetAddress" aria-label="服务器目录" placeholder="输入文件或目录的绝对路径，按回车打开"/>
+          <input ref="address" v-model="pathInput" :disabled="locked" :class="{ pending: pendingPath }" @keydown.esc="resetAddress" aria-label="服务器目录" placeholder="绝对路径 (Ctrl+L)"/>
           <button :disabled="locked" aria-label="打开路径" title="打开路径"><ChevronRight :size="15"/></button>
           <button type="button" :disabled="locked" aria-label="刷新目录" title="刷新目录" @click="listed ? filterFiles() : navigate()"><RefreshCw :size="15"/></button>
         <button type="button" :aria-label="favorite ? '移出常用目录' : '添加常用目录'" :title="favorite ? '移出常用目录' : '添加常用目录'" :aria-pressed="favorite" :disabled="blocked" @click="toggleFavorite"><Star :size="15"/></button>
@@ -450,7 +628,10 @@ async function confirmAction() {
         <button :disabled="blocked || !selected || checked.size > 0" :title="selected ? join(selected.name) : '请先选择一个项目'" @click="begin('move')">重命名或移动</button>
         <button :disabled="busy" :title="copyPaths.length > 1 ? '每行复制一个完整路径' : copyPaths[0]" @click="copy(copyPaths.join('\n'), '完整路径已复制')"><Copy :size="14"/>复制路径{{ checked.size > 1 ? ' · ' + checked.size : '' }}</button>
         <button :disabled="blocked" :title="'上传到 ' + directory" @click="transfer(true)"><Upload :size="14"/>上传</button>
-        <button :disabled="blocked || !chosen.length || chosen.length > 1000" :title="downloadTitle" @click="transfer(false)"><Download :size="14"/>下载{{ checked.size ? ' ' + checked.size + ' 项' : '' }}</button>
+          <button :disabled="blocked" aria-label="上传文件夹" title="上传文件夹" @click="prepareBatch(true)"><FolderUp :size="15"/></button>
+          <button :disabled="blocked || !chosen.length || chosen.length > 1000" :title="downloadTitle" @click="download"><Download :size="14"/>下载{{ checked.size ? ' ' + checked.size + ' 项' : '' }}</button>
+          <button v-if="pasteReady" :disabled="blocked" :title="'粘贴到 '+directory" @click="chooseAction('paste')"><ClipboardPaste :size="14"/>粘贴 {{fileClipboard.paths.length}} 项</button>
+          <button :disabled="blocked" aria-label="更多文件操作" title="复制、移动、属性与回收站" @click="openMenu($event)"><MoreHorizontal :size="16"/></button>
       </div>
       <form class="tool-toolbar file-filters" @submit.prevent="filterFiles">
         <input v-model="keyword" type="search" maxlength="255" aria-label="查找文件名" placeholder="查找当前目录全部文件" :disabled="blocked" @search="!keyword && filterFiles()"/>
@@ -505,7 +686,7 @@ async function confirmAction() {
         <button aria-label="关闭传输结果" @click="transferResult=null"><X :size="14"/></button>
       </div>
     </div>
-      <div v-show="!editing" class="file-table" ref="table" @scroll="scrollTop=$event.currentTarget.scrollTop">
+      <div v-show="!editing" class="file-table" ref="table" @scroll="scrollTop=$event.currentTarget.scrollTop" @contextmenu.prevent="openMenu($event)">
       <table>
         <thead><tr>
           <th><input type="checkbox" aria-label="勾选已加载文件" :checked="checkedAll" :indeterminate="checked.size>0 && !checkedAll" :disabled="blocked || !files.length" @change="checkFiles($event.target.checked)"/></th>
@@ -513,9 +694,9 @@ async function confirmAction() {
         </tr></thead>
         <tbody>
           <tr v-if="firstRow" aria-hidden="true" class="filler"><td colspan="5" :style="{height:firstRow*rowHeight+'px'}"/></tr>
-          <tr v-for="entry in displayed" :key="entry.name" :class="{selected:selected?.name === entry.name || checked.has(entry.name)}" @click="select(entry)">
-            <td><input v-if="!entry.directory" type="checkbox" :checked="checked.has(entry.name)" :aria-label="'勾选 ' + entry.name" :disabled="blocked" @click.stop @change="checkFiles($event.target.checked,entry)"/></td>
-            <td><button :disabled="blocked" :title="join(entry.name)" @click.stop="open(entry,$event.currentTarget)">
+          <tr v-for="entry in displayed" :key="entry.name" :class="{selected:selected?.name === entry.name || checked.has(entry.name)}" @click="select(entry,$event)" @contextmenu.prevent.stop="openMenu($event,entry)">
+            <td><input type="checkbox" :checked="checked.has(entry.name)" :aria-label="'勾选 ' + entry.name" :disabled="blocked" @click.stop="if ($event.shiftKey && anchor) { $event.preventDefault(); select(entry,$event) }" @change="checkFiles($event.target.checked,entry)"/></td>
+            <td><button :disabled="blocked" :title="join(entry.name)" @click.stop="$event.shiftKey||$event.ctrlKey||$event.metaKey ? select(entry,$event) : open(entry,$event.currentTarget)">
               <Folder v-if="entry.directory" :size="16"/><FileText v-else :size="16"/><span>{{ entry.name }}{{ entry.link ? ' ↗' : '' }}</span>
             </button></td>
             <td>{{ entry.directory ? '—' : bytes(entry.size) }}</td><td>{{ entry.mode }}</td><td>{{ new Date(entry.modified).toLocaleString('zh-CN') }}</td>
@@ -596,7 +777,9 @@ async function confirmAction() {
 </template>
 
 <style scoped>
-.files-pane { container-type:inline-size; }
+.files-pane { container-type:inline-size; position:relative; }
+.drop-zone { position:absolute; inset:6px; z-index:5; pointer-events:none; outline:2px dashed var(--accent); background:var(--overlay); display:flex; flex-direction:column; gap:8px; align-items:center; justify-content:center; padding:22px; overflow-wrap:anywhere; }
+.drop-zone small { font-size:12px; }
 .address-warning { padding:4px 12px; display:flex; align-items:center; gap:6px; flex-wrap:wrap; overflow-wrap:anywhere; font-size:12px; }
 .address-warning,.skipped,.paths input.pending { color:var(--warning); }
 .file-table .filler td { padding:0; border:0; }

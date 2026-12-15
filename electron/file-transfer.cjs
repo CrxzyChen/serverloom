@@ -212,4 +212,4 @@ async function downloadFile(sftp, remote, local, { signal, progress, verify, ove
   }
 }
 
-module.exports = { uploadFile, downloadFile, ensureAbsent, localVersion, sourceVersion, call, closeChannel, setDeadline, requireUploadSupport }
+module.exports = { uploadFile, downloadFile, copyBlocks, ensureAbsent, localVersion, sourceVersion, call, closeChannel, setDeadline, requireUploadSupport }

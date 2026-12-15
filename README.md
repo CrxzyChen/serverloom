@@ -2,7 +2,7 @@
 
 **A desktop workspace for AI-assisted server operations.**
 
-ServerLoom brings your server inventory, SSH terminals, SFTP files, network monitoring and a Codex-powered Copilot into one Electron + Vue 3 app. The Windows x64 development build is **0.11.0-alpha.8**. Published downloads are listed separately in Releases.
+ServerLoom brings your server inventory, SSH terminals, SFTP files, network monitoring and a Codex-powered Copilot into one Electron + Vue 3 app. The Windows x64 development build is **0.11.0-alpha.9**. Published downloads are listed separately in Releases.
 
 > Alpha software: start with a non-production server. Remote commands run with the permissions of your SSH account. This is an independent project, not an official OpenAI product.
 
