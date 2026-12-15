@@ -1,5 +1,15 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron')
 contextBridge.exposeInMainWorld('servers', {
+  draftList: ref => ipcRenderer.invoke('draft:list',ref),
+  saveDraft: value => ipcRenderer.invoke('draft:save',value),
+  loadDraft: (ref,key) => ipcRenderer.invoke('draft:load',{ref,key}),
+  discardDraft: (key,at) => ipcRenderer.invoke('draft:discard',{key,at}),
+  backups: () => ipcRenderer.invoke('backup:list'),
+  previewBackup: name => ipcRenderer.invoke('backup:preview',name),
+  createBackup: () => ipcRenderer.invoke('backup:create'),
+  enterRecovery: name => ipcRenderer.invoke('backup:enter',name),
+  restoreBackup: value => ipcRenderer.invoke('backup:restore',value),
+  leaveRecovery: () => ipcRenderer.invoke('backup:return'),
   inspectGroup: value => ipcRenderer.invoke('inspection:run', value),
   watchSnapshot: () => ipcRenderer.invoke('watch:snapshot'),
   saveWatch: value => ipcRenderer.invoke('watch:save', value),

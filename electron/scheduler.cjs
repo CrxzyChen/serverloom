@@ -1,6 +1,7 @@
 const { randomUUID } = require('node:crypto')
 const { manualSettings } = require('./copilot.cjs')
 const { sessionId } = require('./attachments.cjs')
+const { pinTarget, targetsCurrent } = require('./store.cjs')
 const LIVE = new Set(['queued', 'running', 'waiting'])
 const iso = ms => new Date(ms).toISOString()
 function eligibleRun(data, canceling) {
@@ -51,7 +52,7 @@ function validateTask(v, data, now) {
   if (!['all','attention','none'].includes(v.notification)) throw new Error('通知设置无效')
   if (!Number.isInteger(v.timeoutMinutes) || v.timeoutMinutes < 1 || v.timeoutMinutes > 1440) throw new Error('超时需为 1–1440 分钟')
   if (typeof v.enabled !== 'boolean') throw new Error('启用状态无效')
-  return { id: v.id || randomUUID(), name, prompt, timezone: zone, rule, serverIds, conversationMode: v.conversationMode, conversationId: v.conversationMode === 'existing' ? v.conversationId : '', operations: v.operations, missedPolicy: v.missedPolicy, notification: v.notification, timeoutMinutes: v.timeoutMinutes, enabled: v.enabled, settings: v.settings || null, nextRunAt: v.enabled ? nextRun(rule, zone, now) : null, updatedAt: iso(now) }
+  return { id: v.id || randomUUID(), name, prompt, timezone: zone, rule, serverIds, targets:serverIds.map(id=>pinTarget(data.servers.find(s=>s.id===id))), needsReview:false, conversationMode: v.conversationMode, conversationId: v.conversationMode === 'existing' ? v.conversationId : '', operations: v.operations, missedPolicy: v.missedPolicy, notification: v.notification, timeoutMinutes: v.timeoutMinutes, enabled: v.enabled, settings: v.settings || null, nextRunAt: v.enabled ? nextRun(rule, zone, now) : null, updatedAt: iso(now) }
 }
 class Scheduler {
   constructor(store, execute, changed = () => {}, notify = () => {}, clock = Date.now) {
@@ -63,7 +64,28 @@ class Scheduler {
     this.canceling = new Set()
   }
   async init() {
-    await this.store.update(d => { d.schedules ||= []; d.runs ||= []; d.scheduler ||= { paused: false }; for (const r of d.runs) if (LIVE.has(r.status) && !(r.status === 'queued' && d.scheduler.updateResume?.includes(r.id))) Object.assign(r, { status: 'interrupted', endedAt: iso(this.clock()), error: '应用上次退出时任务未完成；请检查结果后手动重试，未自动重放。' }); delete d.scheduler.updateResume })
+    await this.store.update(d => {
+      d.schedules ||= []
+      d.runs ||= []
+      d.scheduler ||= {paused:false}
+      require('./tool-policy.cjs').reconcileAudit(d,iso(this.clock()))
+      for (const t of d.schedules) {
+        if (!t.targets) t.targets = d.servers.filter(s=>t.serverIds.includes(s.id)).map(pinTarget)
+        if (t.targets.length!==t.serverIds.length || !targetsCurrent(d,t.targets)) {
+          t.needsReview=true; t.enabled=false; t.nextRunAt=null
+        }
+      }
+      for (const r of d.runs) {
+        if (!LIVE.has(r.status)) { delete r.targets; continue }
+        if (r.status==='queued' && d.scheduler.updateResume?.includes(r.id)) {
+          // Legacy queues had no pins. Anchor them once, before dispatch.
+          r.targets ||= r.task?.targets || d.servers.filter(s=>!r.task || r.task.serverIds.includes(s.id)).map(pinTarget)
+          continue
+        }
+        Object.assign(r,{status:'interrupted',endedAt:iso(this.clock()),error:'应用上次退出时任务未完成；请检查结果后手动重试，未自动重放。'})
+      }
+      delete d.scheduler.updateResume
+    })
     await this.tick(); this.timer = setInterval(() => this.tick().catch(e => this.changed({ error: e.message })), 15000); this.timer.unref?.()
   }
   async snapshot({ includeBindings = false } = {}) {
@@ -76,14 +98,14 @@ class Scheduler {
     }
     return snapshot
   }
-  async save(value) {
-    const task = await this.store.update(d => { d.schedules ||= []; const old = value.id && d.schedules.find(t => t.id === value.id); if (value.id && !old) throw new Error('任务不存在'); const t = validateTask({ ...old, ...value }, d, this.clock()); if (t.enabled && t.rule.type === 'once' && !t.nextRunAt) throw new Error('一次性任务必须选择未来时间'); if (d.runs?.some(r => r.scheduleId === t.id && LIVE.has(r.status))) throw new Error('请等待任务结束或停止任务后编辑'); if (old) Object.assign(old,t); else d.schedules.push(t); return t })
+  async save(value, guard) {
+    const task = await this.store.update(d => { guard?.(d); d.schedules ||= []; const old = value.id && d.schedules.find(t => t.id === value.id); if (value.id && !old) throw new Error('任务不存在'); const t = validateTask({ ...old, ...value }, d, this.clock()); if (t.enabled && t.rule.type === 'once' && !t.nextRunAt) throw new Error('一次性任务必须选择未来时间'); if (d.runs?.some(r => r.scheduleId === t.id && LIVE.has(r.status))) throw new Error('请等待任务结束或停止任务后编辑'); if (old) Object.assign(old,t); else d.schedules.push(t); return t })
     this.changed(); return task
   }
-  async remove(id) { await this.store.update(d => { if (d.runs?.some(r => r.scheduleId === id && LIVE.has(r.status))) throw new Error('请先停止此任务'); d.schedules = (d.schedules || []).filter(t => t.id !== id) }); this.changed() }
-  async enable(id, enabled) { if (typeof enabled !== 'boolean') throw new Error('状态无效'); await this.store.update(d => { const t = d.schedules?.find(t => t.id === id); if (!t) throw new Error('任务不存在'); t.enabled = enabled; t.nextRunAt = enabled ? nextRun(t.rule,t.timezone,this.clock()) : null; if (enabled && !t.nextRunAt) throw new Error('执行时间已过，请编辑时间') }); this.changed() }
+  async remove(id, guard) { await this.store.update(d => { guard?.(d); if (d.runs?.some(r => r.scheduleId === id && LIVE.has(r.status))) throw new Error('请先停止此任务'); d.schedules = (d.schedules || []).filter(t => t.id !== id) }); this.changed() }
+  async enable(id, enabled, guard) { if (typeof enabled !== 'boolean') throw new Error('状态无效'); await this.store.update(d => { guard?.(d); const t = d.schedules?.find(t => t.id === id); if (!t) throw new Error('任务不存在'); if (enabled && t.needsReview) throw new Error('请核对服务器并重新保存任务'); t.enabled = enabled; t.nextRunAt = enabled ? nextRun(t.rule,t.timezone,this.clock()) : null; if (enabled && !t.nextRunAt) throw new Error('执行时间已过，请编辑时间') }); this.changed() }
   async pause(paused) { if (typeof paused !== 'boolean') throw new Error('状态无效'); await this.store.update(d => { d.scheduler = { ...d.scheduler, paused } }); this.changed(); if (!paused) await this.tick() }
-  createRun(task, at, source = 'schedule') { return { id: randomUUID(), scheduleId: task.id, name: task.name, scheduledAt: at, createdAt: iso(this.clock()), status: 'queued', source, conversationId: task.conversationMode === 'existing' ? task.conversationId : randomUUID(), task: structuredClone(task), result: '' } }
+  createRun(task, at, source = 'schedule') { return { id: randomUUID(), scheduleId: task.id, targets:structuredClone(task.targets), name: task.name, scheduledAt: at, createdAt: iso(this.clock()), status: 'queued', source, conversationId: task.conversationMode === 'existing' ? task.conversationId : randomUUID(), task: structuredClone(task), result: '' } }
   assertAccepting() { if (this.updateHold || this.stopping) throw new Error('正在准备更新，请稍后重试或取消等待更新') }
   suspendForUpdate() { this.updateHold = true }
   async resumeAfterUpdate() { this.updateHold = false; this.stopping = false; await this.store.update(d => { if(d.scheduler) delete d.scheduler.updateResume }); await this.tick() }
@@ -91,7 +113,7 @@ class Scheduler {
     if (this.current || this.draining || this.ticking) throw new Error('任务仍在结束中')
     await this.store.update(d => { d.scheduler ||= {}; d.scheduler.updateResume = (d.runs || []).filter(r => r.status === 'queued').map(r => r.id) })
   }
-  async runNow(id) { this.assertAccepting(); const r = await this.store.update(d => { this.assertAccepting(); const t = d.schedules?.find(t => t.id === id); if (!t) throw new Error('任务不存在'); if (d.runs.some(r => r.scheduleId === id && LIVE.has(r.status))) throw new Error('此任务已在队列中'); const r = this.createRun(t, iso(this.clock()), 'runNow'); d.runs.push(r); return r }); this.changed(); void this.drain(); return r }
+  async runNow(id, guard) { this.assertAccepting(); const r = await this.store.update(d => { guard?.(d); this.assertAccepting(); const t = d.schedules?.find(t => t.id === id); if (!t) throw new Error('任务不存在'); if (t.needsReview) throw new Error('请核对服务器并重新保存任务'); if (d.runs.some(r => r.scheduleId === id && LIVE.has(r.status))) throw new Error('此任务已在队列中'); const r = this.createRun(t, iso(this.clock()), 'runNow'); d.runs.push(r); return r }); this.changed(); void this.drain(); return r }
   async manual(value, { diagnostic = false, diagnosticContext } = {}) {
     this.assertAccepting()
     if (!value || typeof value.text !== 'string' || value.text.length > 30000 || (!value.text.trim() && !value.attachments?.length)) throw new Error('会话或任务内容无效')
@@ -100,6 +122,10 @@ class Scheduler {
     await this.store.update(d => {
       this.assertAccepting()
       d.runs ||= []
+      if (!diagnostic) {
+        r.targets = d.servers.map(pinTarget)
+        if (value.serverId && !r.targets.some(t=>t.id===value.serverId)) throw new Error('服务器不存在')
+      }
       if (d.runs.filter(r => LIVE.has(r.status)).length >= 100) throw new Error('队列已满')
       if (diagnostic) {
         r.diagnostic = true
@@ -131,7 +157,10 @@ class Scheduler {
   async patch(id, value) {
     await this.store.update(data => {
       const run = data.runs.find(r => r.id === id)
-      if (run && ['running', 'waiting'].includes(run.status)) Object.assign(run, value)
+      if (run && ['running', 'waiting'].includes(run.status)) {
+        Object.assign(run,value)
+        if (!LIVE.has(run.status)) delete run.targets
+      }
     })
     this.changed()
   }
@@ -144,6 +173,13 @@ class Scheduler {
         if (this.stopping || this.updateHold) return null
         const run = eligibleRun(data, this.canceling)
         if (!run) return null
+        const required = run.task?.serverIds || (run.value?.serverId ? [run.value.serverId] : [])
+        const pins = run.targets?.filter(t=>required.includes(t.id)) || []
+        if (pins.length!==required.length || !targetsCurrent(data,pins)) {
+          Object.assign(run,{status:'interrupted',endedAt:iso(this.clock()),error:'排队期间连接已更改，请核对目标后重新提交'})
+          this.drainRequested = true
+          return null
+        }
         Object.assign(run, {status: 'running', startedAt: iso(this.clock())})
         // Register the controller before persistence yields to cancel() or shutdown().
         this.current = { ...run, controller: new AbortController() }
@@ -163,7 +199,7 @@ class Scheduler {
         this.drainRequested = false
         const run = await this.claim()
         if (!run) {
-          if (this.drainRequested) continue
+          if (this.drainRequested) { this.changed(); continue }
           break
         }
         const {controller} = this.current

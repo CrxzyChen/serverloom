@@ -13,12 +13,12 @@ function manualSettings(session, value) {
  const selected = value.settings
  // Validate the displayed settings in the same store transaction that queues the turn.
  if ((value.settingsVersion ?? 0) !== settingsVersion ||
-     (selected?.permissionMode ?? 'default') !== (saved?.permissionMode ?? 'default') ||
+     (selected?.permissionMode ?? 'approval') !== (saved?.permissionMode ?? 'approval') ||
      (selected?.mode ?? 'default') !== (saved?.mode ?? 'default') ||
      (saved && (value.settingsVersion === undefined || selected?.model !== saved.model || selected?.effort !== saved.effort))) {
   throw new Error(staleSettings)
  }
- return {permissionMode: 'default', ...(saved || selected)}
+ return {...(saved || selected), permissionMode:saved?.permissionMode ?? selected?.permissionMode ?? 'approval'}
 }
 function validateSettings(value, models) {
  const model=models.find(m=>m.model===value.model); if(!model)throw new Error('所选模型不在当前模型列表，请刷新后选择')
@@ -62,7 +62,7 @@ class Copilot {
    const session = data.copilotSessions[id]
    const {settingsVersion} = preferences(session)
    if (expectedVersion !== undefined && expectedVersion !== settingsVersion) throw new Error(staleSettings)
-   const {permissionMode = session?.settings?.permissionMode} = value
+   const {permissionMode = session?.settings ? session.settings.permissionMode || 'default' : 'approval'} = value
    const settings = this.validated({...value, permissionMode})
    data.copilotSessions[id] = {...session, settings, settingsVersion: settingsVersion + 1}
    return {...settings, settingsVersion: settingsVersion + 1}
@@ -73,7 +73,7 @@ class Copilot {
   await this.catalog()
   const model = this.models.find(m => m.isDefault) || this.models[0]
   if (!model) throw new Error('没有可用模型')
-  const requested = value || (await this.store.read()).copilotSessions?.[id]?.settings
+  const requested = value || (await this.store.read()).copilotSessions?.[id]?.settings || {permissionMode:'approval'}
   return this.validated({
    model: model.model, mode: 'default', ...requested,
    ...(scheduledOperations === undefined ? {} : {permissionMode: scheduledOperations})

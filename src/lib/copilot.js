@@ -4,7 +4,7 @@ export function useCopilot(api, sessions, conversationId, runtimeState, reportEr
  const session=computed(()=>sessions.value.find(s=>s.id===conversationId.value)), state=computed(()=>states.value[conversationId.value]||{}), attachments=computed(()=>state.value.attachments||[])
  const settings = computed(() => {
   const fallback = models.value.find(m => m.isDefault) || models.value[0]
-  return { model: fallback?.model || '', effort: fallback?.defaultReasoningEffort || '', mode: 'default', permissionMode: 'default', ...session.value?.settings }
+  return { model: fallback?.model || '', effort: fallback?.defaultReasoningEffort || '', mode: 'default', permissionMode: 'approval', ...session.value?.settings }
  })
  const model=computed(()=>models.value.find(m=>m.model===settings.value.model))
  let catalogPromise, limitsPromise, limitTimer, preferenceRequest = 0

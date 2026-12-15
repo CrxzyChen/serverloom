@@ -18,23 +18,28 @@ function scheduleSummary(snapshot, task) {
   const current = runs.some(r => r.id === snapshot.current) ? snapshot.current : null
   return { tasks, runs, paused: snapshot.paused, current }
 }
-async function executeScheduleTool(scheduler,params,task) {
+async function executeScheduleTool(scheduler,params,task,action) {
   const def=scheduleTools.find(d=>d.name===params.tool), args=params.arguments
   if(!def || params.namespace || !args || Array.isArray(args) || typeof args!=='object')throw new Error('定时任务工具参数无效')
   for(const key of Object.keys(args))if(!def.inputSchema.properties[key] || typeof args[key]!==def.inputSchema.properties[key].type)throw new Error('定时任务工具字段无效')
   for(const key of def.inputSchema.required)if(args[key]===undefined)throw new Error(`缺少 ${key}`)
   if (params.tool === 'schedules_list') {
     const snapshot = await scheduler.snapshot()
+    if (action?.bound) {
+      const tasks = snapshot.tasks.filter(t=>t.serverIds.length===1&&t.serverIds[0]===action.bound)
+        .map(({id,name,nextRunAt,enabled})=>({id,name,nextRunAt,enabled}))
+      return {tasks,paused:snapshot.paused}
+    }
     return task ? scheduleSummary(snapshot, task) : snapshot
   }
   if (task) throw new Error('后台任务不能自行修改或创建定时任务')
   if(params.tool==='schedules_save'){
     if(args.config.length>40000)throw new Error('配置过长')
     const config=JSON.parse(args.config)
-    return scheduler.save(config.id?config:{conversationMode:'new',serverIds:[],operations:'readonly',missedPolicy:'once',notification:'attention',timeoutMinutes:30,enabled:true,...config})
+    return scheduler.save(config.id?config:{conversationMode:'new',serverIds:[],operations:'readonly',missedPolicy:'once',notification:'attention',timeoutMinutes:30,enabled:true,...config},action?.check)
   }
-  if(params.tool==='schedules_enable'){await scheduler.enable(args.id,args.enabled);return{saved:true}}
-  if(params.tool==='schedules_run')return scheduler.runNow(args.id)
-  await scheduler.remove(args.id);return{removed:true}
+  if(params.tool==='schedules_enable'){await scheduler.enable(args.id,args.enabled,action?.check);return{saved:true}}
+  if(params.tool==='schedules_run')return scheduler.runNow(args.id,action?.check)
+  await scheduler.remove(args.id,action?.check);return{removed:true}
 }
 module.exports={scheduleTools,executeScheduleTool}

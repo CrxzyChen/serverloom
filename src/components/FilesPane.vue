@@ -8,6 +8,7 @@ import { ArrowLeft, ArrowRight, ClipboardPaste, CopyPlus, FolderUp, Info, MoreHo
 import FileMenu from './FileMenu.vue'
 import LocalFiles from './LocalFiles.vue'
 import FileLogViewer from './FileLogViewer.vue'
+import RecoveryDrafts from './RecoveryDrafts.vue'
 import FileTextEditor from './FileTextEditor.vue'
 import { redactSecrets } from '../lib/file-editor.mjs'
 import { Columns2, FolderPlus as NewFilePane, PanelLeftClose, ScrollText, History, GitCompare } from 'lucide-vue-next'
@@ -413,6 +414,18 @@ function changeDraft(event) {
   const defaultEnding = original.match(/\r\n|[\r\n]/)?.[0] || '\n'
   draft.value = value === originalText.value ? original : applyTextareaInput(draft.value, value, defaultEnding)
   editorStatus.value = ''
+}
+function recoverDraft(saved) {
+  if (blocked.value || !editing.value || !preview.value) return
+  draft.value=saved.text
+  if (saved.revision!==preview.value.revision) {
+    conflict.value={...preview.value}
+    editPanel.value=''
+    editorStatus.value='草稿基准已变化，请先核对远端版本'
+  } else {
+    editPanel.value='diff'
+    editorStatus.value='已载入本机草稿，尚未写回'
+  }
 }
 async function backupPanel() {
   if (editPanel.value==='backups') { editPanel.value='';return }
@@ -838,6 +851,8 @@ function fileKey(event) {
           <button title="查找 (Ctrl+F)，替换 (Ctrl+H)" @click="editor?.search()"><Search :size="14"/>查找替换</button>
           <button :disabled="!!conflict" :aria-pressed="editPanel==='diff'" @click="editPanel=editPanel==='diff'?'':'diff'"><GitCompare :size="14"/>差异</button>
           <button :disabled="blocked || !!conflict" :aria-pressed="editPanel==='backups'" @click="backupPanel"><History :size="14"/>备份历史</button>
+          <RecoveryDrafts :key="preview.path" :server="server" :file="preview" :text="draft" :dirty="dirty"
+            :disabled="blocked || !!conflict" :changed="stale" @load="recoverDraft"/>
           <label title="保存前在远端原目录保留私有副本，直到手动清理"><input type="checkbox" v-model="keepBackup" :disabled="blocked"/>保存前备份</label>
         </div>
         <section v-if="editPanel==='backups'" class="edit-extra" aria-label="文件备份">

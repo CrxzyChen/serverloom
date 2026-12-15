@@ -23,7 +23,7 @@ try{const page=await app.firstWindow(),errors=[];page.setDefaultTimeout(15000);p
    await menu.getByRole('menuitemradio', {name:new RegExp('^' + expected), checked:true}).waitFor()
    return menu
  }
- const initialMenu = await openPermissions('标准权限')
+ const initialMenu = await openPermissions('逐次审批')
  await page.screenshot({path:join(data, 'permissions.png')})
  await initialMenu.getByRole('menuitemradio', {name:/^逐次审批/}).click()
  await page.getByLabel('选择模型',{exact:true}).click();await page.getByRole('menuitemradio').filter({hasText:catalog.models[1].displayName}).click();await page.getByLabel('选择推理强度',{exact:true}).click();await page.getByRole('menuitemradio').first().click();await page.getByLabel('选择工作模式',{exact:true}).click();await page.getByRole('menuitemradio',{name:'Plan · 先研究并制定计划'}).click();await page.waitForFunction(()=>document.querySelector('[aria-label="选择工作模式"]').title.startsWith('Plan'))
@@ -41,7 +41,7 @@ try{const page=await app.firstWindow(),errors=[];page.setDefaultTimeout(15000);p
  await page.keyboard.press('Escape')
  await page.getByLabel('新建对话',{exact:true}).click()
  assert.equal(await page.locator('.attachment-chips').count(),0)
- await openPermissions('标准权限')
+ await openPermissions('逐次审批')
  await page.keyboard.press('End')
  await page.keyboard.press('Enter')
  await openPermissions('完全访问权限')

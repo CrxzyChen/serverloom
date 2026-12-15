@@ -30,7 +30,22 @@ class Store {
   async read() { try { return normalizeGroups(JSON.parse(await readFile(this.file, 'utf8'))) } catch (error) { if (error.code === 'ENOENT') return { servers: [], history: [], groups: [] }; throw error } }
   update(fn) {
     const job = this.queue.then(async () => {
-      const data = await this.read(); const result = await fn(data)
+      const data = await this.read()
+      const prior = new Map(data.servers.map(s=>[s.id,{...s}]))
+      const result = await fn(data)
+      // An edit followed by a revert must still invalidate queued authorizations.
+      for (const s of data.servers) {
+        const old = prior.get(s.id)
+        if (!old || !sameConnection(old,s)) s.authorizationId=randomUUID()
+        else if (old.authorizationId) s.authorizationId=old.authorizationId
+      }
+      for (const task of data.schedules || []) {
+        if (task.targets && !targetsCurrent(data,task.targets)) {
+          task.enabled=false
+          task.needsReview=true
+          task.nextRunAt=null
+        }
+      }
       this.beforeCommit?.(data)
       await mkdir(dirname(this.file), { recursive: true })
       await writeFile(this.file + '.tmp', JSON.stringify(data, null, 2), { mode: 0o600 })
@@ -42,9 +57,10 @@ class Store {
     this.queue = job.catch(() => {}); return job
   }
   saveServer(value) { const server = validateServer(value); return this.update(data => { assignGroup(data, server, value); const i = data.servers.findIndex(s => s.id === server.id); if (i < 0) data.servers.push(server); else { if (sameConnection(data.servers[i], server)) { server.lastConnection = data.servers[i].lastConnection; server.lastHardware = data.servers[i].lastHardware }; data.servers[i] = server }; return server }) }
-  upsertServer(patch, signal) {
+  upsertServer(patch, signal, guard) {
     return this.update(data => {
       signal?.throwIfAborted()
+      guard?.(data)
       let existing
       if (patch.id) { existing = data.servers.find(s => s.id === patch.id); if (!existing) throw new Error('服务器不存在，请先查询台账') }
       else {
@@ -130,6 +146,15 @@ function connectionVersion(server) {
   const fields = [server.id, ...connectionFields.map(key => server[key] ?? '')]
   return createHash('sha256').update(JSON.stringify(fields)).digest('hex')
 }
+function pinTarget(s) {
+  return {id:s.id,version:connectionVersion(s),authorizationId:s.authorizationId || ''}
+}
+function targetsCurrent(data,targets) {
+  return targets.every(t=>{
+    const s = data.servers.find(v=>v.id===t.id)
+    return s && t.version===connectionVersion(s) && (s.authorizationId||'')===t.authorizationId
+  })
+}
 function forRenderer(server) {
   return {...server, connectionVersion: connectionVersion(server)}
 }
@@ -138,4 +163,4 @@ function checkConnectionVersion(server, expected) {
     throw new Error('服务器连接配置已变化，请核对目标后重新打开工具。原草稿不会自动转移。')
   }
 }
-module.exports = { replaceFile, Store, validateServer, sameConnection, assignGroup, connectionVersion, forRenderer, checkConnectionVersion }
+module.exports = { pinTarget, targetsCurrent, replaceFile, Store, validateServer, sameConnection, assignGroup, connectionVersion, forRenderer, checkConnectionVersion }

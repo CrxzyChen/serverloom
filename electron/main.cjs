@@ -1,7 +1,7 @@
 const { app, BrowserWindow, ipcMain, shell, dialog, clipboard, Tray, Menu, Notification, powerMonitor, net } = require('electron')
 const { Updates } = require('./updates.cjs')
 const { existsSync } = require('node:fs')
-const { mkdir, readFile, writeFile } = require('node:fs/promises')
+const { readFile } = require('node:fs/promises')
 const { join } = require('node:path')
 const { Runtime } = require('./runtime.cjs')
 const { Store, forRenderer, checkConnectionVersion } = require('./store.cjs')
@@ -23,9 +23,11 @@ const { Diagnostics } = require('./diagnostics.cjs')
 const { Attachments } = require('./attachments.cjs')
 const { Copilot, turnOptions } = require('./copilot.cjs')
 const { scheduleTools, executeScheduleTool } = require('./schedule-tools.cjs')
+const { auditedTool } = require('./tool-policy.cjs')
 const { ScheduleApprovals } = require('./schedule-approvals.cjs')
 const { Scheduler } = require('./scheduler.cjs')
 const { createExecutor } = require('./scheduled-executor.cjs')
+let recoveryMode = false, leavingForRecovery = false
 let updates, scheduler, tray, quitting = false, quitReady = false
 let fileEditorDirty = false, fileJobs, inspections, inspectionWatch
 const { Migration } = require('./migration.cjs')
@@ -33,7 +35,7 @@ let window, runtime, store, workbench, migration, attachments, copilot, migratio
 const threads = new Map()
 const connectionChecks = new Set()
 const updateOperations = new Set()
-const updateProtected = /^(collector:|inspection:run|watch:(save|enable|remove|run|read)|workbench:(open|input|list|stat|change|preview|save|transfer|bandwidth)|server:test|migration:|runtime:(start|login)|attachments:add)/
+const updateProtected = /^(backup:(enter|create)|collector:|inspection:run|watch:(save|enable|remove|run|read)|workbench:(open|input|list|stat|change|preview|save|transfer|bandwidth)|server:test|migration:|runtime:(start|login)|attachments:add)/
 const dev = !app.isPackaged && process.env.SERVERS_DEV === '1'
 function windowState() { return { maximized: !!window?.isMaximized(), focused: !!window?.isFocused(), fullscreen: !!window?.isFullScreen() } }
 function confirmDiscardEdits(action) {
@@ -61,6 +63,7 @@ if (process.env.SERVERS_TEST_DATA && !app.isPackaged) app.setPath('userData', pr
 function handle(channel, fn) {
   ipcMain.handle(channel, async (event, ...args) => {
     if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('Untrusted IPC sender')
+    if (leavingForRecovery) throw new Error('正在进入恢复模式')
     if (!updateProtected.test(channel)) return fn(...args)
     const finishingEdit = channel === 'workbench:save' && updates?.state.phase === 'waiting'
     if (updates?.blockNew && !finishingEdit) throw new Error('正在等待更新，新操作已暂停；可在更新设置中取消等待')
@@ -79,6 +82,44 @@ if (primaryInstance) app.whenReady().then(async () => {
     .catch(() => '')
   runtime = new Runtime(directory, !app.isPackaged && process.env.SERVERS_TEST_DATA && process.env.SERVERS_TEST_RUNTIME_HOME ? process.env.SERVERS_TEST_RUNTIME_HOME : join(app.getPath('userData'), 'codex'))
   store = new Store(join(app.getPath('userData'), 'servers.json'))
+  const recovery = await require('./recovery.cjs').setupRecovery({
+    app, safeStorage:require('electron').safeStorage, dialog, handle, store, dev,
+    openWindow: () => {
+      recoveryMode = true
+      window = new BrowserWindow({ width:810,height:720,minWidth:520,minHeight:480,
+        backgroundColor:'#0D1118',title:'ServerLoom · 本机恢复',autoHideMenuBar:true,
+        webPreferences:{ preload:join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true } })
+      window.webContents.setWindowOpenHandler(()=>({action:'deny'}))
+      window.webContents.on('will-navigate',e=>e.preventDefault())
+      return window
+    },
+    blocked: () => quitting || fileEditorDirty || fileJobs?.busy || migrationBusy || updateOperations.size > 1 ||
+      scheduler?.current || scheduler?.draining || scheduler?.ticking || active || sending || updates?.blockNew ||
+      ['checking','downloading','installing','waiting'].includes(updates?.state.phase),
+    prepareRestart: async () => {
+      leavingForRecovery = true
+      scheduler.suspendForUpdate()
+      inspectionWatch.suspend('recovery')
+      try {
+        await store.queue
+        if (fileEditorDirty || fileJobs.busy || scheduler.current ||
+            (await store.read()).runs?.some(r=>['running','waiting','queued'].includes(r.status))) {
+          throw new Error('有排队任务或文件操作，请处理完成后再恢复')
+        }
+      } catch (e) {
+        leavingForRecovery = false
+        inspectionWatch.resume('recovery')
+        await scheduler.resumeAfterUpdate()
+        throw e
+      }
+    }
+  })
+  if (recovery.isolated) return
+  const drafts = new (require('./local-drafts.cjs').LocalDrafts)(store,require('electron').safeStorage,app.getVersion())
+  handle('draft:list',ref=>drafts.list(ref))
+  handle('draft:save',value=>drafts.save(value))
+  handle('draft:load',value=>drafts.load(value.ref,value.key))
+  handle('draft:discard',value=>drafts.discard(value))
   attachments = new Attachments(store, join(app.getPath('userData'), 'attachments'))
   copilot = new Copilot(runtime, store, attachments)
   require('./key-permissions.cjs').setManagedKeyDirectory(join(app.getPath('userData'), 'imported-credentials'))
@@ -127,8 +168,10 @@ if (primaryInstance) app.whenReady().then(async () => {
       notice.show()
     }
   })
+  const scheduleApprovals = new ScheduleApprovals(event => { runtime.emit('event',event) })
   store.beforeCommit = data => inspectionWatch.prepare(data)
   store.onInventoryCommitted = (servers, data) => {
+    scheduleApprovals.invalidate(data)
     fileJobs.inventoryChanged(servers)
     inspections.inventoryChanged(servers)
     diagnostics.prune(servers)
@@ -175,7 +218,6 @@ if (primaryInstance) app.whenReady().then(async () => {
   const tools = new ServerTools(store, selectKey, (server, notice) => window?.webContents.send('runtime:event', { method: 'servers/changed', params: { server: forRenderer(server), notice } }))
   tools.collector = collector
   tools.openPanel = params => window?.webContents.send('runtime:event', { method: 'workbench/openPanel', params: {...params, server: forRenderer(params.server)} })
-  const scheduleApprovals = new ScheduleApprovals(event => { runtime.emit('event',event) })
   let approvalRevision = 0
   function approvalSnapshot() {
     const requests = []
@@ -196,19 +238,20 @@ if (primaryInstance) app.whenReady().then(async () => {
     const run = scheduler?.current
     if (!run || run.threadId !== params.threadId || runtime.currentTurn?.threadId !== params.threadId || runtime.currentTurn.turnId !== params.turnId) throw new Error('工具调用不属于当前执行任务')
     if (run.value?.fileVersion && run.permissionMode === 'readonly') throw new Error('文件只读分析仅使用已确认的草稿，不调用服务器或调度工具')
-    await scheduleApprovals.check(run,params,signal)
-    signal.throwIfAborted()
-    if(params.tool.startsWith('schedules_')) return executeScheduleTool(scheduler, params, run.task)
-    const result = await tools.execute(params, signal, run.task)
-    if (params.tool === 'servers_list') return { ...result, contextServerId: run.value?.serverId || (run.task?.serverIds?.length === 1 ? run.task.serverIds[0] : null), contextSource: '当前任务绑定的服务器；全局或多服务器任务为空' }
-    return result
+    return auditedTool({store,run,params,signal,approvals:scheduleApprovals,execute:async action=>{
+      if (scheduler.current!==run || runtime.currentTurn?.turnId!==params.turnId) throw new Error('任务已失效')
+      if (params.tool.startsWith('schedules_')) return executeScheduleTool(scheduler,params,run.task,action)
+      const result = await tools.execute(params,signal,run.task,action)
+      if (params.tool === 'servers_list') return { ...result, contextServerId: run.value?.serverId || (run.task?.serverIds?.length === 1 ? run.task.serverIds[0] : null), contextSource:'当前任务授权的服务器。跨主机操作需要单独审批。' }
+      return result
+    }})
   }
   const record = entry => store.record(entry).catch(error => window?.webContents.send('runtime:event', { method: 'runtime/storageError', params: { message: error.message } }))
   runtime.on('event', event => {
     if (event.method === 'runtime/status' && event.params.state !== 'ready') { active = null; threads.clear() }
     if (event.method === 'turn/started') active = { threadId: event.params.threadId, turnId: event.params.turn.id }
     if (event.method === 'turn/completed') { active = null; record({ kind: 'turn', title: '任务结束', detail: event.params.turn.status }) }
-    if (event.method === 'item/completed' && event.params.item?.type === 'commandExecution') record({ kind: 'command', title: event.params.item.command, detail: event.params.item.status })
+    if (event.method === 'item/completed' && event.params.item?.type === 'commandExecution') record({ kind: 'command', title: '本机命令', detail: event.params.item.status })
     // Diagnosis results belong to their dedicated run, not the open conversation.
     if (scheduler?.current?.diagnostic && event.params?.threadId) return
     const conversationId = event.conversationId || [...threads.entries()].find(([, id]) => id === event.params?.threadId)?.[0]
@@ -361,6 +404,8 @@ if (primaryInstance) app.whenReady().then(async () => {
       const attachmentIds = value.attachments || []
       const extraInputs = await attachments.inputs(key, attachmentIds, copilot.models.find(m => m.model === settings.model))
       const inventory = await store.read()
+      const targets = run.targets?.filter(t=>run.task || t.id===value.serverId) || []
+      if (!require('./store.cjs').targetsCurrent(inventory,targets)) throw new Error('任务连接已变化，请重新核对')
       const saved = inventory.chatThreads?.[key]
       if (value.fileVersion) checkConnectionVersion(inventory.servers.find(s => s.id === value.serverId), value.fileVersion)
       if (saved && (saved.serverId || '') !== (server?.id || '')) throw new Error('已有会话的服务器不能改变，请新建会话')
@@ -383,7 +428,7 @@ if (primaryInstance) app.whenReady().then(async () => {
         scheduler.current.permissionMode = settings.permissionMode
       }
       copilot.threadModes.set(threadId, settings.mode)
-      await record({ kind: 'task', title: value.fileVersion ? '文件分析' : value.text.slice(0, 120), detail: server?.name || '全局工作区' })
+      await record({ kind: 'task', title: value.fileVersion ? '文件分析' : 'Copilot 任务', detail: server?.name || '全局工作区' })
       if (value.fileVersion) checkConnectionVersion((await store.read()).servers.find(s => s.id === value.serverId), value.fileVersion)
       signal?.throwIfAborted()
       const isolation = value.fileVersion && settings.permissionMode === 'readonly' ? { environments: [], runtimeWorkspaceRoots: [] } : {}
@@ -408,9 +453,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     },
     install: async () => {
       await scheduler.preserveForUpdate()
-      const backupDirectory = join(app.getPath('userData'), 'update-backups')
-      await mkdir(backupDirectory, { recursive: true })
-      await store.update(async data => { await writeFile(join(backupDirectory, `before-${app.getVersion()}-${Date.now()}.json`), JSON.stringify(data), { mode: 0o600, flag: 'wx' }) })
+      await recovery.backup.create(await store.read(),'upgrade')
       await new Promise((resolve, reject) => {
         const nativeUpdater = require('electron').autoUpdater
         const cleanup = () => { autoUpdater.removeListener('error', failure); nativeUpdater.removeListener('before-quit-for-update', before) }
@@ -521,7 +564,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   app.on('activate', () => { if (!window) createWindow() })
 })
 app.on('before-quit', event => {
-  if(quitReady)return
+  if(recoveryMode || quitReady)return
   event.preventDefault(); if(quitting)return
   if (!finishFileJobs('退出')) return
   if (fileEditorDirty && window && !window.isDestroyed() && !confirmDiscardEdits('退出')) return

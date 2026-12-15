@@ -2,7 +2,7 @@
 
 **A desktop workspace for AI-assisted server operations.**
 
-ServerLoom brings your server inventory, SSH terminals, SFTP files, network monitoring and a Codex-powered Copilot into one Electron + Vue 3 app. The Windows x64 development build is **0.11.0-alpha.10**. Published downloads are listed separately in Releases.
+ServerLoom brings your server inventory, SSH terminals, SFTP files, network monitoring and a Codex-powered Copilot into one Electron + Vue 3 app. The Windows x64 development build is **0.11.0-alpha.11**. Published downloads are listed separately in Releases.
 
 > Alpha software: start with a non-production server. Remote commands run with the permissions of your SSH account. This is an independent project, not an official OpenAI product.
 
@@ -18,6 +18,7 @@ The development build bundles the public [Codex 0.177.4](https://github.com/open
 
 - Persistent network monitoring: modular Linux collector, server-local SQLite history, existing-SSH queries, installation/maintenance and historical Copilot analysis. Closing the PC does not stop remote collection. [Architecture, scope and development](docs/collector.md).
 - In-app updates: Stable/Alpha channels, download progress, restart coordination and preserved queued tasks. [Update behavior and publishing](docs/updates.md).
+- [Encrypted local snapshots and recovery](docs/workspace.md#备份与故障恢复), optional protected file drafts, target-bound approvals and a searchable tool activity history. New chats default to per-operation approval. A historical restore suspends scheduling and interrupts unfinished work.
 - Server inventory, groups, direct SSH/SFTP/bandwidth tabs and encrypted connection export/import.
 - **多服务器巡检** checks a group on demand, ranks collector errors and stale samples, and lets you retry failed checks. The group check needs no Codex sign-in.
 - **资源阈值** lets you set separate alert and recovery thresholds per plan for CPU, memory, disk usage and inbound and outbound traffic rates. Upgrade the remote collector to `0.1.0-alpha.4` to enable resource readings. Existing plans keep their current coverage until you opt in. [Threshold settings](docs/workspace.md#自定义资源告警).
@@ -71,7 +72,7 @@ npm run dev
 
 `runtime:check` starts the bundled app-server in a fresh home and checks its model catalog, modes and tool registration. A local test provider simulates model replies to exercise tool calls, resume a conversation after restart and verify diagnostic isolation without signing in or connecting to an SSH server.
 
-After building the UI and provisioning the runtime, run the ten [isolated Electron checks](scripts/check-workspace.mjs). They cover startup, SSH clipboard behavior, file transfers and recovery, group checks, custom resource thresholds, scheduled alerts and recovery notifications, monitoring, Copilot permissions, approvals and Markdown. The tests use fixture data and simulated SSH and model operations.
+After building the UI and provisioning the runtime, run the [isolated Electron checks](scripts/check-workspace.mjs). They cover startup, SSH clipboard behavior, file transfers and recovery, group checks, custom resource thresholds, scheduled alerts and recovery notifications, monitoring, Copilot permissions, approvals and Markdown. The tests use fixture data and simulated SSH and model operations.
 
 ```sh
 npm run test:workspace

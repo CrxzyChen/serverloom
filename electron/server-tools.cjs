@@ -24,7 +24,13 @@ function serverSummary({ id, name, host, user, port, group, configStatus, missin
 }
 class ServerTools {
   constructor(store, selectKey, changed, probe = testConnection, inspect = inspectHardware, exec = executeCommand) { this.store = store; this.selectKey = selectKey; this.changed = changed; this.probe = probe; this.inspect = inspect; this.exec = exec }
-  async execute(params, signal, task) {
+  async execute(params, signal, task, action) {
+    const read = async () => {
+      const data = await this.store.read()
+      action?.check(data)
+      signal?.throwIfAborted()
+      return data
+    }
     signal?.throwIfAborted()
     const args = params.arguments
     const definition = serverTools.find(t => t.name === params.tool)
@@ -36,7 +42,8 @@ class ServerTools {
     }
     for (const key of definition.inputSchema.required) if (!(key in args)) throw new Error(`缺少参数：${key}`)
     if (params.tool === 'servers_list') {
-      const { servers } = await this.store.read()
+      const { servers } = await read()
+      if (action?.bound) return { servers:servers.filter(s=>s.id===action.bound).map(serverSummary) }
       if (!task) return { servers }
       const allowed = new Set(task.serverIds)
       return { servers: servers.filter(server => allowed.has(server.id)).map(serverSummary) }
@@ -45,7 +52,7 @@ class ServerTools {
     if (params.tool === 'servers_monitor_query') {
       if (!this.collector) throw new Error('监控查询服务尚未就绪')
       const { id, ...query } = args
-      const result = await this.collector.query(id, query)
+      const result = await this.collector.query(id, query, action?.targets[0]?.version)
       if (query.op !== 'status' || !result?.data?.resources) return result
       // The desktop watch snapshot can include local mount paths and device
       // names. Keep the existing model tool's status response scoped as before.
@@ -53,7 +60,7 @@ class ServerTools {
       return { ...result, data }
     }
     if (params.tool === 'servers_open_panel') {
-      const server = (await this.store.read()).servers.find(s => s.id === args.id)
+      const server = (await read()).servers.find(s => s.id === args.id)
       if (!server) throw new Error('服务器不存在')
       if (server.configStatus !== 'configured') throw new Error('请先补全服务器连接配置')
       if (!['ssh', 'files', 'bandwidth'].includes(args.kind)) throw new Error('工具类型无效')
@@ -64,19 +71,19 @@ class ServerTools {
       return { opened: true, serverId: server.id, kind: args.kind, message: '已请求打开面板，连接状态以面板结果为准' }
     }
     if (params.tool === 'servers_exec') {
-      const server = (await this.store.read()).servers.find(s => s.id === args.id)
+      const server = (await read()).servers.find(s => s.id === args.id)
       if (!server) throw new Error('服务器不存在')
       if (!args.purpose.trim() || args.purpose.length > 1000) throw new Error('请提供简短命令用途')
       if (/-----BEGIN .*PRIVATE KEY-----/.test(args.command)) throw new Error('命令不能包含私钥内容')
-      await this.store.record({ kind: 'command', title: '远程命令开始', detail: `${server.name} · ${args.purpose}`, serverId: server.id, host: server.host, command: args.command })
+      if (!action) await this.store.record({ kind: 'command', title: '远程命令开始', detail: server.name, serverId:server.id })
       let result
       try { result = await this.exec(server, args.command, args.timeoutMs, signal) }
-      catch (error) { await this.store.record({ kind: 'command', title: '远程命令未完成', detail: `${server.name} · ${error.message}` }); throw error }
-      await this.store.record({ kind: 'command', title: '远程命令结束', detail: `${server.name} · ${result.status} · exit=${result.exitCode}`, serverId: server.id })
+      catch (error) { if (!action) await this.store.record({kind:'command',title:'远程命令未完成',detail:'请核对远端结果',serverId:server.id}); throw error }
+      if (!action) await this.store.record({ kind: 'command', title: '远程命令结束', detail: `${server.name} · ${result.status} · exit=${result.exitCode}`, serverId: server.id })
       return { server: { id: server.id, name: server.name, host: server.host, user: server.user }, command: args.command, ...result }
     }
     if (params.tool === 'servers_inspect_hardware') {
-      const snapshot = (await this.store.read()).servers.find(s => s.id === args.id)
+      const snapshot = (await read()).servers.find(s => s.id === args.id)
       if (!snapshot) throw new Error('服务器不存在')
       const result = await this.inspect(snapshot, signal)
       signal?.throwIfAborted()
@@ -85,7 +92,7 @@ class ServerTools {
       return { server: task ? serverSummary(server) : server, hardware: result, persistentSession: false }
     }
     if (params.tool === 'servers_test_connection') {
-      const snapshot = (await this.store.read()).servers.find(s => s.id === args.id)
+      const snapshot = (await read()).servers.find(s => s.id === args.id)
       if (!snapshot) throw new Error('服务器不存在')
       const result = await this.probe(snapshot, signal)
       signal?.throwIfAborted()
@@ -95,12 +102,12 @@ class ServerTools {
     }
     let patch = args
     if (params.tool === 'servers_bind_private_key') {
-      if (!(await this.store.read()).servers.some(s => s.id === args.id)) throw new Error('服务器不存在')
+      if (!(await read()).servers.some(s => s.id === args.id)) throw new Error('服务器不存在')
       const path = await validateKeyPath(args.path)
       patch = { id: args.id, authType: 'privateKey', privateKeyPath: path }
     }
     if (params.tool === 'servers_select_private_key') {
-      if (!(await this.store.read()).servers.some(s => s.id === args.id)) throw new Error('服务器不存在')
+      if (!(await read()).servers.some(s => s.id === args.id)) throw new Error('服务器不存在')
       const path = await this.selectKey(signal)
       signal?.throwIfAborted()
       if (!path) return { canceled: true, saved: false, message: '用户取消选择，原配置未改动' }
@@ -108,7 +115,7 @@ class ServerTools {
       patch = { id: args.id, authType: 'privateKey', privateKeyPath: path }
     }
     if (Object.values(patch).some(value => typeof value === 'string' && /-----BEGIN .*PRIVATE KEY-----/.test(value))) throw new Error('不能将私钥内容保存到台账；请使用文件选择工具')
-    const server = await this.store.upsertServer(patch, signal)
+    const server = await this.store.upsertServer(patch, signal, action?.check)
     this.changed(server)
     return { saved: true, server: task ? serverSummary(server) : server, connected: false, message: server.configStatus === 'draft' ? `已保存配置草稿，待补全：${server.missingFields.join('、')}` : '连接配置已保存，尚未建立 SSH 连接' }
   }
