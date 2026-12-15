@@ -1,0 +1,158 @@
+# NodeTern 巡燕 · Android 工程
+
+桌面启动名称由系统语言决定。中文显示「巡燕」，其他语言显示「NodeTern」。构建 103 沿用 `dev.serverloom.android` 及原签名库。修改图标请在仓库根目录执行 `npm run brand:render`，参见[图标规范](../docs/brand.md)。
+
+[Beta.2 试用指南](../docs/android-beta.2.md)介绍手机直连、AI 诊断、定时巡检、文件编辑和桌面告警配对。[路线图](../docs/roadmap.md)列出与 Windows 版的能力对照，[初版方案](../docs/android.md)保留立项记录。
+
+## 项目布局
+
+| 目录或脚本 | 用途 |
+| --- | --- |
+| `android/app` | Kotlin、Compose、Android Keystore、通知、系统文档选择器和离线终端 |
+| `android/codex-runtime.json`、`scripts/android-core.py` | 固定两种架构的 Codex、OpenSSL、原生库和模型目录摘要，校验、提取和适配运行路径 |
+| `mobilecore` | 独立 Go 模块。SSH、SFTP、采集器查询、加密包与通知协议，经 gomobile 绑定到 Android |
+| `mobilecore/cmd/relay` | 可选的 Windows x64 桌面告警转发器，独立于 Electron 更新包 |
+| `mobilecore/internal/testhost` | 仅在回环地址监听的合成数据源。真实 SSH 握手，模拟终端只回显，文件系统使用内存样本 |
+| `scripts/build-android.ps1` | 独立构建、测试和生成开发产物 |
+| `scripts/sign-android.ps1`、`scripts/check-android.ps1` 和 `scripts/package-android.ps1` | 签名、成品校验、生成带使用说明与校验清单的 ZIP |
+
+连接、离线快照、通知、手机计划和助手记录按用途隔离，使用 Keystore、AES-GCM 和 AtomicFile 保存在应用的 noBackup 目录。后台收件箱只读取消息配对。额外启用手机巡检时，Worker 读取已授权的连接并校验版本和指纹。只接受无需交互解锁的身份，连接变化时暂停。SSH 私钥签名时有短暂的进程内明文。
+
+助手启动 APK 原生库目录中的 Codex app-server，通过标准输入输出通信。账号只在 Core 进程中保留，应用单独加密保存对话和操作摘要。每轮使用临时线程，恢复时只重放允许的消息。模型目录必须与锁文件中的原始摘要一致，每次启动重新应用工具限制。内置 Shell、补丁和委托工具均关闭。服务器工具在应用侧根据权限、目标代号和连接版本校验。操作与输出分享分别审批，手机后台计划不接收模型下发的命令。
+
+终端仅允许加载包内的 HTML、JS 和 CSS。构建时从锁定的 npm 依赖生成兼容 Android 10 的 xterm 资产。WebView 通过指定来源的 WebMessagePort 传递输入、选区、尺寸和写入确认。页面完成握手后才建立 SSH，重建页面只回放输出缓冲区。文件管理器不请求全盘访问权限。
+
+编辑器默认不持久化内容。用户为本次编辑勾选加密草稿后，使用单独的 `file-drafts` 密钥和原子台账，最多 32 份、正文总量 2 MiB。恢复时检查连接标识、连接版本、路径、远端版本和原文 SHA-256。冲突只可载入为新文件。存储层串行处理写入和移除，避免延迟保存的草稿在移除后重新出现。
+
+## Windows 本地构建
+
+需要 64 位 Windows、PowerShell 7.2+、Git、JDK 17、Node.js 22.12+、npm、Python 3.11+、curl.exe 和支持自动工具链选择的 Go。指定 `JAVA_HOME` 与 `ANDROID_HOME`。使用 Android SDK Platform 37、Build Tools 36.0.0、NDK 29.0.14206865 和 platform-tools。Gradle Wrapper 固定 9.4.1，构建脚本选择 Go 1.26.8 和模块锁定的 gomobile。首次构建需访问相应公共依赖仓库。
+
+可把 `SERVERLOOM_ANDROID_CORE_CACHE` 指到独立的构建缓存，预先保存锁定的四个 `<sha256>.deb` 文件。默认缓存在本次工作目录的 `core-cache`，命中缓存时也校验摘要。脚本仅提取列出的 ELF，不执行包内安装脚本。Termux 仓库可能替换旧版本，建议保留经过核验的构建输入。升级 Core 时先核对仓库签名、包索引和归档摘要，再复核两个 ABI 的运行库摘要、模型目录、第三方声明和工具暴露测试。
+
+在新的 Git 检出目录根部准备锁定的 npm 依赖。下面的示例在 Windows 的 PowerShell 7 中执行，使用一个尚不存在、位于仓库外的 ASCII 工作目录。
+
+```powershell
+npm ci --ignore-scripts
+$work = Join-Path $env:LOCALAPPDATA ('NodeTernBuilds/qa-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+& ./scripts/build-android.ps1 -WorkDir $work
+```
+
+该命令默认输出未签名 APK，供工程检查。构建会将 Git 可见的 Android 代码复制到 `$work/android`，生成临时绑定、第三方声明和终端资产，再运行 Go 测试、Android JVM 测试、Lint 和 R8 压缩。可用 `-Gradle` 指向已校验的本地 Gradle 9.4.1。不要从仓库内的空壳工程直接打包。开发时可在 Android Studio 打开生成的工程，修改源码仍以仓库为准。
+
+### 签名和更新
+
+使用已有签名身份构建可安装版本。每次构建使用新的工作目录。发行物和文件摘要位于 `packages`。示例中的证书指纹属于本项目首个本地 Beta，其他派生项目应使用自己的预期证书。
+
+```powershell
+$work = Join-Path $env:LOCALAPPDATA ('NodeTernBuilds/signed-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+& ./scripts/build-android.ps1 -WorkDir $work -Sign
+$cert = '196dfedc447d2b6c3749683e9b3ff096242f1cfb0bcf7f5eaa21ebabe9c5f0ac'
+& ./scripts/check-android.ps1 -Apk "$work/packages/NodeTern-Android-0.1.0-beta.2.apk" -ExpectedCertificate $cert
+& ./scripts/check-android.ps1 -Apk "$work/packages/NodeTern-Android-0.1.0-beta.2-arm64.apk" -ExpectedCertificate $cert -Arm64Only
+& ./scripts/package-android.ps1 -Packages "$work/packages" -OutputDirectory "$work/delivery" -ExpectedCertificate $cert
+```
+
+- 创建**全新应用身份**时才使用 `-Sign -InitializeSigning`。当前发布线复用原身份并递增 `versionCode`。Windows 包和 Android 包分别发布。
+- 签名库位于 `%LOCALAPPDATA%\ServerLoomSigning\Android`。`serverloom-android.p12` 的随机口令用当前 Windows 账户的 DPAPI 保护，存放在 `password.dpapi`。两个文件单独复制到另一台电脑并不能保证恢复。请在原账户可用时做好能独立恢复的离线加密备份并演练。签名身份不得加入仓库、交付 ZIP、云同步目录或日志。
+- 检查脚本校验 APK v3 签名、启动入口、包名、目标 SDK、敏感权限、终端资源和原生库架构，同时检查 ZIP 对齐及 ELF 的每个加载段。保留该次构建的 `android/app/build/outputs/mapping/release/mapping.txt`，便于在本地还原崩溃栈。
+- 通用 APK 包含 arm64-v8a 和 x86_64，另有同签名 ARM64 专用包。x86_64 上用通用包测试。系统提供 ARM 转译时，Go 的处理器特征查询可能超出转译层支持范围。专用包会提示覆盖安装通用包，后台入口也在加载原生库前检查。
+
+## 可重复的隔离测试
+
+常规测试不需要手机、登录账户或生产数据。在 Windows 上运行竞态检测还需要可用的 C 编译器。
+
+```powershell
+npm test
+npm run privacy:check
+$env:GOTOOLCHAIN = 'go1.26.8'
+go -C mobilecore vet ./...
+go -C mobilecore test -race -count=1 ./...
+```
+
+### 设备流程
+
+只使用专用、空白的 x86_64 模拟器和测试目录。本测试会生成合成的加密包、测试证书、临时下载文档和模拟器内截图。测试进程需通过显式开关启用，拒绝在普通真机运行。模拟器必须能通过 adb reverse 访问本机。每个新的 SSH 模拟服务都生成不同的密钥，请配合新的空测试配置使用。
+
+1. 在上面的构建目录中生成仪器测试资产。以下各窗口从仓库根目录运行，设定相同的 `$work`，将 `$serial` 改为专用模拟器的实际编号。第一个窗口启动 SSH 与 SFTP 样本，它不会执行发送给终端的命令。
+
+```powershell
+$assets = Join-Path $work 'android/app/src/androidTest/assets'
+[IO.Directory]::CreateDirectory($assets) | Out-Null
+$env:GOTOOLCHAIN = 'go1.26.8'
+go -C mobilecore run ./cmd/fixture -port 34227 -bundle "$assets/isolated.servers" -module "$PWD/electron/migration.cjs"
+```
+
+2. 第二个窗口启动仅供调试测试使用的 HTTPS 消息服务。证书固定在测试进程中。不会修改系统信任或发布包。
+
+```powershell
+$env:LOOM_QA_CERT_DIR = Join-Path $work 'android/app/src/androidTest/assets'
+$env:GOTOOLCHAIN = 'go1.26.8'
+go -C mobilecore test -count=1 -v -timeout 130m -run '^TestLocalInbox$' ./internal/relay
+```
+
+3. 等待两个窗口各自显示 ready。在第三个窗口运行以下命令，其中 `$serial` 必须是空白专用模拟器。调试应用、测试 APK 和签名成品各有独立包名。
+
+```powershell
+$serial = 'emulator-5676'
+$adb = Join-Path $env:ANDROID_HOME 'platform-tools/adb.exe'
+& $adb -s $serial emu avd name
+& $adb -s $serial reverse tcp:34227 tcp:34227
+& $adb -s $serial reverse tcp:34228 tcp:34228
+& "$work/android/gradlew.bat" -p "$work/android" :app:assembleDebug :app:assembleDebugAndroidTest
+& $adb -s $serial install -t "$work/android/app/build/outputs/apk/debug/app-debug.apk"
+& $adb -s $serial install -t "$work/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+$runner = 'dev.serverloom.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
+& $adb -s $serial shell am instrument -w -e class dev.serverloom.android.BrandingTest $runner
+& $adb -s $serial shell am instrument -w -e class dev.serverloom.android.MobileWorkflowTest -e loomFixture yes -e loomInbox yes -e loomExtended yes $runner
+& $adb -s $serial shell am instrument -w -e class dev.serverloom.android.MobileWorkflowTest -e loomKeyboard yes $runner
+& $adb -s $serial shell am instrument -w -e class 'dev.serverloom.android.CodexCoreTest,dev.serverloom.android.AssistantWorkflowTest' -e loomFixture yes $runner
+& $adb -s $serial shell am instrument -w -e class dev.serverloom.android.FileWorkflowTest -e loomFixture yes $runner
+& $adb -s $serial shell am instrument -w -e class dev.serverloom.android.PatrolWorkflowTest -e loomFixture yes $runner
+& $adb -s $serial install "$work/packages/NodeTern-Android-0.1.0-beta.2.apk"
+& $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease fresh $runner
+& $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease brand $runner
+& $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease assistant $runner
+& $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease direct $runner
+& $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease draftSave $runner
+& $adb -s $serial install -r "$work/packages/NodeTern-Android-0.1.0-beta.2.apk"
+& $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease draftRead $runner
+```
+
+4. 分组检查每次输出末尾的 `OK` 和实际执行的用例。仪器测试需显式开关，漏掉参数时可能跳过。Core 测试使用真实原生进程、回环模型服务和虚构的测试凭据。`assistant` 验证成品的 Core 版本和登录入口。`direct` 通过系统选择器打开刚生成的测试包，检查签名版真实入口。`resume` 仅用于同一合成台账与同一模拟服务的后续回归。升级测试用独立空模拟器，先安装同签名 Beta.1，运行 `seed` 生成本地测试身份，再用 `adb install -r` 覆盖安装并运行 `upgrade`。
+5. `draftSave` 在签名版编辑区加密保存一段合成文本。覆盖安装会终止原进程，`draftRead` 在新进程中恢复并核对正文。两次都不批准远端写入。升级后仍只有测试身份时，可用 `afterUpgrade` 导入样本，按分组回归。两台从未授权的 API 37 专用模拟器完成 `direct` 后，分别以 `deny`、`lan` 运行局域网拒绝和允许用例，两者均测试拒绝系统通知。
+6. 测试完在前两个窗口用 Ctrl+C 结束本次服务，逐个移除专用模拟器的 `tcp:34227` 和 `tcp:34228` 反向端口映射。请勿在真实设备安装这些调试测试包。
+
+### 真实后台周期
+
+使用另一台空白测试模拟器和新的样本服务。先在独立窗口启动以下回环进程，保持运行。样本文件必须位于仪器测试的 assets 目录。
+
+```powershell
+$assets = Join-Path $work 'android/app/src/androidTest/assets'
+[IO.Directory]::CreateDirectory($assets) | Out-Null
+$env:GOTOOLCHAIN = 'go1.26.8'
+go -C mobilecore run ./cmd/fixture -port 34230 -bundle "$assets/periodic.servers" -module "$PWD/electron/migration.cjs"
+```
+
+等样本服务就绪后，设置新的专用模拟器编号，使用同一个 `$work`、`$adb`、`$runner` 运行以下命令。该项验证需要实际等待一个周期。
+
+```powershell
+$serial = 'emulator-5690'
+& $adb -s $serial emu avd name
+& $adb -s $serial reverse tcp:34230 tcp:34230
+& "$work/android/gradlew.bat" -p "$work/android" :app:assembleDebug :app:assembleDebugAndroidTest
+& $adb -s $serial install -t "$work/android/app/build/outputs/apk/debug/app-debug.apk"
+& $adb -s $serial install -t "$work/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+& $adb -s $serial shell am instrument -w -e class dev.serverloom.android.PatrolPeriodTest -e loomPeriod yes $runner
+& $adb -s $serial reverse --remove tcp:34230
+```
+
+首次后台采样与一次手动复查形成两次 94% 读数。手动读取第一次 63% 后，等待 WorkManager 在后台触发下一次 63% 读数。断言告警、恢复、事件关联及通知隐私。测试期间不修改时钟或强制执行任务，超时上限为 30 分钟。结束后用 Ctrl+C 停止这次样本服务。
+
+### Linux 采集器互通
+
+Linux 环境下，将 `LOOM_TEST_COLLECTOR` 指向从本仓库构建的 Linux 采集器可执行文件的绝对路径，再运行 `go -C mobilecore test -count=1 -run '^TestLiveCollector$' -v .`。该用例在临时目录使用合成 proc/sys、真实 SQLite 和私有 Unix socket，检查五项读数、网卡目录和三种时段的历史查询。没有安装系统服务。历史查询窗口达到 7 天，实际样本为短时间生成。
+
+## 公开发布前
+
+保留两款不同厂商 arm64 设备的 7 天观察记录。分别测量采样、桌面判断、发送、分发和到达时间，检查拒绝通知、省电、重启、网络切换、VPN 和桌面休眠。还需核对真实消息服务的权限与保留策略、大文件磁盘不足、辅助功能及不同输入法。试用阶段不要把手机当成唯一告警通道。

@@ -2,7 +2,7 @@ import { _electron as electron } from 'playwright'
 import { resolve } from 'node:path'
 import assert from 'node:assert/strict'
 if(!process.env.TEST_SSH_HOST)throw new Error('Set TEST_SSH_HOST to a configured test server')
-const app = await electron.launch({ executablePath: resolve(process.argv[2] || 'release-alpha/win-unpacked/ServerLoom.exe') })
+const app = await electron.launch({ executablePath: resolve(process.argv[2] || 'release-update/win-unpacked/NodeTern.exe') })
 try {
   const page = await app.firstWindow()
   await page.getByRole('heading', { name: '选择服务器，开始工作。' }).waitFor()

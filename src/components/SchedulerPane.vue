@@ -26,7 +26,7 @@ const status=value=>({queued:'排队中',running:'执行中',waiting:'等待确�
 </script>
 <template>
 <section class="scheduler-pane">
-  <header class="schedule-heading"><div><div class="eyebrow">AUTOMATION / LOCAL</div><h1>{{ task?.name || '新建定时任务' }}</h1><p>电脑保持开机且 ServerLoom 在后台运行时执行。</p></div><Clock :size="24"/></header>
+  <header class="schedule-heading"><div><div class="eyebrow">AUTOMATION / LOCAL</div><h1>{{ task?.name || '新建定时任务' }}</h1><p>电脑保持开机且 NodeTern 在后台运行时执行。</p></div><Clock :size="24"/></header>
   <p class="schedule-confirm" v-if="task?.needsReview">连接已变更或台账已恢复。请核对下方目标和权限，保存任务后再启用。</p>
   <div class="schedule-toolbar"><button v-if="task" :disabled="busy||task.needsReview" @click="act(()=>api.runSchedule(task.id))"><Play :size="14"/>立即运行</button><button v-if="task" :disabled="busy||task.needsReview" @click="act(async()=>{const enabled=!task.enabled;await api.enableSchedule(task.id,enabled);form.enabled=enabled})"><Pause :size="14"/>{{task.enabled?'暂停任务':'启用任务'}}</button><button v-if="task" @click="confirmDelete=!confirmDelete"><Trash2 :size="14"/>删除</button><span>{{ task?.enabled ? '下次：'+time(task.nextRunAt) : '尚未启用' }}</span></div>
   <div v-if="confirmDelete" class="schedule-confirm">删除任务保留运行记录。<button @click="act(async()=>{await api.removeSchedule(task.id);emit('open','new')})">确认删除</button><button @click="confirmDelete=false">取消</button></div>

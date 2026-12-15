@@ -1,7 +1,7 @@
 import {_electron as electron} from 'playwright'
 import {resolve} from 'node:path'
 import assert from 'node:assert/strict'
-const app=await electron.launch({executablePath:resolve('release-alpha/win-unpacked/ServerLoom.exe')})
+const app=await electron.launch({executablePath:resolve('release-update/win-unpacked/NodeTern.exe')})
 let original
 try{
  const page=await app.firstWindow();await page.getByRole('button',{name:'运行时设置',exact:true}).waitFor()
@@ -16,5 +16,5 @@ try{
  await app.close()
 }
 
-const hidden=await electron.launch({executablePath:resolve('release-alpha/win-unpacked/ServerLoom.exe'),args:['--hidden']})
+const hidden=await electron.launch({executablePath:resolve('release-update/win-unpacked/NodeTern.exe'),args:['--hidden']})
 try{await hidden.firstWindow();assert.equal(await hidden.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].isVisible()),false);console.log('PASS packaged --hidden launch starts without showing the window')}finally{await hidden.close()}

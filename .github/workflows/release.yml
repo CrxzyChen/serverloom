@@ -43,9 +43,9 @@ jobs:
         with:
           name: windows-release
           path: |
-            release-update/ServerLoom-*.exe
-            release-update/ServerLoom-*.exe.blockmap
-            release-update/ServerLoom-*.zip
+            release-update/NodeTern-*.exe
+            release-update/NodeTern-*.exe.blockmap
+            release-update/NodeTern-*.zip
             release-update/alpha.yml
             release-update/beta.yml
             release-update/latest.yml
@@ -72,4 +72,4 @@ jobs:
           fi
           flags=()
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
-          gh release create "$GITHUB_REF_NAME" release/* --verify-tag --draft --title "ServerLoom $GITHUB_REF_NAME" --notes "See the bundled release notes and project documentation. Review assets before publishing." "${flags[@]}"
+          gh release create "$GITHUB_REF_NAME" release/* --verify-tag --draft --title "NodeTern $GITHUB_REF_NAME" --notes "See the bundled release notes and project documentation. Review assets before publishing." "${flags[@]}"

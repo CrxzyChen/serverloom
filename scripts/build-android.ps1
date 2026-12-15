@@ -1,0 +1,110 @@
+#requires -Version 7.2
+# Builds the Android application and Windows relay from the same checkout.
+[CmdletBinding()]
+param(
+    [string]$WorkDir = (Join-Path $env:LOCALAPPDATA ('NodeTernBuilds/android-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))),
+    [string]$Gradle,
+    [switch]$Sign,
+    [switch]$InitializeSigning
+)
+$ErrorActionPreference='Stop'
+if (-not $IsWindows) { throw 'This build entry point creates the Windows companion as well as the Android APK.' }
+if ($InitializeSigning -and -not $Sign) { throw '-InitializeSigning requires -Sign.' }
+$repo = Split-Path -Parent $PSScriptRoot
+$stage = [IO.Path]::GetFullPath($WorkDir)
+if ((Test-Path -LiteralPath $stage) -or $stage -match '[^\x00-\x7F]') {
+    throw 'Choose a new, short ASCII work directory outside the repository.'
+}
+if ($stage.StartsWith($repo + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Use a directory outside this checkout.' }
+if (-not $env:ANDROID_HOME -or -not $env:JAVA_HOME) { throw 'Set ANDROID_HOME and JAVA_HOME.' }
+$ndk = Join-Path $env:ANDROID_HOME 'ndk/29.0.14206865'
+foreach ($file in @("$ndk/source.properties","$env:ANDROID_HOME/build-tools/36.0.0/apksigner.bat","$env:JAVA_HOME/bin/java.exe","$repo/node_modules/@xterm/xterm/package.json")) {
+    if (-not (Test-Path -LiteralPath $file)) { throw "Missing build dependency $file" }
+}
+function Assert-AndroidStep([string]$Name) {
+    if ($LASTEXITCODE -ne 0) { throw "Failed step $Name ($LASTEXITCODE)" }
+}
+$vars = @('ANDROID_NDK_HOME','ANDROID_SDK_ROOT','GOTOOLCHAIN','GOSUMDB','GOBIN','PATH')
+$original = @{}
+foreach($name in $vars){ $original[$name] = [Environment]::GetEnvironmentVariable($name) }
+Push-Location -LiteralPath $repo
+try {
+    $env:ANDROID_SDK_ROOT = $env:ANDROID_HOME
+    $env:ANDROID_NDK_HOME = $ndk
+    $env:GOTOOLCHAIN = 'go1.26.8'
+    $env:GOSUMDB = 'sum.golang.org'
+    $env:GOBIN = Join-Path $stage 'tools'
+    $env:PATH = $env:GOBIN + ';' + $env:PATH
+    $project = Join-Path $stage 'android'
+    $app = Join-Path $project 'app'
+    $out = Join-Path $stage 'packages'
+    foreach ($dir in @($env:GOBIN,"$app/libs",$out)) { [IO.Directory]::CreateDirectory($dir) | Out-Null }
+    # Never feed device fixtures, ignored SDK settings, local credentials or an
+    # old generated binding to a release build.
+    $inputs = @(git -c core.quotePath=false ls-files --cached --others --exclude-standard -- android/)
+    Assert-AndroidStep 'source manifest'
+    foreach ($relative in $inputs) {
+        if ($relative -notmatch '^android/' -or $relative -match '(^|/)\.\.(/|$)') { throw 'Invalid source path.' }
+        $to = Join-Path $stage $relative
+        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to)) | Out-Null
+        Copy-Item -LiteralPath (Join-Path $repo $relative) -Destination $to
+    }
+    node scripts/privacy-check.mjs
+    Assert-AndroidStep 'privacy'
+    go -C mobilecore mod verify
+    Assert-AndroidStep 'Go module integrity'
+    go -C mobilecore test -mod=readonly -count=1 -timeout 120s ./...
+    Assert-AndroidStep 'Go tests'
+    go -C mobilecore install -mod=readonly golang.org/x/mobile/cmd/gobind golang.org/x/mobile/cmd/gomobile
+    Assert-AndroidStep 'Go mobile tools'
+    go -C mobilecore build -mod=readonly -trimpath -buildvcs=false -ldflags '-s -w -buildid=' -o "$out/NodeTern-Relay.exe" ./cmd/relay
+    Assert-AndroidStep 'Windows relay'
+    Push-Location -LiteralPath "$repo/mobilecore"
+    try {
+        & "$env:GOBIN/gomobile.exe" bind '-target=android/arm64,android/amd64' -androidapi=29 -trimpath -ldflags '-s -w -buildid=' -o "$app/libs/mobilecore.aar" .
+        Assert-AndroidStep 'Go AAR'
+    } finally { Pop-Location }
+    node scripts/android-assets.mjs "$app/src/main/assets/generated"
+    Assert-AndroidStep 'offline terminal'
+    python scripts/android-core.py $app
+    Assert-AndroidStep 'pinned Android Codex runtime'
+    if (-not $Gradle) { $Gradle = Join-Path $project 'gradlew.bat' }
+    & $Gradle -p $project --console=plain :app:runtimeLibraries
+    Assert-AndroidStep 'runtime dependency list'
+    node scripts/android-notices.mjs $app
+    Assert-AndroidStep 'notices'
+    & $Gradle -p $project --console=plain '-PserverloomAbiPackages=true' :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
+    Assert-AndroidStep 'Android tests and release'
+    $release = "$app/build/outputs/apk/release"
+    $metadata = Get-Content -LiteralPath "$release/output-metadata.json" -Raw | ConvertFrom-Json
+    foreach ($abi in @('universal','arm64-v8a')) {
+        $matchesAbi = @($metadata.elements | Where-Object {
+            if ($abi -eq 'universal') { $_.filters.Count -eq 0 }
+            else { $_.filters.Count -eq 1 -and $_.filters[0].filterType -eq 'ABI' -and $_.filters[0].value -eq $abi }
+        })
+        if ($matchesAbi.Count -ne 1) { throw "Missing release variant $abi" }
+        $item = $matchesAbi[0]
+        $unsigned = Join-Path $release $item.outputFile
+        $stem = 'NodeTern-Android-' + $item.versionName
+        $arm = $abi -eq 'arm64-v8a'
+        if ($arm) { $stem += '-arm64' }
+        if ($Sign) {
+            & "$PSScriptRoot/sign-android.ps1" -Apk $unsigned -OutputApk "$out/$stem.apk" -InitializeSigning:($InitializeSigning -and -not $arm)
+            & "$PSScriptRoot/check-android.ps1" -Apk "$out/$stem.apk" -ExpectedVersion $item.versionName -Arm64Only:$arm
+        } else {
+            Copy-Item -LiteralPath $unsigned -Destination "$out/$stem-unsigned.apk"
+        }
+    }
+    $notices = @('licenses.txt','terminal-licenses.txt') | ForEach-Object {
+        [IO.File]::ReadAllText((Join-Path "$app/src/main/assets/generated" $_))
+    }
+    [IO.File]::WriteAllText("$out/THIRD-PARTY-NOTICES.txt", ($notices -join [Environment]::NewLine))
+    $hashes = Get-ChildItem -LiteralPath $out -File | Sort-Object Name | ForEach-Object {
+        (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + $_.Name
+    }
+    [IO.File]::WriteAllLines("$out/SHA256SUMS.txt", [string[]]$hashes)
+    Write-Output "Artifacts in $out"
+} finally {
+    Pop-Location
+    foreach($name in $vars){ [Environment]::SetEnvironmentVariable($name,$original[$name]) }
+}

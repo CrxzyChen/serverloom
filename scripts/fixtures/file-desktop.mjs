@@ -26,7 +26,7 @@ export async function fileDesktop(name, run) {
       win.setSize(1510,900)
       const fs=new SftpFixture()
       for (const p of ['/','/srv','/srv/archive','/srv/logs'])fs.put(p,'',0o700,true)
-      fs.put('/srv/app.conf','port=8080\n# ServerLoom\nactive=true\n',0o640)
+      fs.put('/srv/app.conf','port=8080\n# NodeTern\nactive=true\n',0o640)
       fs.put('/srv/b.conf','key=2\n')
       fs.put('/srv/c.conf','key=3\n')
       fs.put('/srv/logs/app.log','info · ready\nwarn · slow\n')
@@ -76,7 +76,7 @@ export async function fileDesktop(name, run) {
         const theme=getComputedStyle(document.documentElement)
         const errors=[]
         const colors={canvas:'#090b10',surface:'#0d1118',raised:'#111721',overlay:'#151c27',
-          text:'#c9d1d9',muted:'#728091',accent:'#49cddd',warning:'#e7b85d',success:'#64d98b',danger:'#f0737e'}
+          text:'#c9d1d9',muted:'#728091',accent:'#32e2c6',warning:'#e7b85d',success:'#64d98b',danger:'#f0737e'}
         for (const [key,value] of Object.entries(colors)) {
           if (theme.getPropertyValue('--'+key).trim().toLowerCase()!==value) errors.push('Theme drift: '+key)
         }

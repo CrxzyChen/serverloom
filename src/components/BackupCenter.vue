@@ -50,7 +50,7 @@ onMounted(()=>{ if(api) run(()=>refresh(true)) })
 
 <template>
   <section class="backup-center" :class="{isolated}" aria-label="备份与恢复">
-    <div v-if="isolated" class="eyebrow">SERVERLOOM / RECOVERY</div>
+    <div v-if="isolated" class="eyebrow">NODETERN / RECOVERY</div>
     <header>
       <div><h3><DatabaseBackup :size="18"/>{{isolated?'本机恢复模式':'备份与恢复'}}</h3>
         <p>{{isolated?'未启动 SSH、巡检、调度或 AI。':'每天自动保存一份台账，轮换保留 7 份。新备份仅当前系统账户可解密。'}}</p></div>
@@ -68,7 +68,7 @@ onMounted(()=>{ if(api) run(()=>refresh(true)) })
     <div v-if="done" class="complete">
       <h3>台账已恢复，调度已暂停</h3>
       <p>原台账如存在，已另存到恢复前备份。旧任务已中断，请核对连接和计划后再分别启用。历史恢复不会自动补跑。</p>
-      <button class="primary" :disabled="busy" @click="run(()=>api.leaveRecovery())">重新启动 ServerLoom</button>
+      <button class="primary" :disabled="busy" @click="run(()=>api.leaveRecovery())">重新启动 NodeTern</button>
     </div>
     <template v-else-if="opened">
       <div class="tools">

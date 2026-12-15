@@ -1,4 +1,4 @@
-ServerLoom Collector third-party notices
+NodeTern Collector third-party notices
 Go modules are pinned in collector/go.mod and go.sum. SQLite engine is public domain; the Go adapter and other dependencies retain their respective licenses.
 
 Go runtime

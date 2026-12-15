@@ -1,4 +1,4 @@
-ServerLoom third-party notices
+NodeTern third-party notices
 Generated from the production package-lock.json dependencies.
 Codex: Apache-2.0, see CODEX-LICENSE.txt and CODEX-NOTICE.txt.
 Electron and Chromium notices also accompany the portable distribution.

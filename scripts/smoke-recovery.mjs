@@ -78,7 +78,7 @@ await boot([],async(app,page,button)=>{
     process.getBuiltinModule('fs').writeFileSync(path,image.toPNG())
   },join(data,'emergency.png'))
   await button('确认恢复台账').click()
-  await button('重新启动 ServerLoom').waitFor()
+  await button('重新启动 NodeTern').waitFor()
   const restored=JSON.parse(await readFile(file,'utf8'))
   assert.equal(restored.scheduler.paused,true)
   assert.equal(restored.servers[0].name,'开发节点')

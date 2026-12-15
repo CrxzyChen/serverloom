@@ -72,7 +72,7 @@ class Runtime extends EventEmitter {
     rpc.on('protocolError', detail => this.emit('diagnostic', detail))
     rpc.on('request', message => this.handleRequest(message, rpc))
     try {
-      await rpc.request('initialize', { clientInfo: { name: 'servers_desktop', title: 'ServerLoom', version: require('../package.json').version }, capabilities: { experimentalApi: true } })
+      await rpc.request('initialize', { clientInfo: { name: 'servers_desktop', title: 'NodeTern', version: require('../package.json').version }, capabilities: { experimentalApi: true } })
       rpc.send({ method: 'initialized', params: {} }); this.status('ready')
       return { state: this.state }
     } catch (error) { child.kill(); this.status('error', error.message); throw error }

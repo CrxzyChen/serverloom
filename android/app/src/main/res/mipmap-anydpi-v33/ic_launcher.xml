@@ -1,0 +1,5 @@
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/nodetern_background"/>
+    <foreground android:drawable="@drawable/ic_nodetern_foreground"/>
+    <monochrome android:drawable="@drawable/ic_nodetern_mono"/>
+</adaptive-icon>

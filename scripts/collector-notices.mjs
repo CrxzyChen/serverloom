@@ -11,7 +11,7 @@ if(modules.some(mod=>!mod.Main&&!mod.Dir)){
  execFileSync('go',['mod','download','all'],{cwd:'collector',stdio:'inherit'})
  modules=moduleList()
 }
-const notes=['ServerLoom Collector third-party notices','Go modules are pinned in collector/go.mod and go.sum. SQLite engine is public domain; the Go adapter and other dependencies retain their respective licenses.']
+const notes=['NodeTern Collector third-party notices','Go modules are pinned in collector/go.mod and go.sum. SQLite engine is public domain; the Go adapter and other dependencies retain their respective licenses.']
 const goroot=execFileSync('go',['env','GOROOT'],{cwd:'collector',encoding:'utf8'}).trim()
 notes.push('\nGo runtime\n'+await readFile(join(goroot,'LICENSE'),'utf8'))
 for(const mod of modules){

@@ -1,0 +1,104 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.plugin.compose'
+}
+
+def abiPackages = providers.gradleProperty('serverloomAbiPackages').getOrElse('false').toBoolean()
+android {
+    namespace 'dev.serverloom.android'
+    compileSdk 37
+    defaultConfig {
+        applicationId 'dev.serverloom.android'
+        minSdk 29
+        targetSdk 37
+        versionCode 103
+        versionName '0.1.0-beta.2'
+        def core = new groovy.json.JsonSlurper().parse(rootProject.file('codex-runtime.json'))
+        buildConfigField 'String', 'CODEX_VERSION', '"' + core.version + '"'
+        buildConfigField 'String', 'CODEX_CATALOG_SHA256', '"' + core.catalogSHA256 + '"'
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
+        if (!abiPackages) {
+            ndk { abiFilters 'arm64-v8a', 'x86_64' }
+        }
+    }
+    if (abiPackages) {
+        splits {
+            abi {
+                enable true
+                reset()
+                include 'arm64-v8a', 'x86_64'
+                universalApk true
+            }
+        }
+    }
+    buildFeatures { compose true; buildConfig true }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    buildTypes {
+        debug { applicationIdSuffix '.debug' }
+        release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+    }
+    packaging {
+        jniLibs {
+            // ProcessBuilder executes the immutable copy installed by Android.
+            useLegacyPackaging = true
+            // A transitive graphics library ships extra 32-bit ABIs. The
+            // universal APK must only advertise devices with both runtimes.
+            excludes += ['**/armeabi-v7a/**', '**/x86/**']
+            keepDebugSymbols += ['**/libcodex.so', '**/libslssl.so', '**/libslcrypto.so']
+        }
+        resources { excludes += ['META-INF/AL2.0', 'META-INF/LGPL2.1'] }
+    }
+    lint { abortOnError true }
+}
+
+dependencies {
+    implementation files('libs/mobilecore.aar')
+    implementation platform('androidx.compose:compose-bom:2025.10.01')
+    implementation 'androidx.compose.ui:ui'
+    implementation 'androidx.compose.ui:ui-tooling-preview'
+    implementation 'androidx.compose.foundation:foundation'
+    implementation 'androidx.compose.material3:material3'
+    implementation 'androidx.compose.material:material-icons-extended:1.7.8'
+    implementation 'androidx.activity:activity-compose:1.11.0'
+    implementation 'androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4'
+    implementation 'androidx.lifecycle:lifecycle-runtime-compose:2.9.4'
+    implementation 'androidx.webkit:webkit:1.14.0'
+    implementation 'androidx.work:work-runtime-ktx:2.10.5'
+    implementation 'androidx.biometric:biometric:1.1.0'
+    // Biometric pulls in Fragment 1.2.5, which rejects the request codes
+    // issued by ActivityResultRegistry for the document picker and permissions.
+    implementation 'androidx.fragment:fragment:1.8.9'
+    implementation 'org.unifiedpush.android:connector:3.3.6'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20250517'
+    androidTestImplementation platform('androidx.compose:compose-bom:2025.10.01')
+    androidTestImplementation 'androidx.compose.ui:ui-test-junit4'
+    androidTestImplementation 'androidx.test.ext:junit:1.3.0'
+    // Older transitive Espresso versions reflect on InputManager.getInstance.
+    androidTestImplementation 'androidx.test.espresso:espresso-core:3.7.0'
+    androidTestImplementation 'androidx.test:runner:1.7.0'
+    debugImplementation 'androidx.compose.ui:ui-test-manifest'
+}
+
+// Feed the notice generator the resolved versions, including transitive
+// modules. Exclude platform constraints and Android test dependencies.
+tasks.register('runtimeLibraries') {
+    def report = layout.buildDirectory.file('reports/mobile-runtime.txt')
+    outputs.file(report)
+    outputs.upToDateWhen { false }
+    doLast {
+        def rows = configurations.releaseRuntimeClasspath.resolvedConfiguration.resolvedArtifacts
+                .collect { it.moduleVersion.id.toString() }.unique().sort()
+        def file = report.get().asFile
+        file.parentFile.mkdirs()
+        file.setText(rows.join('\n') + '\n', 'UTF-8')
+    }
+}

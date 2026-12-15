@@ -1,8 +1,10 @@
 # Software updates
 
-ServerLoom supports Windows NSIS installation and in-app updates. The status bar opens **Settings → About and updates**. Checks run 30 seconds after startup and every six hours when enabled. Downloads and installation always require user actions. Closing to the tray or ordinary application exit never installs an update implicitly.
+NodeTern supports Windows NSIS installation and in-app updates. The status bar opens **Settings → About and updates**. Checks run 30 seconds after startup and every six hours when enabled. Downloads and installation always require user actions. Closing to the tray or ordinary application exit never installs an update implicitly.
 
 ## Distribution and channels
+
+NodeTern keeps the Windows application ID `dev.serverloom.desktop`, user profile `%APPDATA%\serverloom` and existing GitHub feed. The first renamed Windows build is `0.11.0-beta.2`. Its update manifest points to `NodeTern-Setup-0.11.0-beta.2-x64.exe`. The staged build can be tested against an unpacked ServerLoom portable release with `node scripts/smoke-brand-upgrade.mjs <old-exe> <new-exe>`. This check uses one isolated synthetic profile for both executables.
 
 - Installed Windows builds use `electron-updater` with the public GitHub Releases provider for `CrxzyChen/serverloom`.
 - Portable builds check public release metadata and open a version download page. Install the NSIS edition once to enable in-app installation. Development builds cannot self-install.
@@ -27,6 +29,7 @@ npm ci
 npm test
 npm run privacy:check
 npm run runtime:fetch
+npm run collector:build
 npm run notices
 npm run dist
 npm run release:check
@@ -36,7 +39,7 @@ Output in `release-update`: NSIS installer, `.exe.blockmap`, portable ZIP, chann
 
 The release workflow builds on a version tag matching `package.json`, then creates a **draft** with all allowlisted assets. Preview tags are marked prerelease. A maintainer reviews artifacts and publishes the draft only after all uploads succeed. `workflow_dispatch` builds downloadable CI artifacts without creating a release. Do not upload unpacked build diagnostics or private test artifacts. Source privacy checks and runtime provenance verification run before packaging.
 
-The Windows Beta.1 release is unsigned. HTTPS and manifest hashes provide transport and integrity checks. They cannot independently verify the publisher. Production Windows signing requires a publisher certificate configured in the protected build environment. Never commit certificate material or passwords. Keep the publisher identity stable so updater signature validation can work across releases. Validate installed-build upgrades on a clean Windows machine before promoting a stable release.
+The Windows Beta.1 and Beta.2 releases are unsigned. HTTPS and manifest hashes provide transport and integrity checks. They cannot independently verify the publisher. Production Windows signing requires a publisher certificate configured in the protected build environment. Never commit certificate material or passwords. Keep the publisher identity stable so updater signature validation can work across releases. Validate installed-build upgrades on a clean Windows machine before promoting a stable release.
 
 ## Verification
 

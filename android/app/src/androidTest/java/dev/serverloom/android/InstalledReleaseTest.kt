@@ -1,0 +1,398 @@
+package dev.serverloom.android
+
+import android.accessibilityservice.AccessibilityService
+import android.content.ClipboardManager
+import android.content.ComponentName
+import android.content.ContentValues
+import android.content.Intent
+import android.graphics.Rect
+import android.os.Build
+import android.os.Bundle
+import android.os.SystemClock
+import android.provider.MediaStore
+import android.view.InputDevice
+import android.view.MotionEvent
+import android.view.accessibility.AccessibilityNodeInfo
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assume
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Black-box test of the separate, signed, non-debuggable APK. Emulator only. */
+@RunWith(AndroidJUnit4::class)
+class InstalledReleaseTest {
+    private val instrumentation
+        get() = InstrumentationRegistry.getInstrumentation()
+
+    private val release = "dev.serverloom.android"
+    private val name = "QA-loopback"
+
+    private fun nodes(n: AccessibilityNodeInfo): List<AccessibilityNodeInfo> = buildList {
+        add(n)
+        for (i in 0 until n.childCount) n.getChild(i)?.let { addAll(nodes(it)) }
+    }
+
+    private fun find(label: String, picker: Boolean = false): AccessibilityNodeInfo {
+        val end = SystemClock.elapsedRealtime() + if (label.startsWith("Core ")) 60_000 else 14_000
+        val allowed =
+            if (picker) setOf("com.android.documentsui", "com.google.android.documentsui")
+            else setOf(release)
+        var nodes = listOf<AccessibilityNodeInfo>()
+        while (SystemClock.elapsedRealtime() < end) {
+            val root = instrumentation.uiAutomation.rootInActiveWindow
+            if (root != null && root.packageName.toString() in allowed) {
+                nodes = nodes(root)
+                // Compose can reuse the same virtual button ID after a WebView
+                // selection. Refresh its cached label on older Android too.
+                if (label == "复制") {
+                    nodes.filter { it.text?.toString() == "选行" }.forEach { it.refresh() }
+                }
+                nodes
+                    .firstOrNull {
+                        it.text?.toString()?.lines()?.contains(label) == true ||
+                            it.contentDescription?.toString() == label ||
+                            it.hintText?.toString() == label
+                    }
+                    ?.let {
+                        return it
+                    }
+                if (
+                    label in
+                        setOf(
+                            "生成密钥",
+                            "复制公钥",
+                            "已保存设备加密的私钥",
+                            "查看公钥",
+                            "edge-01",
+                            "SSH 终端",
+                            "文件",
+                            "本机加密草稿",
+                            "恢复草稿",
+                            "本机已加密 · 9 B",
+                            "已载入本机草稿 · 尚未写入远端",
+                        )
+                )
+                    nodes
+                        .firstOrNull { it.isScrollable }
+                        ?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            }
+            SystemClock.sleep(180)
+        }
+        error(
+            "No accessibility label $label. Controls " +
+                nodes.mapNotNull { it.className }.distinct()
+        )
+    }
+
+    private fun tap(label: String, picker: Boolean = false) {
+        repeat(5) {
+            var n: AccessibilityNodeInfo? = find(label, picker)
+            while (n != null) {
+                if (
+                    n.isClickable &&
+                        n.isEnabled &&
+                        n.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                ) {
+                    SystemClock.sleep(480)
+                    return
+                }
+                n = n.parent
+            }
+            SystemClock.sleep(200)
+        }
+        // Android 10 DocumentsUI uses a touch handler on the list rather than
+        // a clickable accessibility node. Limit the tap to the QA file row.
+        if (picker && label.matches(Regex("loom[0-9]+\\.servers"))) {
+            val row = find(label, true)
+            check(row.isVisibleToUser && row.isEnabled)
+            val bounds = Rect().also { row.getBoundsInScreen(it) }
+            check(!bounds.isEmpty)
+            val time = SystemClock.uptimeMillis()
+            for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                val touch =
+                    MotionEvent.obtain(
+                        time,
+                        SystemClock.uptimeMillis(),
+                        action,
+                        bounds.exactCenterX(),
+                        bounds.exactCenterY(),
+                        0,
+                    )
+                try {
+                    touch.source = InputDevice.SOURCE_TOUCHSCREEN
+                    check(instrumentation.uiAutomation.injectInputEvent(touch, true))
+                } finally {
+                    touch.recycle()
+                }
+            }
+            SystemClock.sleep(480)
+            return
+        }
+        error("Cannot activate $label")
+    }
+
+    private fun importFixture(afterUpgrade: Boolean) {
+        if (afterUpgrade) {
+            find(name)
+            tap("设置")
+        } else find("连接第一台服务器")
+        val file = "loom" + System.nanoTime() % 10000000 + ".servers"
+        val values =
+            ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, file)
+                put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+            }
+        val resolver = instrumentation.targetContext.contentResolver
+        val uri = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
+        instrumentation.context.assets.open("isolated.servers").use { input ->
+            checkNotNull(resolver.openOutputStream(uri)).use { input.copyTo(it) }
+        }
+        tap("导入桌面连接包")
+        tap("选择 .servers 文件")
+        tap(file, picker = true)
+        find("已选择文件 · 更换")
+        fill("连接包口令", " 手机互通 Synthetic 2026 ")
+        tap("解密并预览")
+        tap("已核对并信任所选主机指纹")
+        tap("导入所选 8 台")
+    }
+
+    private fun checkDirect(afterUpgrade: Boolean) {
+        if (afterUpgrade) tap("实验组")
+        find("demo@127.0.0.1:34227")
+        tap(if (afterUpgrade) "检查本组" else "检查全部")
+        find("磁盘超限")
+        tap("edge-01")
+        find("demo@127.0.0.1:34227")
+        tap("文件")
+        find("service.log")
+        tap("关闭文件管理器")
+        tap("SSH 终端")
+        find("SSH 已连接 · 长按选中，拖动调整范围")
+        tap("输入命令")
+        fill("命令或中文文本", "隔离测试甲\n隔离测试乙")
+        tap("填入终端")
+        tap("确认粘贴")
+        tap("选行")
+        tap("复制")
+        tap("关闭 SSH")
+        tap("断开")
+        find("还没有终端会话")
+        // Clipboard reads require focus. Bring the instrumentation's own
+        // debug activity back, then compare only the synthetic PTY text.
+        tap("服务器")
+        find(if (afterUpgrade) "检查本组" else "检查全部")
+        check(
+            instrumentation.uiAutomation.performGlobalAction(
+                AccessibilityService.GLOBAL_ACTION_BACK
+            )
+        )
+        val app = instrumentation.targetContext
+        val until = SystemClock.elapsedRealtime() + 5000
+        while (SystemClock.elapsedRealtime() < until) {
+            if (instrumentation.uiAutomation.rootInActiveWindow?.packageName == app.packageName) {
+                val clip = app.getSystemService(ClipboardManager::class.java).primaryClip
+                if (
+                    clip?.description?.label == "SSH" &&
+                        clip.getItemAt(0).text?.contains("隔离测试乙") == true
+                )
+                    return
+            }
+            SystemClock.sleep(180)
+        }
+        error("Signed terminal clipboard round trip failed")
+    }
+
+    private fun fill(label: String, value: String) {
+        var n: AccessibilityNodeInfo? = find(label)
+        while (n != null) {
+            val field = nodes(n).firstOrNull { it.isEditable }
+            if (field != null) {
+                check(
+                    field.performAction(
+                        AccessibilityNodeInfo.ACTION_SET_TEXT,
+                        Bundle().apply {
+                            putCharSequence(
+                                AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                                value,
+                            )
+                        },
+                    )
+                )
+                SystemClock.sleep(200)
+                return
+            }
+            n = n.parent
+        }
+        error("Cannot fill $label")
+    }
+
+    private fun answerPermission(allow: Boolean) {
+        val end = SystemClock.elapsedRealtime() + 6500
+        val controllers =
+            setOf("com.android.permissioncontroller", "com.google.android.permissioncontroller")
+        val button = if (allow) "permission_allow_button" else "permission_deny_button"
+        while (SystemClock.elapsedRealtime() < end) {
+            val root = instrumentation.uiAutomation.rootInActiveWindow
+            if (root != null && root.packageName.toString() in controllers) {
+                val controls = nodes(root)
+                if (
+                    controls.any {
+                        it.text?.contains("NodeTern") == true || it.text?.contains("巡燕") == true
+                    }
+                ) {
+                    val control = controls.firstOrNull {
+                        it.viewIdResourceName?.endsWith(":id/$button") == true
+                    }
+                    if (
+                        control != null &&
+                            control.isEnabled &&
+                            control.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                    ) {
+                        SystemClock.sleep(550)
+                        return
+                    }
+                }
+            }
+            SystemClock.sleep(180)
+        }
+        error("No NodeTern permission request for $button")
+    }
+
+    // Dedicated API 37 simulators only, before any system permission decision.
+    private fun checkPermissions(allowNetwork: Boolean) {
+        check(Build.VERSION.SDK_INT >= 37)
+        find("demo@127.0.0.1:34227")
+        tap("设置")
+        tap("允许访问局域网")
+        answerPermission(allowNetwork)
+        find(if (allowNetwork) "局域网连接权限已授予" else "前往应用权限设置")
+        tap("告警")
+        tap("配对桌面通知")
+        tap("允许通知")
+        answerPermission(false)
+        find("通知未授权时仍可在应用内查看记录。")
+        tap("返回")
+        tap("直接检查服务器")
+        find("检查全部")
+    }
+
+    // Run draftSave, reinstall the same signed APK to end its process, then
+    // run draftRead. No remote write is approved in either phase.
+    private fun checkDraft(read: Boolean) {
+        find("demo@127.0.0.1:34227")
+        tap("edge-01")
+        find("demo@127.0.0.1:34227")
+        tap("文件")
+        find("service.log")
+        tap("新建文本")
+        val filename = "loom-beta2-draft-check.ini"
+        val contents = "sample=42"
+        if (!read) {
+            fill("名称", filename)
+            fill("UTF-8 文本", contents)
+            tap("本机加密草稿")
+            find("本机已加密 · 9 B")
+        } else {
+            tap("恢复草稿")
+            tap(filename)
+            find(contents)
+            tap("载入本机草稿")
+            find("已载入本机草稿 · 尚未写入远端")
+            tap("核对变更")
+            find("确认新建文本")
+            find(contents)
+            tap("返回修改")
+        }
+    }
+
+    @Test
+    fun firstInstallAndUpdate() {
+        val mode = InstrumentationRegistry.getArguments().getString("loomRelease")
+        Assume.assumeTrue(
+            mode in
+                setOf(
+                    "seed",
+                    "upgrade",
+                    "fresh",
+                    "brand",
+                    "direct",
+                    "resume",
+                    "afterUpgrade",
+                    "deny",
+                    "lan",
+                    "assistant",
+                    "translated",
+                    "draftSave",
+                    "draftRead",
+                )
+        )
+        check(BuildConfig.DEBUG && Build.MODEL.contains("sdk", ignoreCase = true))
+        val scenario = ActivityScenario.launch(MainActivity::class.java)
+        try {
+            scenario.onActivity {
+                it.startActivity(
+                    Intent(Intent.ACTION_MAIN)
+                        .addCategory(Intent.CATEGORY_LAUNCHER)
+                        .setComponent(ComponentName(release, "$release.MainActivity"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                )
+            }
+            if (mode == "deny" || mode == "lan") {
+                checkPermissions(mode == "lan")
+                return
+            }
+            if (mode == "draftSave" || mode == "draftRead") {
+                checkDraft(mode == "draftRead")
+                return
+            }
+            if (mode == "translated") {
+                find("请安装通用版")
+                find("关闭")
+                return
+            }
+            if (mode == "assistant") {
+                tap("助手")
+                find("Core ${BuildConfig.CODEX_VERSION} · 已就绪")
+                find("使用 ChatGPT 登录")
+                tap("使用 API Key")
+                find("OpenAI API Key")
+                return
+            }
+            if (mode == "fresh" || mode == "brand") {
+                find("NodeTern")
+                find("巡燕")
+                if (mode == "fresh") find("连接第一台服务器")
+                tap("设置")
+                find("NodeTern · ${BuildConfig.VERSION_NAME}")
+                return
+            }
+            if (mode in setOf("direct", "resume", "afterUpgrade")) {
+                if (mode != "resume") importFixture(mode == "afterUpgrade")
+                checkDirect(mode == "afterUpgrade")
+                return
+            }
+            if (mode == "seed") {
+                find("连接第一台服务器")
+                tap("手动添加服务器")
+                fill("名称", name)
+                fill("主机地址", "127.0.0.1")
+                fill("SSH 用户名", "demo")
+                tap("生成密钥")
+                find("复制公钥")
+                tap("保存")
+                find(name)
+            } else {
+                tap(name)
+                tap("编辑连接")
+                find("已保存设备加密的私钥")
+                tap("查看公钥")
+                find("复制公钥")
+            }
+        } finally {
+            scenario.close()
+        }
+    }
+}

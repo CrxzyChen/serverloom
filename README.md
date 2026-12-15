@@ -1,16 +1,20 @@
-# ServerLoom
+# NodeTern · 巡燕
 
-**A desktop workspace for AI-assisted server operations.**
+![NodeTern logo, Windows and Android icons](docs/images/nodetern-brand.png)
 
-ServerLoom brings your server inventory, SSH terminals, SFTP files, resource monitoring and a Codex-powered Copilot into one Electron + Vue 3 app. The Windows x64 release is **[0.11.0-beta.1](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.1)**. See the [Beta release notes / 公测说明](docs/beta.1.md) for upgrade steps and test coverage.
+**Manage servers, work over SSH and SFTP, and investigate alerts on Windows and Android.**
 
-> This public Beta is unsigned. Start with a non-production server. Remote commands run with the permissions of your SSH account. ServerLoom is an independent project and has no affiliation with OpenAI.
+[Download Beta.2 for Windows and Android / 下载 Windows 和 Android 公测版](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.2)
 
-![ServerLoom Scheduler with synthetic demo data](docs/images/scheduler.png)
+NodeTern was previously called ServerLoom. The new name starts with Windows x64 `0.11.0-beta.2` and Android `0.1.0-beta.2` build 103. Both keep the existing application identities, saved connections and pairing formats. See the [logo and upgrade guide / 品牌与升级说明](docs/brand.md).
 
-## Download
+> The Windows Beta is unsigned. Start with a non-production server. Remote commands run with the permissions of your SSH account. NodeTern is an independent project and has no affiliation with OpenAI.
 
-Download the Windows installer (recommended for in-app updates) or portable ZIP from [Releases](https://github.com/CrxzyChen/serverloom/releases). For the portable edition, extract the **entire archive**, then run `ServerLoom.exe`; do not move the executable away from its resources folder.
+**Android 0.1.0-beta.2** supports Android 10+ on arm64 and x86-64. It runs Codex Core 0.177.4 on the phone, with online inference, scoped server diagnostics and individual approval for SSH commands. You can schedule checks on the phone, follow logs, edit remote text with a backup and use multiple SSH sessions while the PC is off. Windows alert forwarding is optional. See the [Android guide / 安卓试用说明](docs/android-beta.2.md), [desktop feature comparison](docs/roadmap.md) and [build and test instructions](android/README.md).
+
+## Windows download
+
+Download the installer for in-app updates or choose a portable ZIP from [Releases](https://github.com/CrxzyChen/serverloom/releases). Extract the **entire archive** and open `NodeTern.exe`. The previous [ServerLoom 0.11.0-beta.1 release](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.1) uses `ServerLoom.exe`. Its [release notes](docs/beta.1.md) describe that build.
 
 The development build bundles the public [Codex 0.177.4](https://github.com/openai/codex/releases/tag/rust-v0.177.4) runtime. Sign in with your own supported account. Model access and usage limits depend on that account. The bundle contains no accounts, credentials, API keys or server connections.
 
@@ -23,7 +27,7 @@ The development build bundles the public [Codex 0.177.4](https://github.com/open
 - **多服务器巡检** checks a group on demand, ranks collector errors and stale samples, and lets you retry failed checks. The group check needs no Codex sign-in.
 - **资源阈值** lets you set separate alert and recovery thresholds per plan for CPU, memory, disk usage and inbound and outbound traffic rates. Collector `0.1.0-alpha.4` supports snapshots. Version `0.1.0-alpha.5` also records CPU, memory and per-mount disk usage history alongside network traffic. Existing plans keep their current coverage until you opt in. [Threshold settings](docs/workspace.md#自定义资源告警).
 - Review an incident in **告警记录 → 复盘**. Acknowledge it, mute notifications temporarily by host or rule, inspect the original time window or preview a read-only AI request. Local diagnostic exports also require an explicit preview and save.
-- **定时巡检** runs opt-in, read-only checks on selected servers while ServerLoom is open or in the tray. It groups new alerts and recoveries into local notifications and keeps the last 200 events. No Codex login is required. [Setup and alert rules](docs/workspace.md#定时巡检和后台通知).
+- **定时巡检** runs opt-in, read-only checks on selected servers while NodeTern is open or in the tray. It groups new alerts and recoveries into local notifications and keeps the last 200 events. No Codex login is required. [Setup and alert rules](docs/workspace.md#定时巡检和后台通知).
 - **对照系统指标** aligns load and memory with the selected network history. Review the exact summary before requesting an isolated AI diagnosis. See the [Chinese operations guide](docs/workspace.md) for thresholds, data sharing and limitations.
 - Open independent terminals on the same host, search scrollback with **Ctrl+Shift+F** and check OpenSSH, the interactive shell and SFTP separately in **分项诊断**.
 - In an SSH terminal, select a command or output and press **Ctrl+C**, **Ctrl+Shift+C** or **Ctrl+Insert**. You can also right-click the selection or use **复制选区**. With no selection, **Ctrl+C** still interrupts the remote command.
@@ -41,7 +45,7 @@ The development build bundles the public [Codex 0.177.4](https://github.com/open
 
 ## Quick start / 快速开始
 
-1. Start ServerLoom. Sign in to Codex when you want AI assistance.
+1. Start NodeTern. Sign in to Codex when you want AI assistance.
 2. Add a server, for example `demo-server`, `192.0.2.10`, SSH user `admin`. Replace these documentation values with your own connection details.
 3. Choose an SSH Agent or select your private key locally. Private key bytes are not sent to the model. In the overview, open **分项诊断 → 核对主机指纹**. Match the full SHA256 fingerprint against your provider or administrator's trusted record.
 4. Click the server to open its overview; use its menu for SSH, files or bandwidth. Ask Copilot to perform work within the intended scope.
@@ -91,7 +95,7 @@ Live integration scripts under `scripts/` are opt-in. They may use your account 
 ## Privacy and security
 
 - Local account authentication, server inventory, private keys, attachments, run history and exports are **not part of this repository or release**.
-- Application data lives in your OS application-data directory under `serverloom` and is separate from the portable installation. ServerLoom does not silently import another application's login data.
+- Application data lives in your OS application-data directory under `serverloom` and is separate from the portable installation. NodeTern does not silently import another application's login data.
 - Prompts, selected attachments and tool results may be sent to your model provider. Do not paste secrets into chat.
 - General manual `servers_exec` can change remote systems. A local read-only sandbox does not sandbox a remote SSH account. Use restricted server accounts and review requested changes.
 - Host-key verification is strict. Scheduled arbitrary commands require approval; fixed read-only tasks reject them. Interrupting SSH does not guarantee remote-process termination or rollback.
@@ -102,4 +106,4 @@ See [SECURITY.md](SECURITY.md) for reporting guidance and [Beta validation](docs
 
 ## License
 
-ServerLoom is MIT licensed. Codex is distributed separately under its upstream Apache-2.0 license. Electron and other dependencies retain their own licenses; copies/notices are included in `resources/third-party` and the portable distribution. No ownership of third-party components is claimed.
+NodeTern is MIT licensed. Codex is distributed separately under its upstream Apache-2.0 license. Electron and other dependencies retain their own licenses; copies/notices are included in `resources/third-party` and the portable distribution. No ownership of third-party components is claimed.

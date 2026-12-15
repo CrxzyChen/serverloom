@@ -1,7 +1,7 @@
 import {_electron as electron} from 'playwright'
 import {resolve} from 'node:path'
 import assert from 'node:assert/strict'
-const app=await electron.launch({executablePath:resolve('release-alpha/win-unpacked/ServerLoom.exe')})
+const app=await electron.launch({executablePath:resolve('release-update/win-unpacked/NodeTern.exe')})
 try{
  await app.firstWindow()
  const output=await app.evaluate(async({app})=>{

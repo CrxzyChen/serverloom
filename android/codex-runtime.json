@@ -1,0 +1,26 @@
+{
+  "version": "0.177.4",
+  "catalogSHA256": "64d913c365e4aeceadf0e7325df540e98b3bf926237c77e2304c54c03685fcac",
+  "source": "https://packages.termux.dev/apt/termux-main/",
+  "indexSignature": "CC72CF8BA7DBFA0182877D045A897D96E57CF20C",
+  "targets": {
+    "arm64-v8a": {
+      "codex": ["pool/main/c/codex/codex_0.177.4-1_aarch64.deb", "d16cb790993dcdd7989a13d0895625eea2e934bb69e0ac0a8d04bbd50bd4ddec"],
+      "openssl": ["pool/main/o/openssl/openssl_1:4.1.1_aarch64.deb", "7fc9cc8ce4e8212cabb70d782dbfdebffab1a42a5f9aee15b706be19e51a5368"],
+      "outputs": {
+        "libcodex.so": "5eab4d291d6e7034704dafa43bf5bfcffef4907f01614d97807722a9f11b0c80",
+        "libslssl.so": "818850fbef098a600e7b63910f65cddcddfb3a1c065abee236688c289d441875",
+        "libslcrypto.so": "08ba622ba099382d75df656030d0e46484e33d8339e7a87ce0aa1f334e804faf"
+      }
+    },
+    "x86_64": {
+      "codex": ["pool/main/c/codex/codex_0.177.4-1_x86_64.deb", "7db5be92f332b2bff3958657b0eb271370fc4dd19f97e3fe98532e311281c42f"],
+      "openssl": ["pool/main/o/openssl/openssl_1:4.1.1_x86_64.deb", "df37942cf8c626a925392607e920c1ba4e2afd6ff7a38c9b601bbce30c4e240c"],
+      "outputs": {
+        "libcodex.so": "75966bf4df5f39e4b44f7217b9939c810be1ddc9e188ab8d2dc2f72550d5f12d",
+        "libslssl.so": "9f773201517b4da153c401d649bcaac0bf546c5b5198adedf920fb936b55c03c",
+        "libslcrypto.so": "3efdb9e6185355aca6424fb5a6791c52233d53bb5c33905e911eff2a1baece70"
+      }
+    }
+  }
+}

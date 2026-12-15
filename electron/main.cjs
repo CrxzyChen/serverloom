@@ -1,6 +1,6 @@
 const { app, BrowserWindow, ipcMain, shell, dialog, clipboard, Tray, Menu, Notification, powerMonitor, net } = require('electron')
 const { Updates } = require('./updates.cjs')
-const { existsSync } = require('node:fs')
+const { appId, configureProfile, installedDesktop, migrateLoginItem } = require('./identity.cjs')
 const { readFile } = require('node:fs/promises')
 const { join } = require('node:path')
 const { Runtime } = require('./runtime.cjs')
@@ -59,7 +59,7 @@ function finishFileJobs(action) {
   }
   return false
 }
-if (process.env.SERVERS_TEST_DATA && !app.isPackaged) app.setPath('userData', process.env.SERVERS_TEST_DATA)
+configureProfile(app)
 function handle(channel, fn) {
   ipcMain.handle(channel, async (event, ...args) => {
     if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) throw new Error('Untrusted IPC sender')
@@ -75,7 +75,7 @@ const primaryInstance = app.requestSingleInstanceLock()
 if (!primaryInstance) app.quit()
 app.on('second-instance', () => { window?.show(); window?.restore(); window?.focus() })
 if (primaryInstance) app.whenReady().then(async () => {
-  if (app.isPackaged && process.platform === 'win32') app.setAppUserModelId('dev.serverloom.desktop')
+  if (app.isPackaged && process.platform === 'win32') app.setAppUserModelId(appId)
   const directory = app.isPackaged ? join(process.resourcesPath, 'runtime') : join(__dirname, '../resources/runtime')
   const runtimeVersion = await readFile(join(directory, 'manifest.json'), 'utf8')
     .then(text => JSON.parse(text).version)
@@ -92,7 +92,7 @@ if (primaryInstance) app.whenReady().then(async () => {
         inspectionWatch?.notificationFailed?'failed':'available'}
     return {data,info}
   },()=>dialog.showSaveDialog(window,{
-    title:'另存本机诊断摘要',defaultPath:'serverloom-diagnostics-'+Date.now()+'.json',
+    title:'另存本机诊断摘要',defaultPath:'NodeTern-diagnostics-'+Date.now()+'.json',
     filters:[{name:'JSON',extensions:['json']}]
   }))
   handle('support:preview',()=>report.preview())
@@ -102,7 +102,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     openWindow: () => {
       recoveryMode = true
       window = new BrowserWindow({ width:810,height:720,minWidth:520,minHeight:480,
-        backgroundColor:'#0D1118',title:'ServerLoom · 本机恢复',autoHideMenuBar:true,
+        backgroundColor:'#0D1118',title:'NodeTern · 本机恢复',autoHideMenuBar:true,
         webPreferences:{ preload:join(__dirname,'preload.cjs'),contextIsolation:true,nodeIntegration:false,sandbox:true } })
       window.webContents.setWindowOpenHandler(()=>({action:'deny'}))
       window.webContents.on('will-navigate',e=>e.preventDefault())
@@ -178,7 +178,7 @@ if (primaryInstance) app.whenReady().then(async () => {
         const rules = [...new Set(items.map(e => watchRules[e.rule]))]
         lines.push(title + ' ' + items.length + ' 项 · ' + rules.join('、'))
       }
-      const notice = new Notification({ title: 'ServerLoom · 定时巡检', body: lines.join('\n') })
+      const notice = new Notification({ title: 'NodeTern · 定时巡检', body: lines.join('\n') })
       notice.once('click', () => openWatches(true))
       notice.once('failed', failed)
       notice.show()
@@ -313,7 +313,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   handle('server:moveGroup', value => store.upsertServer({ id: value.id, groupId: value.groupId }))
   handle('migration:select', async path => {
     if (path !== undefined && (typeof path !== 'string' || !path.toLowerCase().endsWith('.servers'))) throw new Error('请选择 .servers 连接包')
-    if (!path) { const result = await dialog.showOpenDialog(window, { title: '导入设备连接包', filters: [{ name: 'ServerLoom 加密连接包', extensions: ['servers'] }], properties: ['openFile'] }); if (result.canceled) return null; path = result.filePaths[0] }
+    if (!path) { const result = await dialog.showOpenDialog(window, { title: '导入设备连接包', filters: [{ name: 'NodeTern 加密连接包', extensions: ['servers'] }], properties: ['openFile'] }); if (result.canceled) return null; path = result.filePaths[0] }
     return migrationJob(() => migration.stage(path))
   })
   handle('migration:preview', value => migrationJob(() => migration.preview(value.token, value.passphrase)))
@@ -321,7 +321,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   handle('migration:discard', token => migration.discard(token))
   handle('migration:export', value => migrationJob(async () => {
     const bytes = await migration.export(value.ids, value.passphrase, value.includeKeys, value.includeNotes)
-    const result = await dialog.showSaveDialog(window, { title: '迁移到我的设备', defaultPath: 'my-servers.servers', filters: [{ name: 'ServerLoom 加密连接包', extensions: ['servers'] }] })
+    const result = await dialog.showSaveDialog(window, { title: '迁移到我的设备', defaultPath: 'my-servers.servers', filters: [{ name: 'NodeTern 加密连接包', extensions: ['servers'] }] })
     if (result.canceled) return { canceled: true }
     await require('node:fs/promises').writeFile(result.filePath, bytes, { mode: 0o600 })
     await store.record({ kind: 'server', title: '导出加密连接包', detail: `${value.ids.length} 台服务器` })
@@ -467,8 +467,12 @@ if (primaryInstance) app.whenReady().then(async () => {
       return { threadId, turnId: result.turn.id, settings }
     } finally { sending = false }
   }
-  scheduler = new Scheduler(store, createExecutor(runtime, submit, store), () => { window?.webContents.send('runtime:event', {method:'scheduler/changed',params:{}}); void updateTray() }, (run,title,body) => { if (Notification.isSupported()) { const notification = new Notification({title:`ServerLoom · ${title}`,body}); notification.on('click',()=>{window?.show();window?.focus();window?.webContents.send('runtime:event',{method:'scheduler/openRun',params:{run}})}); notification.show() } })
-  const installed = app.isPackaged && process.platform === 'win32' && existsSync(join(require('node:path').dirname(app.getPath('exe')), 'Uninstall ServerLoom.exe'))
+  scheduler = new Scheduler(store, createExecutor(runtime, submit, store), () => { window?.webContents.send('runtime:event', {method:'scheduler/changed',params:{}}); void updateTray() }, (run,title,body) => { if (Notification.isSupported()) { const notification = new Notification({title:`NodeTern · ${title}`,body}); notification.on('click',()=>{window?.show();window?.focus();window?.webContents.send('runtime:event',{method:'scheduler/openRun',params:{run}})}); notification.show() } })
+  const installed = installedDesktop(app)
+  if (installed) {
+    try { migrateLoginItem(app, (await store.read()).desktop) }
+    catch { console.warn('登录启动项未能迁移，请在设置中核对。') }
+  }
   const autoUpdater = installed ? require('electron-updater').autoUpdater : null
   updates = new Updates({ version: app.getVersion(), installed, updater: autoUpdater, store,
     fetch: (...args) => require('electron').net.fetch(...args),
@@ -478,7 +482,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     resume: () => { inspectionWatch.resume('update'); return scheduler.resumeAfterUpdate() },
     confirm: async status => {
       const choice = await dialog.showMessageBox(window, { type: 'question', buttons: ['稍后', '完成后重启并更新'], defaultId: 0, cancelId: 0,
-        message: '安装更新需要重启 ServerLoom', detail: `等待当前任务与文件操作完成后重启。${status.sessions} 个 SSH / 文件连接将断开，排队任务将在重启后恢复。等待期间不接受新任务；可取消等待。` })
+        message: '安装更新需要重启 NodeTern', detail: `等待当前任务与文件操作完成后重启。${status.sessions} 个 SSH / 文件连接将断开，排队任务将在重启后恢复。等待期间不接受新任务；可取消等待。` })
       return choice.response === 1
     },
     install: async () => {
@@ -529,7 +533,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     const snap = await scheduler.snapshot().catch(() => null)
     if (!tray || quitting || revision !== trayRevision) return
     if (!snap) {
-      tray.setToolTip('ServerLoom · 暂时无法读取任务和巡检状态')
+      tray.setToolTip('NodeTern · 暂时无法读取任务和巡检状态')
       return
     }
     const current = snap.runs.find(r => r.id === snap.current)
@@ -539,14 +543,14 @@ if (primaryInstance) app.whenReady().then(async () => {
     const summary = ['定时巡检', state, stats.open + ' 项未恢复']
     if (stats.invalid) summary.push(stats.invalid + ' 台待确认')
     if (stats.unread) summary.push(stats.unread + ' 条未读')
-    tray.setToolTip('ServerLoom · ' + (stats.enabled || stats.open || stats.unread || stats.invalid ? summary.join(' · ') : current?.name || '后台运行'))
+    tray.setToolTip('NodeTern · ' + (stats.enabled || stats.open || stats.unread || stats.invalid ? summary.join(' · ') : current?.name || '后台运行'))
     tray.setContextMenu(Menu.buildFromTemplate([
-      { label: '打开 ServerLoom', click: () => { window?.show(); window?.focus() } },
+      { label: '打开 NodeTern', click: () => { window?.show(); window?.focus() } },
       { label: summary.join(' · '), click: () => openWatches(stats.unread > 0) },
       { label: current ? '当前任务：' + current.name : '当前没有运行任务', enabled: false },
       { label: snap.paused ? '恢复任务和巡检调度' : '暂停任务和巡检调度', click: () => scheduler.pause(!snap.paused) },
       { type: 'separator' },
-      { label: '退出 ServerLoom', click: () => requestQuit() }
+      { label: '退出 NodeTern', click: () => requestQuit() }
     ]))
   }
   handle('runtime:interrupt', async () => { runtime.cancelTools(); if (active) await runtime.request('turn/interrupt', active) })
@@ -566,7 +570,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     await record({ kind: 'approval', title: '操作审批', detail: value.decision })
   })
   function createWindow() {
-    window = new BrowserWindow({ show: !process.argv.includes('--hidden'), width: 1360, height: 900, minWidth: 880, minHeight: 640, frame: false, resizable: true, backgroundColor: '#0D1118', title: 'ServerLoom', icon: join(__dirname, '../resources/branding/servers.ico'), webPreferences: { preload: join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } })
+    window = new BrowserWindow({ show: !process.argv.includes('--hidden'), width: 1360, height: 900, minWidth: 880, minHeight: 640, frame: false, resizable: true, backgroundColor: '#0D1118', title: 'NodeTern · 巡燕', icon: join(__dirname, '../resources/branding/servers.ico'), webPreferences: { preload: join(__dirname, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true } })
     const publishWindowState = () => window?.webContents.send('runtime:event', { method: 'window/state', params: windowState() })
     for (const event of ['maximize', 'unmaximize', 'focus', 'blur', 'restore', 'enter-full-screen', 'leave-full-screen']) window.on(event, publishWindowState)
     window.setMenuBarVisibility(false)

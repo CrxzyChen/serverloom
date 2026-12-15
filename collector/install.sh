@@ -18,7 +18,7 @@ chmod 755 "$stage/collector"
 base=/usr/local/lib/serverloom-collector
 config=/etc/serverloom-collector
 unit=/etc/systemd/system/serverloom-collector.service
-if [ -e "$base/collector" ] && [ ! -f "$config/managed" ]; then echo 'Existing installation lacks ServerLoom ownership marker; manual review required' >&2; exit 1; fi
+if [ -e "$base/collector" ] && [ ! -f "$config/managed" ]; then echo 'Existing installation lacks NodeTern ownership marker; manual review required' >&2; exit 1; fi
 getent group serverloom-monitor >/dev/null || groupadd --system serverloom-monitor
 getent passwd serverloom-collector >/dev/null || useradd --system --gid serverloom-monitor --home-dir /var/lib/serverloom-collector --shell /usr/sbin/nologin serverloom-collector
 usermod -a -G serverloom-monitor "$reader"
@@ -68,7 +68,7 @@ for name in metrics.sqlite metrics.sqlite-wal metrics.sqlite-shm; do
 done
 cat > "$unit" <<'UNIT'
 [Unit]
-Description=ServerLoom modular monitoring collector
+Description=NodeTern modular monitoring collector
 After=network.target
 
 [Service]
