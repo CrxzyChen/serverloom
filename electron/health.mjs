@@ -40,7 +40,8 @@ export function classifyStatus(status, now = Math.floor(Date.now() / 1000)) {
     return result('fault', reasons.join('，'))
   }
   if (!sample && (sample === 0 || sample == null)) return result('empty', '尚无成功采样，稍后重新检查')
-  if (!lastSample || lastSample > now + 5) return result('clock', '采样时间无效或来自未来，请核对两端时钟')
+  if (!lastSample) return result('clock', '采样时间无效，请核对两端时钟')
+  if (lastSample > now + 5) return result('clock', `最新采样时间比本机时间晚 ${Math.round(lastSample - now)} 秒，请核对本机和服务器的时间同步`)
   if (!interval || !Array.isArray(expected) || !expected.length || expected.some(key => modules[key]?.available !== true)) {
     return result('unknown', '缺少采集间隔或已启用模块的状态')
   }

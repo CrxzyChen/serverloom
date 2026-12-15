@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -221,7 +222,9 @@ func run() error {
 		}
 		defer c.Close()
 		c.SetDeadline(time.Now().Add(12 * time.Second))
-		if _, e = c.Write(append(input, '\n')); e != nil {
+		// The daemon reads a single JSON value. An unread delimiter at a
+		// decoder buffer boundary can make Linux reset the socket on close.
+		if _, e = c.Write(bytes.TrimSpace(input)); e != nil {
 			return e
 		}
 		output, e := io.ReadAll(io.LimitReader(bufio.NewReader(c), 262145))

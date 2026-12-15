@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-const Version = "0.1.0-alpha.5"
+const Version = "0.1.0-alpha.6"
 const Protocol = 1
 const Schema = 2
 

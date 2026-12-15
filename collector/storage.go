@@ -288,21 +288,53 @@ func (s *Storage) history(q Query) (any, error) {
 	}, rows.Err()
 }
 func (s *Storage) catalog() (any, error) {
-	rows, e := s.DB.Query("SELECT name,entity,unit,kind,MIN(time),MAX(time) FROM points GROUP BY name,entity,unit,kind ORDER BY name,entity")
-	if e != nil {
-		return nil, e
+	// A series has a fixed unit and kind. Walk each series/tier once using
+	// points_lookup instead of sorting every retained row under the service lock.
+	// Seek past the last timestamp too: a strict comparison on the three
+	// leading columns alone can still scan every equal key in the tier.
+	tx, err := s.DB.Begin()
+	if err != nil {
+		return nil, err
 	}
-	defer rows.Close()
+	defer tx.Rollback()
+	next, err := tx.Prepare(`SELECT name,entity,resolution,time,unit,kind FROM points INDEXED BY points_lookup
+		WHERE (name,entity,resolution,time) > (?,?,?,?)
+		ORDER BY name,entity,resolution,time LIMIT 1`)
+	if err != nil {
+		return nil, err
+	}
+	defer next.Close()
+	end, err := tx.Prepare(`SELECT time FROM points INDEXED BY points_lookup WHERE name=? AND entity=? AND resolution=? ORDER BY time DESC LIMIT 1`)
+	if err != nil {
+		return nil, err
+	}
+	defer end.Close()
+
 	out := []map[string]any{}
-	for rows.Next() {
-		var name, entity, unit, kind string
-		var first, last int64
-		if e = rows.Scan(&name, &entity, &unit, &kind, &first, &last); e != nil {
-			return nil, e
+	var name, entity, unit, kind string
+	var resolution, last int64
+	for {
+		var first int64
+		err := next.QueryRow(name, entity, resolution, last).Scan(&name, &entity, &resolution, &first, &unit, &kind)
+		if errors.Is(err, sql.ErrNoRows) {
+			return out, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := end.QueryRow(name, entity, resolution).Scan(&last); err != nil {
+			return nil, err
+		}
+		if len(out) > 0 {
+			item := out[len(out)-1]
+			if item["name"] == name && item["entity"] == entity && item["unit"] == unit && item["kind"] == kind {
+				item["first"] = min(item["first"].(int64), first)
+				item["last"] = max(item["last"].(int64), last)
+				continue
+			}
 		}
 		out = append(out, map[string]any{"name": name, "entity": entity, "unit": unit, "kind": kind, "first": first, "last": last})
 	}
-	return out, rows.Err()
 }
 func ensureData(path string) error {
 	if !filepath.IsAbs(path) {

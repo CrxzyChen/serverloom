@@ -259,7 +259,7 @@ class Workbench {
     return new Promise((resolve, reject) => {
       let stream, settled = false, bytes = 0, stdout = '', stderr = ''
       const finish = (error, value) => { if (settled) return; settled = true; clearTimeout(timer); stream?.close(); error ? reject(error) : resolve(value) }
-      const timer = setTimeout(() => finish(new Error('SSH 查询超时；远端后台采集不受影响')), timeoutMs)
+      const timer = setTimeout(() => finish(Object.assign(new Error('SSH 查询超时；远端后台采集不受影响'), { code: 'SSH_COMMAND_TIMEOUT' })), timeoutMs)
       client.exec(command, (error, channel) => {
         if (error) return finish(error)
         stream = channel

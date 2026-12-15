@@ -69,6 +69,20 @@ try:
         assert series['points'] and all(0 <= p['value'] <= 100 and p['coverageSeconds'] == 0 for p in series['points'])
     assert not any(m['entity'].startswith('/') for m in catalog if m['name'] == 'filesystem.used_percent')
     print('PASS committed CPU, memory and per-mount disk histories without raw mount paths')
+    # Mirror the exact compact request sent by the desktop. The memory query
+    # with two ten-digit timestamps is 128 bytes before any trailing newline.
+    memory = {'protocol': 1, 'op': 'history', 'metric': 'system.memory_percent', 'entity': 'host',
+              'from': second['lastSample'] - 3600, 'to': second['lastSample'] + 1, 'maxPoints': 300}
+    compact = json.dumps(memory, separators=(',', ':'))
+    assert len(compact) == 128
+    for padding in [0, 1, 127, 128, 383, 384, 385]:
+        payload = compact[:-1] + ' ' * padding + '}'
+        for ending in ['', '\r\n']:
+            proc = subprocess.run([binary, 'query', '--socket', str(sock)], input=payload+ending,
+                                  text=True, capture_output=True, timeout=15, check=True)
+            reply = json.loads(proc.stdout)
+            assert reply['ok'] and reply['data']['points'] and reply['data']['metric'] == memory['metric']
+    print('PASS compact memory history, decoder boundary lengths and trailing whitespace')
     nic = next(m['entity'] for m in catalog if m['name'] == 'network.rx_bytes')
     history = query('history', **{'from': first['startedAt']-10, 'to': int(time.time())+1, 'metric': 'network.rx_bytes', 'entity': nic, 'maxPoints': 100})['data']
     assert len(history['points']) >= 3

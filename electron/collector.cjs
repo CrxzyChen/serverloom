@@ -125,7 +125,13 @@ class Collector {
     const arch={x86_64:'amd64',aarch64:'arm64'}[env.arch];if(!arch)throw new Error('首版支持 Linux x64 / ARM64 和 systemd')
     if(!/^[a-zA-Z0-9_.-]+$/.test(env.user))throw new Error('当前登录用户名格式暂不支持自动部署')
     const sudo=env.uid===0?'':'sudo -n '
-    await this.command(s,`${sudo}true`)
+    if(sudo){
+     const permission=await this.workbench.command(s.id,'sudo -n true')
+     if(permission.code!==0){
+      const reason=/password is required|a terminal is required|no tty present/i.test(permission.stderr||'')?'sudo 要求在终端由本人验证':'未获得免交互 sudo 授权'
+      throw new Error(`SSH 已登录普通账户，${reason}。自动安装需要已有的管理员连接，尚未上传文件或修改服务。请勿在聊天中发送密码。`)
+     }
+    }
     const existing=await this.command(s,`if [ -x ${binary} ]; then ${binary} version; else printf '{}'; fi`)
     const previous=JSON.parse(existing)
     if(previous.version&&(!semver.valid(previous.version)||!semver.valid(manifest.version)||semver.gt(previous.version,manifest.version)))throw new Error('服务器采集器版本更新，不能使用此客户端降级')
@@ -144,11 +150,21 @@ class Collector {
     if(checksum[0]!==manifest.files[name]||checksum[1]!==manifest.files['install.sh']||checksum[2]!==expectedConfig)throw new Error('服务器上传校验失败')
     if (version) await this.workbench.verifyTarget(s.id)
     progress('安装系统服务并验证；失败时恢复旧程序和配置')
-    await this.command(s,`${sudo}sh ${quote(stage+'/install.sh')} ${quote(stage)} ${quote(env.user)}`,'',60000)
+    // Stopping a busy unit can consume the full 90 s systemd stop window.
+    // Leave the installer time for health checks and rollback on failure.
+    try {
+     await this.command(s,`${sudo}sh ${quote(stage+'/install.sh')} ${quote(stage)} ${quote(env.user)}`,'',240000)
+    } catch(error) {
+     if(error.code==='SSH_COMMAND_TIMEOUT')throw new Error('安装等待超时，远端结果尚未确认。请先刷新监控并核对服务和采集器版本，再决定是否重试。',{cause:error})
+     throw error
+    }
     return {installed:true}
    })
    progress('重新连接并验证监控查询权限')
    const status=await this.query(serverId,{op:'status'},version);if(!status.data?.lastSample)throw new Error(status.error||'服务已安装，但尚未验证首批采样；请重试查询')
+   if(status.data.version!==manifest.version||status.data.schema!==manifest.schema||status.data.protocol!==manifest.protocol)
+    throw new Error('运行中的采集器与本次安装版本不一致，请检查服务状态和回退结果。')
+   if(status.data.error)throw new Error('采集器已启动，但采样异常，请检查服务诊断。')
    progress('采集器已启用');return {...result,status}
   } finally {this.busy.delete(serverId)}
  }
