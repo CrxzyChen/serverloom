@@ -583,11 +583,12 @@ if (primaryInstance) app.whenReady().then(async () => {
   }
   tray = new Tray(join(__dirname, '../resources/branding/servers.ico'))
   tray.on('double-click',()=>{window?.show();window?.focus()})
+  // The first settings snapshot must contain persisted choices even during a slow runtime boot.
+  await updates.init()
   createWindow()
   await runtime.start().catch(error => runtime.status('error', error.message))
   await scheduler.init()
   await updateTray()
-  await updates.init()
   powerMonitor.on('resume',()=>scheduler.tick().catch(error=>runtime.status('error',error.message)))
   // Own runtime lifetime in the main process; renderer reloads must not spawn it again.
   // Runtime has started before recovery and schedule dispatch.

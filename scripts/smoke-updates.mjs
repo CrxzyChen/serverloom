@@ -1,8 +1,57 @@
 import {_electron as electron} from 'playwright'
-import {mkdir,mkdtemp,writeFile} from 'node:fs/promises'
+import {mkdir,mkdtemp,readFile,writeFile} from 'node:fs/promises'
 import {resolve} from 'node:path'
 import assert from 'node:assert/strict'
 await mkdir('artifacts',{recursive:true})
+// Open settings before the runtime is ready. Only startup is held here, so the
+// real IPC, renderer and persisted ledger must agree even on a slow machine.
+async function verifyEarlySettings(initial, expected) {
+ const profile = await mkdtemp(resolve('artifacts/update-startup-'))
+ const ledger = resolve(profile, 'servers.json')
+ await writeFile(ledger, JSON.stringify({ servers: [], groups: [], history: [], updates: initial }))
+ await writeFile(resolve(profile, 'package.json'), JSON.stringify({
+  name: 'update-startup-test', version: '0.11.0-beta.1', main: 'boot.cjs'
+ }))
+ await writeFile(resolve(profile, 'boot.cjs'), `
+  const { resolve } = require('node:path')
+  const { Runtime } = require(resolve('electron/runtime.cjs'))
+  const boot = Runtime.prototype.boot
+  Runtime.prototype.boot = async function () {
+   await new Promise(done => { global.finishTestBoot = done })
+   return boot.call(this)
+  }
+  require(resolve('electron/main.cjs'))
+ `)
+ const desktop = await electron.launch({ args: [profile], env: { ...process.env, SERVERS_TEST_DATA: profile, SERVERS_DEV: '0' } })
+ try {
+  const page = await desktop.firstWindow()
+  page.setDefaultTimeout(10000)
+  await page.getByRole('button', { name: '软件更新', exact: true }).click()
+  const channel = page.getByLabel('更新通道', { exact: true })
+  const automatic = page.getByLabel('自动检查更新', { exact: true })
+  await page.locator('#software-updates select:enabled').waitFor()
+  assert.equal(await channel.inputValue(), initial.channel)
+  assert.equal(await automatic.isChecked(), initial.autoCheck)
+  if (expected.channel !== initial.channel) await channel.selectOption(expected.channel)
+  else await automatic.setChecked(expected.autoCheck)
+  const saved = await page.evaluate(async wanted => {
+   const deadline = Date.now() + 5000
+   do {
+    const { channel, autoCheck } = await window.servers.updateSnapshot()
+    if (channel === wanted.channel && autoCheck === wanted.autoCheck) return { channel, autoCheck }
+    await new Promise(done => setTimeout(done, 25))
+   } while (Date.now() < deadline)
+   throw new Error('Update preferences did not settle before runtime startup')
+  }, expected)
+  assert.deepEqual(saved, expected)
+  assert.deepEqual(JSON.parse(await readFile(ledger, 'utf8')).updates, expected)
+  await desktop.evaluate(() => global.finishTestBoot())
+ } finally { await desktop.close() }
+}
+await verifyEarlySettings({ channel: 'alpha', autoCheck: false }, { channel: 'stable', autoCheck: false })
+await verifyEarlySettings({ channel: 'stable', autoCheck: true }, { channel: 'stable', autoCheck: false })
+console.log('PASS Beta cold start preserves both settings while the runtime is still starting')
+
 const data=await mkdtemp(resolve('artifacts/update-ui-'))
 const app=await electron.launch({args:['.'],env:{...process.env,SERVERS_TEST_DATA:data,SERVERS_DEV:'0'}})
 try {

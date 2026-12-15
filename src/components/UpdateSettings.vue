@@ -3,13 +3,12 @@ import { computed } from 'vue'
 import MarkdownMessage from './MarkdownMessage.vue'
 const props = defineProps({ state: { type: Object, required: true } })
 const emit = defineEmits(['action'])
-const locked = computed(() => ['checking','downloading','ready','waiting','installing'].includes(props.state.phase))
-const checking = computed(() => ['checking','downloading','waiting','installing','ready'].includes(props.state.phase))
+const locked = computed(() => !props.state.version || ['checking','downloading','ready','waiting','installing'].includes(props.state.phase))
 function settings(key, value) { emit('action','updateSettings',{channel:props.state.channel,autoCheck:props.state.autoCheck,[key]:value}) }
 </script>
 <template>
   <section id="software-updates" class="update-settings" aria-labelledby="update-heading">
-    <div class="update-heading"><div><h3 id="update-heading">关于与更新</h3><p>ServerLoom {{state.version}} · {{state.installed?'安装版':'便携版 / 开发环境'}}</p></div><button :disabled="checking" @click="emit('action','checkUpdate')">{{state.phase==='checking'?'正在检查…':'检查更新'}}</button></div>
+    <div class="update-heading"><div><h3 id="update-heading">关于与更新</h3><p>ServerLoom {{state.version}} · {{state.installed?'安装版':'便携版 / 开发环境'}}</p></div><button :disabled="locked" @click="emit('action','checkUpdate')">{{state.phase==='checking'?'正在检查…':'检查更新'}}</button></div>
     <div class="update-preferences"><label>更新通道<select aria-label="更新通道" :value="state.channel" :disabled="locked" @change="settings('channel',$event.target.value)"><option value="stable">Stable · 稳定版</option><option value="beta">Beta · 公测版</option><option value="alpha">Alpha · 预览版</option></select></label><label class="update-check"><input type="checkbox" :checked="state.autoCheck" :disabled="locked" @change="settings('autoCheck',$event.target.checked)"/>自动检查更新</label></div>
     <p>{{state.channel==='beta'?'仅接收 Beta 和正式版，不接收后续 Alpha。':state.channel==='alpha'?'接收 Alpha、Beta 和正式版。':'仅接收正式版。'}}切换通道只检查更高版本。</p>
     <p v-if="!state.installed">便携版可查看新版本并下载；安装一次安装版后，即可在软件内升级。</p>

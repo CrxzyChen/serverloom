@@ -2,9 +2,9 @@
 
 **A desktop workspace for AI-assisted server operations.**
 
-ServerLoom brings your server inventory, SSH terminals, SFTP files, network monitoring and a Codex-powered Copilot into one Electron + Vue 3 app. The Windows x64 development build is **0.11.0-alpha.12**. Published downloads are listed separately in Releases.
+ServerLoom brings your server inventory, SSH terminals, SFTP files, resource monitoring and a Codex-powered Copilot into one Electron + Vue 3 app. The Windows x64 release is **[0.11.0-beta.1](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.1)**. See the [Beta release notes / 公测说明](docs/beta.1.md) for upgrade steps and test coverage.
 
-> Alpha software: start with a non-production server. Remote commands run with the permissions of your SSH account. This is an independent project, not an official OpenAI product.
+> This public Beta is unsigned. Start with a non-production server. Remote commands run with the permissions of your SSH account. ServerLoom is an independent project and has no affiliation with OpenAI.
 
 ![ServerLoom Scheduler with synthetic demo data](docs/images/scheduler.png)
 
@@ -53,9 +53,9 @@ The development build bundles the public [Codex 0.177.4](https://github.com/open
 
 ## Development
 
-The [proposed iteration plan / 下一步迭代提案](docs/roadmap.md) covers the local alpha.11 and alpha.12 milestones and remaining Beta acceptance checks.
+The [iteration plan / 下一步迭代提案](docs/roadmap.md) tracks Beta validation and remaining field tests.
 
-Requirements: Windows x64, Node.js 22.12+ (22.x) or a newer LTS, npm, Go (the collector module pins its toolchain), and network access for the public runtime and locked Go dependencies. The desktop alpha is tested on Windows; the collector targets Linux amd64/arm64 with systemd.
+Development requires Windows x64, Node.js 22.12+ (22.x) or a newer LTS, npm, Go (the collector module pins its toolchain), and network access for the public runtime and locked Go dependencies. The collector targets Linux amd64/arm64 with systemd.
 
 ```sh
 npm ci
@@ -91,14 +91,14 @@ Live integration scripts under `scripts/` are opt-in. They may use your account 
 ## Privacy and security
 
 - Local account authentication, server inventory, private keys, attachments, run history and exports are **not part of this repository or release**.
-- Application data lives in your OS application-data directory under `serverloom` and is separate from the portable installation. The alpha does not silently import another application's login data.
+- Application data lives in your OS application-data directory under `serverloom` and is separate from the portable installation. ServerLoom does not silently import another application's login data.
 - Prompts, selected attachments and tool results may be sent to your model provider. Do not paste secrets into chat.
 - General manual `servers_exec` can change remote systems. A local read-only sandbox does not sandbox a remote SSH account. Use restricted server accounts and review requested changes.
 - Host-key verification is strict. Scheduled arbitrary commands require approval; fixed read-only tasks reject them. Interrupting SSH does not guarantee remote-process termination or rollback.
 - The scheduler is a desktop background process, not a Windows service. Interrupted runs are recorded and never automatically replayed.
 - Encrypted exports may include private keys **only when explicitly selected**; protect the file and passphrase accordingly.
 
-See [SECURITY.md](SECURITY.md) for reporting guidance and [release validation](docs/alpha-release.md) for tested scope and limitations.
+See [SECURITY.md](SECURITY.md) for reporting guidance and [Beta validation](docs/beta.1.md) for tested scope and limitations.
 
 ## License
 

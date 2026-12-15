@@ -1,6 +1,6 @@
 # Software updates
 
-ServerLoom 0.10.0-alpha.2 adds a Windows NSIS installer and in-app updates. The status bar opens **Settings → About and updates**. Checks run 30 seconds after startup and every six hours when enabled. Downloads and installation always require user actions. Closing to the tray or ordinary application exit never installs an update implicitly.
+ServerLoom supports Windows NSIS installation and in-app updates. The status bar opens **Settings → About and updates**. Checks run 30 seconds after startup and every six hours when enabled. Downloads and installation always require user actions. Closing to the tray or ordinary application exit never installs an update implicitly.
 
 ## Distribution and channels
 
@@ -8,6 +8,7 @@ ServerLoom 0.10.0-alpha.2 adds a Windows NSIS installer and in-app updates. The 
 - Portable builds check public release metadata and open a version download page. Install the NSIS edition once to enable in-app installation. Development builds cannot self-install.
 - Stable receives only stable releases. Beta receives Beta and stable releases. Alpha receives Alpha, Beta and stable releases. All three require a higher semantic version. Changing channels clears the previous offer.
 - The first launch defaults to the build's channel. An existing selection survives upgrades. To stop receiving newer Alpha builds after moving to Beta, select **Beta · 公测版** in **设置 → 关于与更新**. An app that already has a pending download or installation must finish or cancel that operation first.
+- Starting with Beta.1, the main window opens after saved update preferences have loaded. A channel without any eligible public release reports that it is current. Provider errors remain visible.
 - The desktop and pinned public Codex runtime are updated together. Authentication, SSH credentials, attachments, conversations and task data remain in the application user-data directory.
 - GitHub publication must be completed before real update discovery can succeed. No GitHub access token is shipped in the client.
 
@@ -35,7 +36,7 @@ Output in `release-update`: NSIS installer, `.exe.blockmap`, portable ZIP, chann
 
 The release workflow builds on a version tag matching `package.json`, then creates a **draft** with all allowlisted assets. Preview tags are marked prerelease. A maintainer reviews artifacts and publishes the draft only after all uploads succeed. `workflow_dispatch` builds downloadable CI artifacts without creating a release. Do not upload unpacked build diagnostics or private test artifacts. Source privacy checks and runtime provenance verification run before packaging.
 
-Alpha builds may be unsigned. HTTPS and manifest hashes provide transport/integrity checks, not an independent publisher identity. Production Windows signing requires a publisher certificate configured in the protected build environment; never commit certificate material or passwords. Keep the publisher identity stable so updater signature validation can work across releases. Validate installed-build upgrades on a clean Windows machine before promoting a stable release.
+The Windows Beta.1 release is unsigned. HTTPS and manifest hashes provide transport and integrity checks. They cannot independently verify the publisher. Production Windows signing requires a publisher certificate configured in the protected build environment. Never commit certificate material or passwords. Keep the publisher identity stable so updater signature validation can work across releases. Validate installed-build upgrades on a clean Windows machine before promoting a stable release.
 
 ## Verification
 

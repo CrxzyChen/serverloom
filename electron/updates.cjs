@@ -57,7 +57,8 @@ class Updates {
       const available = info && eligible(info.version, this.state.version, this.state.channel) ? { version: info.version, notes: (typeof info.releaseNotes === 'string' ? info.releaseNotes : (info.releaseNotes || []).map(n => n.note).join('\n')).slice(0, 30000), url: `${RELEASES}/tag/v${info.version}` } : null
       this.set({ phase: available ? 'available' : 'current', available, checkedAt: new Date().toISOString() })
     } catch (error) {
-      if (error?.code==='ERR_UPDATER_NO_PUBLISHED_VERSIONS' && this.state.channel==='beta') {
+      // GitHub can have public previews but no release in the selected channel.
+      if (error?.code==='ERR_UPDATER_NO_PUBLISHED_VERSIONS' && ['beta','stable'].includes(this.state.channel)) {
         this.set({phase:'current',available:null,checkedAt:new Date().toISOString()})
         return this.snapshot()
       }

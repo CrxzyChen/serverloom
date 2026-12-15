@@ -20,6 +20,16 @@ test('channels compare semver and never downgrade', () => {
   assert.equal(eligible('0.9.0','0.10.0-alpha.2','stable'),false)
   assert.equal(eligible('../../payload','0.10.0','alpha'),false)
 })
+test('a provider failure on Stable is not mistaken for an empty release channel', async () => {
+  const {service,updater}=setup()
+  try {
+    await service.settings({channel:'stable',autoCheck:false})
+    updater.checkForUpdates=async()=>{throw Object.assign(Error('unavailable'),{code:'ERR_UPDATER_INVALID_RELEASE_FEED'})}
+    const result=await service.check()
+    assert.equal(result.phase,'error')
+    assert.equal(result.available,null)
+  } finally {service.dispose()}
+})
 test('explicit installation waits for tasks, transfers and unsaved file edits', async () => {
   let activity={tasks:1,operations:1,sessions:2,fileEditorDirty:true}
   const f=setup({activity:()=>activity}), u=f.service

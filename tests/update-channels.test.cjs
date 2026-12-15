@@ -14,7 +14,10 @@ async function check(current,channel,versions,expected,installed){
  const executor={request:async options=>{
    history.push(options.path)
    if(options.path.endsWith('.atom'))return '<feed>'+versions.map(v=>'<entry><link href="'+root+'/tag/v'+v+'"/><title>'+v+'</title><content>fixture</content></entry>').join('')+'</feed>'
-   if(options.path.endsWith('/latest'))return JSON.stringify(release(versions.find(v=>!semver.prerelease(v))))
+   if(options.path.endsWith('/latest')){
+    const published=versions.find(v=>!semver.prerelease(v))
+    return JSON.stringify(published?release(published):{})
+   }
    const download=options.path.match(/\/download\/v([^/]+)\/([a-z]+)\.yml$/)
    if(!download)throw new Error('unexpected fake request')
    const [,v,name]=download
@@ -45,6 +48,8 @@ for(const installed of [true,false]) {
    [stable,'beta',[later,beta,version],'current'],
    [beta,'alpha',[stable,beta,version],stable],
    [beta,'alpha',[later,beta,version],later],
+   [version,'stable',[beta,version],'current'],
+   [beta,'stable',[beta,version],'current'],
    [stable,'stable',[later,stable,beta,version],'current'],
    [version,'stable',[later,stable,beta,version],stable]
  ]){
