@@ -264,6 +264,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   handle('workbench:save', value => fileJobs.write(value.id, () => workbench.save(value.id, value.path, value.text, value.revision)))
   handle('workbench:transfer', value => fileJobs.start(value))
   handle('workbench:cancel-transfer', id => fileJobs.cancel(id))
+  handle('workbench:abort-write', id => fileJobs.abortWrite(id))
   handle('workbench:bandwidth', async value => {
     const server = (await store.read()).servers.find(s => s.id === value.serverId)
     checkConnectionVersion(server, targetVersion(value))

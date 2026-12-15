@@ -60,6 +60,7 @@ contextBridge.exposeInMainWorld('servers', {
   saveFile: (id, path, text, revision) => ipcRenderer.invoke('workbench:save', { id, path, text, revision }),
   transferFile: (id, path, upload, retry) => ipcRenderer.invoke('workbench:transfer', { id, ...(Array.isArray(path) ? { paths: path } : { path }), upload, retry }),
   cancelTransfer: id => ipcRenderer.invoke('workbench:cancel-transfer', id),
+  abortFileWrite: id => ipcRenderer.invoke('workbench:abort-write', id),
   bandwidth: (serverId, connectionVersion) => ipcRenderer.invoke('workbench:bandwidth', { serverId, connectionVersion }),
   copyText: text => ipcRenderer.invoke('text:copy', text),
   openLink: url => ipcRenderer.invoke('link:open', url),

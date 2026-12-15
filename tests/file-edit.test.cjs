@@ -1,6 +1,5 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { Readable } = require('node:stream')
 const { Workbench } = require('../electron/workbench.cjs')
 const { connectionVersion, forRenderer } = require('../electron/store.cjs')
 
@@ -34,11 +33,11 @@ function fixture(content) {
     realpath(path, cb) { cb(null, path) },
     lstat(path, cb) { cb(null, files.get(path)) },
     stat(path, cb) { cb(null, files.get(path)) },
-    createReadStream(path, { start, end }) {
-      return Readable.from([files.get(path).data.subarray(start, end + 1)])
+    read(handle, buffer, offset, size, position, cb) {
+      cb(null, handle.data.copy(buffer, offset, position, position + size))
     },
     open(path, flags, mode, cb) {
-      if (flags === 'r+') {
+      if (flags === 'r+' || flags === 'r') {
         const done = cb || mode
         return done(null, files.get(path))
       }
@@ -206,7 +205,7 @@ test('writing a file requires write access to the original, even when the direct
   const file = fixture('protected')
   const { revision } = await file.preview()
   const open = file.sftp.open
-  file.sftp.open = (path, ...args) => path === remotePath
+  file.sftp.open = (path, ...args) => path === remotePath && args[0] === 'r+'
     ? args.at(-1)(new Error('Permission denied'))
     : open(path, ...args)
   await assert.rejects(file.save('changed', revision), /Permission denied/)

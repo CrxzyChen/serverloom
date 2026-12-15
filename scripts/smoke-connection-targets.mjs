@@ -14,7 +14,6 @@ try {
     const require = process.getBuiltinModule('module').createRequire(process.cwd()+'/package.json')
     const { Workbench } = require('./electron/workbench.cjs')
     const { forRenderer, checkConnectionVersion } = require('./electron/store.cjs')
-    const { Readable } = require('node:stream')
     BrowserWindow.getAllWindows()[0].setSize(1520,950)
     dialog.showMessageBoxSync = () => 1
     global.connections = []
@@ -36,7 +35,10 @@ try {
         realpath: (path, cb) => cb(null, path),
         readdir: (path, cb) => cb(null, [{filename:'example.conf',attrs}]),
         lstat: (path, cb) => cb(null, attrs),
-        createReadStream: () => Readable.from([Buffer.from('base')])
+        open: (p, flags, cb) => cb(null,Buffer.from('base')),
+        fstat: (h,cb) => cb(null,attrs),
+        read: (h,b,off,n,pos,cb) => cb(null,h.copy(b,off,pos,pos+n)),
+        close: (h,cb) => cb(null)
       }
       const probe = global.terminalProbe
       if (kind === 'ssh') {

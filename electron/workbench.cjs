@@ -26,10 +26,15 @@ function remotePath(value) {
 function dimensions(cols, rows) {
   if (![cols, rows].every(n => Number.isInteger(n) && n >= 2 && n <= 500)) throw new Error('终端尺寸无效')
 }
-const { call, closeChannel, ensureAbsent, downloadFile, uploadFile } = require('./file-transfer.cjs')
+const { call, closeChannel, ensureAbsent, downloadFile, uploadFile, setDeadline } = require('./file-transfer.cjs')
+const { readTextBytes } = require('./file-read.cjs')
+function validName(name) {
+  return typeof name === 'string' && !!name && name !== '.' && name !== '..' &&
+    name.isWellFormed() && !/[\/\x00-\x1f\x7f\uFFFD]/.test(name)
+}
 function entryOf(name, attrs) {
-  if (!name || name === '.' || name === '..' || /[\/\x00\r\n]/.test(name)) throw new Error('服务器返回无效文件名')
-  return { name, directory: attrs.isDirectory(), link: attrs.isSymbolicLink(), size: attrs.size, modified: attrs.mtime * 1000, mode: (attrs.mode & 0o777).toString(8) }
+  if (!validName(name)) throw new Error('服务器返回无效文件名')
+  return { name, directory: attrs.isDirectory(), link: attrs.isSymbolicLink(), size: attrs.size, modified: attrs.mtime * 1000, mode: (attrs.mode & 0o7777).toString(8).padStart(3,'0'), uid:attrs.uid, gid:attrs.gid }
 }
 const textLimit = 256 * 1024
 const utf8BOM = Buffer.from([0xef, 0xbb, 0xbf])
@@ -42,15 +47,15 @@ async function textSnapshot(sftp, path, binding) {
   const file = link ? await call(sftp, 'stat', path) : attrs
   if (!file.isFile()) throw new Error('仅支持预览普通文件')
 
-  const chunks = []
-  for await (const chunk of sftp.createReadStream(path, { start: 0, end: textLimit })) chunks.push(chunk)
-  const bytes = Buffer.concat(chunks)
+  const { bytes, complete } = await readTextBytes(sftp, path, file, textLimit)
   if (bytes.includes(0)) throw new Error('二进制文件请下载后查看')
-  const truncated = bytes.length > textLimit || file.size > textLimit
+  const tooLarge = bytes.length > textLimit || file.size > textLimit
+  const truncated = tooLarge || !complete
   const bom = bytes.subarray(0, utf8BOM.length).equals(utf8BOM)
   const text = bytes.subarray(bom ? utf8BOM.length : 0, textLimit).toString('utf8')
   let editReason = ''
-  if (truncated) editReason = '超过 256 KiB 的文件仅支持预览'
+  if (tooLarge) editReason = '超过 256 KiB 的文件仅支持预览'
+  else if (!complete) editReason = '文件读取不完整或读取期间已变化，请重新读取后再编辑'
   else if (link) editReason = '符号链接仅支持预览，请打开目标文件编辑'
   else if (!isUtf8(bytes)) editReason = '仅支持编辑 UTF-8 文本'
   const revision = editReason ? null : revisionOf(bytes, binding)
@@ -187,6 +192,10 @@ class Workbench {
         // Data can arrive before IPC open resolves; renderer subscribes before opening.
       } else if (!execOnly) {
         session.sftp = await call(client, 'sftp')
+          setDeadline(session.sftp, () => {
+            notify('error', { message: 'SFTP 请求超时，已关闭此文件连接，请重新连接核对结果' })
+            this.close(id)
+          })
         session.sftp.on('error', error => { notify('error', { message: error.message }); this.close(id) })
         session.sftp.on('close', () => this.close(id))
       }
@@ -238,24 +247,48 @@ class Workbench {
       })
     })
   }
+  invalidateFiles(id) {
+    const source = this.sessions.get(id)
+    for (const s of this.sessions.values()) {
+      if (s.kind === 'files' && (!source || s.server?.id === source.server?.id)) s.listing = undefined
+    }
+  }
   async list(id, path, options = {}) {
     const { offset = 0, limit = 2000, search = '', hidden = true, sort = 'name', descending = false, revision } = options
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 2000 ||
         typeof search !== 'string' || search.length > 255 || !['name', 'size', 'modified'].includes(sort)) throw new Error('文件列表参数无效')
-    const sftp = this.get(id, 'files').sftp
-    const actual = remotePath(await call(sftp, 'realpath', remotePath(path)))
+    const session = this.get(id, 'files'), {sftp} = session
+    const requested = remotePath(path)
+    const key = JSON.stringify([search,hidden,sort,descending])
+    const page = snapshot => ({
+      path:snapshot.path, skipped:snapshot.skipped, total:snapshot.entries.length, revision:snapshot.revision,
+      truncated:snapshot.entries.length > offset + limit, entries:snapshot.entries.slice(offset, offset + limit)
+    })
+    const cached = session.listing
+    if (offset && cached && cached.until > Date.now() && cached.path === requested &&
+        cached.key === key && cached.revision === revision) return page(cached)
+    const actual = remotePath(await call(sftp, 'realpath', requested))
     const entries = await call(sftp, 'readdir', actual)
     const query = search.toLowerCase()
-    const matching = entries.filter(e => e.filename !== '.' && e.filename !== '..' &&
-      (hidden || !e.filename.startsWith('.')) && e.filename.toLowerCase().includes(query)).map(e => entryOf(e.filename, e.attrs))
+    const matching = [], seen = new Set()
+    let skipped = 0
+    for (const {filename,attrs} of entries) {
+      if (filename === '.' || filename === '..') continue
+      if (!validName(filename) || seen.has(filename)) { skipped++; continue }
+      if ((!hidden && filename.startsWith('.')) || !filename.toLowerCase().includes(query)) continue
+      seen.add(filename)
+      matching.push(entryOf(filename, attrs))
+    }
     const direction = descending ? -1 : 1
     matching.sort((a, b) => Number(b.directory) - Number(a.directory) ||
       direction * ((sort === 'name' ? 0 : a[sort] - b[sort]) || a.name.localeCompare(b.name) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)))
-    const hash = createHash('sha256')
-    for (const item of matching) hash.update(item.name).update('\0')
+    const hash = createHash('sha256').update(key).update(actual)
+    for (const item of matching) hash.update(JSON.stringify(item))
     const stamp = hash.digest('hex')
     if (offset && revision !== stamp) throw new Error('目录内容已变化，请先刷新目录')
-    return { path: actual, total: matching.length, revision: stamp, truncated: matching.length > offset + limit, entries: matching.slice(offset, offset + limit) }
+    const snapshot = { path:actual, skipped, entries:matching, revision:stamp, key, until:Date.now()+30000 }
+    session.listing = matching.length > limit && matching.length <= 50000 ? snapshot : undefined
+    return page(snapshot)
   }
   async stat(id, path) {
     const target = remotePath(path), sftp = this.get(id, 'files').sftp
@@ -286,6 +319,7 @@ class Workbench {
       // The ordinary SFTP v3 rename rejects occupied targets. Never request POSIX replacement.
       await call(sftp, 'rename', target, to)
     }
+    this.invalidateFiles(id)
     const title = { file: '新建文件', directory: '新建目录', move: '移动或重命名' }[action]
     const warning = await this.audit(title, server, action === 'move' ? target + ' → ' + to : to)
     return { path: to, completed: true, warning }
@@ -309,6 +343,7 @@ class Workbench {
     this.savingFiles.add(key)
     try {
       const saved = await saveText(sftp, actual, text, revision, fileBinding(server, target), () => this.verifyTarget(id))
+        this.invalidateFiles(id)
       await this.store.record({ kind: 'command', title: '编辑文件', detail: `${server.name} · ${target}` })
         .catch(error => this.emit({ method: 'runtime/storageError', params: { message: error.message } }))
       return saved
@@ -321,6 +356,7 @@ class Workbench {
     const warning = await run(session.sftp, target, local, {
       progress: () => {}, ...options, verify: () => this.verifyTarget(id)
     })
+    if (upload) this.invalidateFiles(id)
     const audit = await this.audit(upload ? '上传文件' : '下载文件', session.server, target)
     return { completed: true, warning: [warning, audit].filter(Boolean).join('。') }
   }

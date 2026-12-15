@@ -1,6 +1,6 @@
 const { basename, join, posix } = require('node:path')
 const { randomUUID } = require('node:crypto')
-const { localVersion, sourceVersion } = require('./file-transfer.cjs')
+const { localVersion, sourceVersion, requireUploadSupport } = require('./file-transfer.cjs')
 const { remotePath } = require('./workbench.cjs')
 
 function downloadName(path) {
@@ -28,7 +28,16 @@ class FileJobs {
   async write(id, fn) {
     if (this.active.has(id) || this.writes.has(id)) throw new Error('此标签有文件操作进行中')
     this.writes.add(id)
-    try { return await fn() } finally { this.writes.delete(id) }
+    try { return await fn() }
+    catch (e) {
+      if (!this.workbench.sessions.has(id)) throw new Error('写入结果尚未确认，请重新连接核对。' + e.message)
+      throw e
+    } finally { this.writes.delete(id) }
+  }
+  abortWrite(id) {
+    if (!this.writes.has(id)) return false
+    this.workbench.close(id)
+    return true
   }
   async select(value) {
     const { id, upload, retry } = value
@@ -40,7 +49,7 @@ class FileJobs {
     if (upload) {
       const directory = remotePath(value.path)
       const choice = await this.dialogs.showOpenDialog(this.parent(), {
-        title: '选择要上传的文件', properties: ['openFile', 'multiSelections']
+          title: '上传到 ' + (this.workbench.get(id, 'files').server?.name || '') + ' · ' + directory, properties: ['openFile', 'multiSelections']
       })
       if (choice.canceled) return []
       if (choice.filePaths.length > 1000) throw new Error('每次最多选择 1000 个文件')
@@ -85,6 +94,7 @@ class FileJobs {
   async run(value, job) {
     const { id, upload } = value
     const { signal } = job.controller
+    if (upload) requireUploadSupport(this.workbench.get(id, 'files').sftp)
     const items = await this.select(value)
     if (!items.length) return { canceled: true, count: 0, total: 0 }
     if (items.length > 1000) throw new Error('每次最多选择 1000 个文件')

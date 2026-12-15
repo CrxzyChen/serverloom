@@ -80,11 +80,12 @@ test('ssh2 SFTP v3 encodes private exclusive staging, hard-link commit and byte-
   // The ssh2 server starts with no advertised extensions.
   await assert.rejects(upload(), /硬链接扩展/)
   assert.equal(files.size, 0)
+  assert.equal(opens.length, 0, 'missing extension must prevent even a staging write')
   client._extensions['hardlink@openssh.com'] = '1'
   await upload()
   assert.equal(files.size, 1)
   assert.ok(files.get(path).data.equals(bytes))
-  assert.equal(opens.length, 2)
+  assert.equal(opens.length, 1)
   for (const open of opens) {
     assert.match(open.path, /^\/\.serverloom-[\da-f-]+\.part$/)
     assert.equal(open.mode, 0o600)

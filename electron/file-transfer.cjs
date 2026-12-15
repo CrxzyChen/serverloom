@@ -5,6 +5,18 @@ const { dirname, join, posix } = require('node:path')
 // ssh2 cannot reply to requests sent after the SFTP channel has closed.
 // Reject those as well as outstanding operations, including cleanup calls.
 const channels = new WeakMap()
+const deadlines = new WeakMap()
+function setDeadline(channel, onTimeout, ms = 30000) {
+  deadlines.set(channel, { onTimeout, ms })
+}
+function requireUploadSupport(sftp) {
+  // ssh2 1.17 checks this negotiated extension before issuing a hard-link request.
+  // An advertised capability is necessary, but does not imply directory permission.
+  if (sftp && (typeof sftp.ext_openssh_hardlink !== 'function' ||
+    (sftp._extensions && sftp._extensions['hardlink@openssh.com'] !== '1'))) {
+    throw new Error('服务器不支持安全提交上传所需的 SFTP 硬链接扩展，未传输文件')
+  }
+}
 function closeChannel(channel) {
   if (!channel) return
   const state = channels.get(channel)
@@ -19,10 +31,19 @@ function call(object, method, ...args) {
       object.once?.('close', () => closeChannel(object))
     }
     const pending = channels.get(object)
-    const disconnected = () => reject(new Error('连接已关闭，请重新连接'))
+    let timer
+    const disconnected = () => { clearTimeout(timer); reject(new Error('连接已关闭，请重新连接')) }
     if (!pending || object.readable === false) return disconnected()
     pending.add(disconnected)
+    const deadline = deadlines.get(object)
+    if (deadline) timer = setTimeout(() => {
+      pending.delete(disconnected)
+      reject(new Error('文件操作超时，已断开本次连接。如正在写入，请重连核对结果'))
+      closeChannel(object)
+      deadline.onTimeout()
+    }, deadline.ms)
     const done = (error, value) => {
+      clearTimeout(timer)
       pending.delete(disconnected)
       if (error) reject(error)
       else resolve(value)
@@ -94,6 +115,7 @@ async function copyBlocks(size, read, write, signal, progress) {
 }
 
 async function uploadFile(sftp, remote, local, { signal, progress, verify, version }) {
+  requireUploadSupport(sftp)
   const stage = posix.join(posix.dirname(remote), '.serverloom-' + randomUUID() + '.part')
   await ensureAbsent(sftp, remote)
   signal?.throwIfAborted()
@@ -190,4 +212,4 @@ async function downloadFile(sftp, remote, local, { signal, progress, verify, ove
   }
 }
 
-module.exports = { uploadFile, downloadFile, ensureAbsent, localVersion, sourceVersion, call, closeChannel }
+module.exports = { uploadFile, downloadFile, ensureAbsent, localVersion, sourceVersion, call, closeChannel, setDeadline, requireUploadSupport }

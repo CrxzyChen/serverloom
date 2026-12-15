@@ -41,6 +41,7 @@ try {
       const stream={ setWindow(){}, close(){}, write(text){fixture.inputs.push([id,text])} }
       const channel = new SftpFixture()
       channel.files = sftp.files
+      fixture.jump = path => this.emit({method:'workbench/openPanel',params:{kind,server,path}})
       if (kind === 'files') fixture.sftp = channel
       this.sessions.set(id,{kind,server,version,stream,sftp:kind==='files'?channel:undefined,client:{end(){},destroy(){}}})
       const send = params=>this.emit({method:'workbench/event',params})
@@ -69,6 +70,19 @@ try {
   await file('alpha.conf').waitFor()
   assert.ok(await pane.locator('.crumbs').evaluate(el=>el.scrollWidth<=el.clientWidth+1))
   await screenshot('directory')
+  await address.fill('/tmp/missing')
+  assert.equal(await file('上传').isEnabled(),false)
+  await address.press('Enter')
+  await pane.getByRole('alert').filter({hasText:'找不到'}).waitFor()
+  for (const label of ['新建文件','新建目录','上传','在终端打开']) assert.ok(await file(label).isDisabled())
+  await file('返回原目录').click()
+  assert.equal(await address.inputValue(),'/etc')
+  for (let pass=0;pass<2;pass++) {
+    await app.evaluate(()=>global.filesTest.jump('/etc/logs'))
+    await page.waitForFunction(()=>document.querySelector('[aria-label="服务器目录"]').value==='/etc/logs')
+    await file('上级目录').click()
+    await file('alpha.conf').waitFor()
+  }
   await pane.getByRole('button',{name:/继续加载/}).click()
   await file('zz-505').waitFor()
   await file('添加常用目录').click()

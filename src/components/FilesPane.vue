@@ -5,7 +5,7 @@ import { applyTextareaInput, textareaText } from '../lib/file-text.mjs'
 import { changedRegion, fileDestination, joinFile, parentOf } from '../lib/file-workspace.mjs'
 import { bytes } from '../lib/monitor.mjs'
 
-const props = defineProps({ server: Object, initialPath: String, stale: Boolean })
+const props = defineProps({ server: Object, initialPath: String, pathRequest:Number, stale: Boolean })
 const emit = defineEmits(['ask', 'dirty', 'operation', 'terminal'])
 const api = window.servers
 const directory = ref('/'), pathInput = ref('/'), entries = ref([]), selected = ref(null)
@@ -18,7 +18,15 @@ const editorStatus = ref(''), conflict = ref(null)
 const differences = computed(() => conflict.value && changedRegion(draft.value, conflict.value.text))
 const targetChanged = '服务器连接配置已变化，请核对目标后重新打开。原草稿可复制，不能保存到新目标。'
 const offline = '连接已断开。保留上次列表及草稿，重新连接后才能操作。'
-const connected = ref(false), blocked = computed(() => props.stale || busy.value || !connected.value)
+const connected = ref(false), listed = ref(false), skipped = ref(0)
+const locked = computed(() => props.stale || busy.value || !connected.value)
+const pendingPath = computed(() => !listed.value || pathInput.value !== directory.value)
+const blocked = computed(() => locked.value || (!editing.value && pendingPath.value))
+const table = ref(null), scrollTop = ref(0)
+const rowHeight = 39
+const firstRow = computed(() => entries.value.length <= 1000 ? 0 : Math.max(0, Math.floor(scrollTop.value / rowHeight) - 14))
+const displayed = computed(() => entries.value.length <= 1000 ? entries.value : entries.value.slice(firstRow.value, firstRow.value + 150))
+const afterRows = computed(() => Math.max(0, entries.value.length - firstRow.value - displayed.value.length))
 const keyword = ref(''), applied = ref(''), hidden = ref(true), sort = ref('name')
 const total = ref(0), more = ref(false), checked = ref(new Set())
 const files = computed(() => entries.value.filter(item => !item.directory))
@@ -58,8 +66,13 @@ function toggleFavorite() {
   try { localStorage.setItem(favoriteKey, JSON.stringify(favorites.value)) }
   catch { error.value = '本机无法保存常用目录' }
 }
-let id, opening, disposed = false, opener, revision, unsubscribe, listed = false
-const message = e => e.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')
+let id, opening, disposed = false, opener, revision, unsubscribe
+function message(e) {
+  const value = e.message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')
+  if (/^(2|No such file.*|ENOENT)$/i.test(value)) return '找不到指定文件或目录，请核对路径'
+  if (/^(3|Permission denied.*|EACCES)$/i.test(value)) return '没有访问权限，请核对目录和账号'
+  return value
+}
 const join = name => joinFile(directory.value, name)
 const copyPaths = computed(() => checked.value.size ? [...checked.value].map(join) :
   [selected.value ? join(selected.value.name) : directory.value])
@@ -133,7 +146,8 @@ async function list(target, append = false, search = '') {
     limit:500, offset:append ? entries.value.length : 0, revision:append ? revision : undefined }
   const data = await api.listFiles(session, target, options)
   if (!session || id !== session || disposed || props.stale) return
-  listed = true
+  listed.value = true
+  skipped.value = data.skipped || 0
   directory.value = pathInput.value = data.path
   keyword.value = applied.value = search
   revision = data.revision
@@ -141,13 +155,19 @@ async function list(target, append = false, search = '') {
   more.value = data.truncated
   entries.value = append ? entries.value.concat(data.entries) : data.entries
   if (!append) {
+    scrollTop.value = 0
+    if (table.value) table.value.scrollTop = 0
     selected.value = preview.value = null
     checked.value.clear()
   }
   notice.value = ''
 }
-function filterFiles() { run(() => list(directory.value, false, keyword.value)) }
-function go(target) { if (!blocked.value) run(() => list(target)) }
+function filterFiles() { if (!locked.value && listed.value) run(() => list(directory.value, false, keyword.value)) }
+function go(target) { if (!locked.value) run(() => list(target)) }
+function resetAddress() {
+  if (listed.value) pathInput.value = directory.value
+  error.value = ''
+}
 async function loadPreview(entry, button) {
   const filePath = join(entry.name)
   selected.value = entry
@@ -163,7 +183,8 @@ async function loadPreview(entry, button) {
 }
 function navigate() {
   const target = pathInput.value
-  if (target === directory.value) return filterFiles()
+  if (locked.value) return
+  if (listed.value && target === directory.value) return filterFiles()
   run(async () => {
     if (target === '/' || target.endsWith('/')) return list(target)
     const info = await api.statFile(id, target)
@@ -184,6 +205,18 @@ function cancelTransfer() {
   if (!transferring.value || !id || cancelling.value) return
   cancelling.value = true
   api.cancelTransfer(id).catch(e => { error.value = message(e); cancelling.value = false })
+}
+async function interruptWrite() {
+  if (!saving.value || !id || !window.confirm('断开当前文件连接？草稿会保留。写入可能已经生效，重新连接后请先核对结果。')) return
+  const session = id
+  try {
+    const interrupted = await api.abortFileWrite(session)
+    if (interrupted && session === id) {
+      id = undefined
+      connected.value = false
+      error.value = '已中止等待。写入结果尚未确认，请重新连接核对。'
+    }
+  } catch (e) { error.value = message(e) }
 }
 async function refreshAfterWrite() {
   try { await list(directory.value, false, applied.value) }
@@ -209,14 +242,18 @@ function transfer(upload, retryToken) {
 }
 function retry() {
   run(async () => {
-    const target = listed ? directory.value : props.initialPath
+      const target = listed.value ? directory.value : props.initialPath
     const home = await connect()
     if (!home) return
     if (transferResult.value?.retry) {
       transferResult.value.retry = null
       transferResult.value.warnings.push('连接已更新，请重新选择未完成的文件。')
     }
-    if (!editing.value) return list(target || home, false, applied.value)
+      if (!editing.value) {
+        listed.value = false
+        pathInput.value = target || home
+        return list(target || home, false, applied.value)
+      }
     await inspectConflict()
     editorStatus.value = conflict.value ? '远端已更改，草稿已保留' : '已重新连接并核对版本'
   })
@@ -232,10 +269,22 @@ function canClose() {
 defineExpose({ canClose })
 watch(dirty, value => emit('dirty', value), { flush: 'sync' })
 watch(() => saving.value || transferring.value, value => emit('operation', value), { flush:'sync' })
-watch(() => props.initialPath, value => {
-  if (!value || !id || props.stale || busy.value || !canClose()) return
-  run(async () => { await list(value); editing.value = false; draft.value = '' })
+let requested
+watch(() => props.pathRequest, () => {
+  requested = props.initialPath
+  applyRequest()
 })
+watch(busy, value => { if (!value && requested) applyRequest() })
+function applyRequest() {
+  if (!requested || !id || busy.value || props.stale || disposed) return
+  const path = requested
+  requested = undefined
+  if (!canClose()) return
+  run(async () => {
+    await list(path)
+    if (!disposed && id && !props.stale) { editing.value = false; draft.value = ''; conflict.value = null }
+  })
+}
 watch(() => props.stale, stale => {
   if (!stale) return
   dialog.value?.close()
@@ -277,6 +326,7 @@ async function save() {
       if (entry) { entry.size = result.size; entry.modified = result.modified }
       preview.value = { ...file, text: draft.value, revision: result.revision }
       conflict.value = null
+        error.value = ''
       editorStatus.value = '已保存'
     } catch (e) {
       if (id && !props.stale && /文件已更改|文件权限已更改/.test(e.message)) await inspectConflict()
@@ -364,7 +414,10 @@ async function confirmAction() {
         await refreshAfterWrite()
         notice.value = actionLabel.value + '完成 · ' + destination + (result.warning ? ' · ' + result.warning : '')
       }
-    } catch (e) { actionError.value = message(e) }
+      } catch (e) {
+        actionError.value = message(e)
+        if (!id) dialog.value?.close()
+      }
     finally { saving.value = false; if (props.stale) await disconnect() }
   })
 }
@@ -375,9 +428,9 @@ async function confirmAction() {
     <div v-show="!editing" class="file-controls" ref="controls">
       <form class="tool-toolbar paths" @submit.prevent="navigate">
         <button type="button" aria-label="上级目录" title="上级目录" :disabled="blocked || directory === '/'" @click="go(parentOf(directory))"><ArrowUp :size="15"/></button>
-        <input v-model="pathInput" :disabled="blocked" aria-label="服务器目录" placeholder="输入文件或目录的绝对路径，按回车打开"/>
-        <button :disabled="blocked" aria-label="打开路径" title="打开路径"><ChevronRight :size="15"/></button>
-        <button type="button" :disabled="blocked" aria-label="刷新目录" title="刷新目录" @click="filterFiles"><RefreshCw :size="15"/></button>
+          <input v-model="pathInput" :disabled="locked" :class="{ pending: pendingPath }" @keydown.esc="resetAddress" aria-label="服务器目录" placeholder="输入文件或目录的绝对路径，按回车打开"/>
+          <button :disabled="locked" aria-label="打开路径" title="打开路径"><ChevronRight :size="15"/></button>
+          <button type="button" :disabled="locked" aria-label="刷新目录" title="刷新目录" @click="listed ? filterFiles() : navigate()"><RefreshCw :size="15"/></button>
         <button type="button" :aria-label="favorite ? '移出常用目录' : '添加常用目录'" :title="favorite ? '移出常用目录' : '添加常用目录'" :aria-pressed="favorite" :disabled="blocked" @click="toggleFavorite"><Star :size="15"/></button>
         <button type="button" :disabled="blocked" title="在新终端预填切换目录命令，按回车执行" @click="emit('terminal', server, directory)"><Terminal :size="15"/>在终端打开</button>
       </form>
@@ -406,13 +459,19 @@ async function confirmAction() {
         <label><input v-model="hidden" type="checkbox" :disabled="blocked" @change="filterFiles"/>显示隐藏项</label>
       </form>
       <div v-if="stale || error || (!connected && !busy)" class="pane-error" role="alert">
-        {{ stale ? targetChanged : error || offline }}<button :disabled="stale || busy" @click="retry">重新连接</button>
+          {{ stale ? targetChanged : error || offline }}<button v-if="!stale && !connected" :disabled="busy" @click="retry">重新连接</button>
       </div>
+        <div v-if="pendingPath && !locked" class="address-warning" role="status">
+          <span>{{ listed ? '目录尚未切换，当前仍在 ' + directory : '尚未载入目录，请核对路径后重试' }} · 已暂停写入</span>
+          <button v-if="listed" @click="resetAddress">返回原目录</button>
+          <button @click="navigate">打开此路径</button>
+        </div>
       <div class="file-notice" role="status">
         <strong>{{ server.name }}</strong>
         <span v-if="busy">{{ transferring ? '正在传输…' : saving ? '正在写入…' : '正在读取…' }}</span>
         <template v-else>
           <span>{{ applied ? '匹配“' + applied + '” · ' : '' }}{{ entries.length }} / {{ total }} 项</span>
+            <span v-if="skipped" class="skipped">已跳过 {{ skipped }} 个无法安全显示的名称</span>
           <span v-if="checked.size">{{ checked.size }} 项已勾选{{ checked.size > 1000 ? ' · 每次最多下载 1000 项' : '' }} <button @click="checked.clear()">取消勾选</button></span>
           <span v-else-if="selected">选中 {{ selected.name }}</span>
           <span v-if="notice">{{ notice }}</span>
@@ -446,20 +505,22 @@ async function confirmAction() {
         <button aria-label="关闭传输结果" @click="transferResult=null"><X :size="14"/></button>
       </div>
     </div>
-    <div v-show="!editing" class="file-table">
+      <div v-show="!editing" class="file-table" ref="table" @scroll="scrollTop=$event.currentTarget.scrollTop">
       <table>
         <thead><tr>
           <th><input type="checkbox" aria-label="勾选已加载文件" :checked="checkedAll" :indeterminate="checked.size>0 && !checkedAll" :disabled="blocked || !files.length" @change="checkFiles($event.target.checked)"/></th>
           <th>名称</th><th>大小</th><th>权限</th><th>修改时间</th>
         </tr></thead>
         <tbody>
-          <tr v-for="entry in entries" :key="entry.name" :class="{selected:selected?.name === entry.name || checked.has(entry.name)}" @click="select(entry)">
+          <tr v-if="firstRow" aria-hidden="true" class="filler"><td colspan="5" :style="{height:firstRow*rowHeight+'px'}"/></tr>
+          <tr v-for="entry in displayed" :key="entry.name" :class="{selected:selected?.name === entry.name || checked.has(entry.name)}" @click="select(entry)">
             <td><input v-if="!entry.directory" type="checkbox" :checked="checked.has(entry.name)" :aria-label="'勾选 ' + entry.name" :disabled="blocked" @click.stop @change="checkFiles($event.target.checked,entry)"/></td>
             <td><button :disabled="blocked" :title="join(entry.name)" @click.stop="open(entry,$event.currentTarget)">
               <Folder v-if="entry.directory" :size="16"/><FileText v-else :size="16"/><span>{{ entry.name }}{{ entry.link ? ' ↗' : '' }}</span>
             </button></td>
             <td>{{ entry.directory ? '—' : bytes(entry.size) }}</td><td>{{ entry.mode }}</td><td>{{ new Date(entry.modified).toLocaleString('zh-CN') }}</td>
           </tr>
+          <tr v-if="afterRows" aria-hidden="true" class="filler"><td colspan="5" :style="{height:afterRows*rowHeight+'px'}"/></tr>
         </tbody>
       </table>
       <button v-if="more" :disabled="blocked" class="more" @click="run(() => list(directory,true,applied))">继续加载 · 还有 {{ total - entries.length }} 项</button>
@@ -471,7 +532,8 @@ async function confirmAction() {
         <template v-if="editing">
           <span class="file-editor-status" :class="{ dirty }" role="status">{{ saving ? '正在保存…' : busy ? '正在连接 / 读取…' : editorStatus || (dirty ? '未保存' : '') }}</span>
           <button class="primary" :disabled="blocked || !!conflict || !dirty" title="保存文件 (Ctrl+S / ⌘S)" @click="save"><Save :size="15" />保存</button>
-          <button :disabled="saving" @click="copy(draft,'草稿已复制')">复制草稿</button>
+          <button @click="copy(draft,'草稿已复制')">复制草稿</button>
+          <button v-if="saving && id" @click="interruptWrite">中止写入</button>
           <button aria-label="退出编辑" title="退出编辑" :disabled="busy" @click="leaveEditor"><X :size="16" /></button>
         </template>
         <template v-else>
@@ -485,7 +547,7 @@ async function confirmAction() {
         <div class="file-editor-path" :title="preview.path">{{ preview.path }}</div>
         <div v-if="stale || error" class="pane-error" role="alert">
           {{ stale ? targetChanged : error }}
-          <button :disabled="stale || busy" @click="retry">重新连接</button>
+          <button v-if="!connected || stale" :disabled="busy || stale" @click="retry">重新连接</button>
           <button :disabled="blocked" @click="reloadFile">重新读取</button>
         </div>
         <section v-if="conflict && !stale" class="conflict" aria-label="文件版本冲突">
@@ -524,6 +586,7 @@ async function confirmAction() {
         </label>
         <p v-if="actionError" role="alert" class="problem">{{ actionError }}</p>
         <div class="dialog-actions">
+          <button v-if="saving" type="button" @click="interruptWrite">中止写入</button>
           <button type="button" :disabled="busy" @click="dialog.close()">取消</button>
           <button type="submit" class="primary" :disabled="blocked"><Check :size="14"/>{{ action==='ask' ? '创建草稿' : '确认' }}</button>
         </div>
@@ -534,6 +597,10 @@ async function confirmAction() {
 
 <style scoped>
 .files-pane { container-type:inline-size; }
+.address-warning { padding:4px 12px; display:flex; align-items:center; gap:6px; flex-wrap:wrap; overflow-wrap:anywhere; font-size:12px; }
+.address-warning,.skipped,.paths input.pending { color:var(--warning); }
+.file-table .filler td { padding:0; border:0; }
+.file-table tbody tr:not(.filler) { height:39px; }
 .file-controls { flex:none; max-height:55%; overflow:auto; }
 .file-controls .tool-toolbar { padding:6px 12px; gap:6px; border:0; }
 .file-controls .tool-toolbar button,.transfer-panel button,.file-notice button,.file-preview button,.crumbs button { min-height:28px; min-width:28px; font-size:12px; padding:5px 7px; gap:5px; }
