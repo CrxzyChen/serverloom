@@ -26,11 +26,19 @@
 | `NodeTern-Android-0.1.0-beta.2.apk` | 约 242 MiB，同时包含 ARM64 和 x86_64。架构不确定、使用 x86_64 模拟器或看到「请安装通用版」时选此包 |
 | `NodeTern-Android-0.1.0-beta.2-kit.zip` | 通用 APK、可选 Windows x64 告警转发器、本文、配图、许可证、第三方声明与校验清单。ARM64 专用包单独提供 |
 
-1. 从可信来源取得文件。单独下载的 APK 和 ZIP 各有同名 `.sha256`，解压后的文件可与包内 `SHA256SUMS.txt` 比对。Windows 可在文件所在目录运行 `Get-FileHash -Algorithm SHA256 .\NodeTern-Android-0.1.0-beta.2-arm64.apk`。
+1. 从可信来源取得文件。单独下载的 APK 和 ZIP 各有同名 `.sha256`，完整套件解压后还可核对包内的 `SHA256SUMS.txt`。Windows 可在文件所在目录运行 `Get-FileHash -Algorithm SHA256 .\NodeTern-Android-0.1.0-beta.2-arm64.apk`。
 2. 在手机上打开 APK，按系统提示完成安装。包名 `dev.serverloom.android`，可从 Beta.1 构建 101 或 Beta.2 构建 102 升级。两个架构版本使用同一签名。若遇到签名冲突，保留旧应用并核对来源。
 3. 打开 **设置** 核对版本，开启系统安全锁屏。Android 17 连接内网主机时按需选择 **允许访问局域网**。确认手机能通过 Wi-Fi、移动网络或 VPN 到达目标地址。打开通知权限才能收到系统提醒。
 
 签名证书 SHA-256 为 `196dfedc447d2b6c3749683e9b3ff096242f1cfb0bcf7f5eaa21ebabe9c5f0ac`。此值用于核对签名身份，每个 APK 自身的文件摘要另见校验文件。
+
+### 安装器提示「安装包缺乏开发者证书」
+
+1. 保留原应用和密钥。等浏览器下载完毕，打开手机的 **文件管理 → 下载**，找到刚下载的 APK 再试一次。安装器显示的文件大小经过取整，不能用来确认文件完整性。
+2. ARM64 设备仍报错时，可下载 [兼容测试 ZIP](https://github.com/CrxzyChen/serverloom/releases/download/v0.11.0-beta.2/NodeTern-Android-0.1.0-beta.2-arm64-compat.zip)（[ZIP 校验值](https://github.com/CrxzyChen/serverloom/releases/download/v0.11.0-beta.2/NodeTern-Android-0.1.0-beta.2-arm64-compat.zip.sha256)）。用文件管理器解压到新目录，打开其中唯一的 `NodeTern-Android-0.1.0-beta.2-arm64-compat.apk`。若解压报错或摘要不符，请停止安装。
+3. 如仍失败，请附上手机型号、系统版本、首次安装或覆盖升级、安装来源与提示原文。有错误码时请一并提供。可参考 [vivo 第三方应用安装失败说明](https://www.vivo.com.cn/service/questions/all?categoryId=155&questionId=803)。请勿自行重签、关闭安全检查或卸载已有应用。
+
+兼容包仍为构建 103，沿用同一证书和 v1、v2、v3 签名方案。它将 JAR 签名文件命名为 `CERT.SF` 和 `CERT.RSA`，应用内容与 ARM64 原包相同。此包用于排查安装器兼容性，具体机型的安装结果待验证。解压后 APK 的 SHA-256 为 `29de1756a32200b181fa4e07ae647b7e367dbeefe88e5f5051adfb9244c6584b`。
 
 ## 连接第一台主机
 

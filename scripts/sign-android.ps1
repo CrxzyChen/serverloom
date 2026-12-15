@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory)][string]$Apk,
     [Parameter(Mandatory)][string]$OutputApk,
     [switch]$InitializeSigning,
+    [switch]$UseCertBasename,
     [string]$BuildTools = (Join-Path $env:ANDROID_HOME 'build-tools/36.0.0')
 )
 
@@ -50,7 +51,12 @@ try {
         $secret = ConvertTo-SecureString -String ([IO.File]::ReadAllText($sealed))
         $env:LOOM_SIGN_PASSWORD = [Net.NetworkCredential]::new('', $secret).Password
     }
-    & $signer sign --ks $store --ks-key-alias $aliasName --ks-pass env:LOOM_SIGN_PASSWORD --key-pass env:LOOM_SIGN_PASSWORD --v4-signing-enabled false --out $outputFile $inputFile
+    # A compatibility build can use META-INF/CERT.{SF,RSA} with the same key.
+    # Keep the original basename by default so existing builds are reproducible.
+    $schemes = @('--v1-signing-enabled','true','--v2-signing-enabled','true',
+                 '--v3-signing-enabled','true','--v4-signing-enabled','false')
+    if ($UseCertBasename) { $schemes += @('--v1-signer-name','CERT') }
+    & $signer sign --ks $store --ks-key-alias $aliasName --ks-pass env:LOOM_SIGN_PASSWORD --key-pass env:LOOM_SIGN_PASSWORD @schemes --out $outputFile $inputFile
     if ($LASTEXITCODE) { throw 'APK signing failed.' }
 } finally {
     $env:LOOM_SIGN_PASSWORD = $prior

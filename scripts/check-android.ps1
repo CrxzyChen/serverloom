@@ -9,12 +9,29 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $file = (Get-Item -LiteralPath $Apk).FullName
-$verified = & "$BuildTools/apksigner.bat" verify --verbose --print-certs $file
-if ($LASTEXITCODE -or -not ($verified -match 'Verified using v3 scheme .*true')) { throw 'A valid v3 signature is required.' }
-$line = $verified | Where-Object { $_ -match '^Signer #1 certificate SHA-256 digest: ' }
-if (-not $line -or ($verified -match '^Signer #([2-9]|\d{2,}) certificate SHA-256 digest: ')) { throw 'Expected one signing identity.' }
-$signingKey = ($line -split ': ')[-1]
+function Get-ApkSigningCertificate([int]$Scheme, [string[]]$SdkRange = @()) {
+    $verified = & "$BuildTools/apksigner.bat" verify --verbose --print-certs @SdkRange $file
+    if ($LASTEXITCODE -or -not ($verified -match "^Verified using v$Scheme scheme .*: true$")) {
+        throw "APK signature v$Scheme verification failed."
+    }
+    # Build Tools 36 uses "Signer #1", while 37 identifies the verified scheme.
+    $lines = @($verified -match 'certificate SHA-256 digest:')
+    $pattern = "^(?:Signer #1|V$Scheme(?:\.0)? Signer:) certificate SHA-256 digest: ([a-f0-9]{64})$"
+    if ($verified -notcontains 'Number of signers: 1' -or $lines.Count -ne 1 -or $lines[0] -notmatch $pattern) {
+        throw "Expected one signing identity for v$Scheme."
+    }
+    return $Matches[1].ToLowerInvariant()
+}
+
+# The manifest's minSdk 29 selects v3 alone. Probe the older schemes separately
+# so a missing JAR signature or a different certificate cannot go unnoticed.
+$signingKey = Get-ApkSigningCertificate 3
 if ($ExpectedCertificate -and $signingKey -ne $ExpectedCertificate) { throw 'Unexpected signing certificate.' }
+if ((Get-ApkSigningCertificate 2 @('--min-sdk-version','24','--max-sdk-version','27')) -ne $signingKey -or
+    (Get-ApkSigningCertificate 1 @('--min-sdk-version','23','--max-sdk-version','23')) -ne $signingKey) {
+    throw 'APK signature schemes use different signing identities.'
+}
+Write-Output 'Verified APK signatures v1, v2 and v3 with one certificate'
 Write-Output "Certificate SHA256 $signingKey"
 & "$BuildTools/zipalign.exe" -c -P 16 4 $file
 if ($LASTEXITCODE) { throw 'APK alignment check failed.' }
