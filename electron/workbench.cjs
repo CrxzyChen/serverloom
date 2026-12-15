@@ -28,7 +28,9 @@ function dimensions(cols, rows) {
 }
 const { call, closeChannel, ensureAbsent, downloadFile, uploadFile, setDeadline } = require('./file-transfer.cjs')
 const { readTextBytes } = require('./file-read.cjs')
-const { validName, managedName } = require('./file-tree.cjs')
+const { backupText } = require('./file-backups.cjs')
+const { validName, managedName, itemPath, checkParent } = require('./file-tree.cjs')
+const { movedHistory } = require('./file-history.cjs')
 function entryOf(name, attrs) {
   if (!validName(name)) throw new Error('服务器返回无效文件名')
   return { name, directory: attrs.isDirectory(), link: attrs.isSymbolicLink(), size: attrs.size, modified: attrs.mtime * 1000, mode: (attrs.mode & 0o7777).toString(8).padStart(3,'0'), uid:attrs.uid, gid:attrs.gid }
@@ -56,7 +58,7 @@ async function textSnapshot(sftp, path, binding) {
   else if (link) editReason = '符号链接仅支持预览，请打开目标文件编辑'
   else if (!isUtf8(bytes)) editReason = '仅支持编辑 UTF-8 文本'
   const revision = editReason ? null : revisionOf(bytes, binding)
-  return { attrs, bom, preview: { text, truncated, revision, editReason } }
+  return { attrs, bom, bytes, preview: { text, truncated, revision, editReason } }
 }
 
 function checkRevision(snapshot, revision) {
@@ -75,7 +77,7 @@ async function replaceFile(sftp, temp, path) {
   }
 }
 
-async function saveText(sftp, path, text, revision, binding, checkTarget) {
+async function saveText(sftp, path, text, revision, binding, checkTarget, archive) {
   const original = await textSnapshot(sftp, path, binding)
   checkRevision(original, revision)
   const bytes = Buffer.from(text, 'utf8')
@@ -85,12 +87,17 @@ async function saveText(sftp, path, text, revision, binding, checkTarget) {
   // Directory write access alone must not authorize replacing a read-only file.
   const writable = await call(sftp, 'open', path, 'r+')
   await call(sftp, 'close', writable)
+  const backup = archive ? await archive(original.bytes) : undefined
+  await checkTarget()
   const temp = posix.join(posix.dirname(path), `.serverloom-${randomUUID()}.tmp`)
   const handle = await call(sftp, 'open', temp, 'wx', 0o600)
   try {
     let staged
     try {
-      await call(sftp, 'write', handle, data, 0, data.length, 0)
+      const created = await call(sftp, 'fstat', handle)
+      if (!created.isFile() || created.size !== 0 || (created.mode & 0o7777) !== 0o600)
+        throw new Error('无法确认暂存文件私有权限，已取消保存')
+      if (data.length) await call(sftp, 'write', handle, data, 0, data.length, 0)
       staged = await call(sftp, 'fstat', handle)
       if (staged.size !== data.length) throw new Error('文件未完整写入，请重试')
       const { uid, gid, mode } = original.attrs
@@ -102,14 +109,18 @@ async function saveText(sftp, path, text, revision, binding, checkTarget) {
       }
     } finally { await call(sftp, 'close', handle) }
 
+    await checkTarget()
+    const written = await textSnapshot(sftp, temp, binding)
+    if (!written.preview.revision || !written.bytes.equals(data))
+      throw new Error('暂存内容与草稿不一致，未替换原文件')
     const current = await textSnapshot(sftp, path, binding)
     checkRevision(current, revision)
     if (['uid', 'gid', 'mode'].some(key => original.attrs[key] !== current.attrs[key])) throw new Error('服务器文件权限已更改，请重新打开后再编辑')
     await checkTarget()
     await replaceFile(sftp, temp, path)
-    return { revision: revisionOf(data, binding), size: data.length, modified: staged.mtime * 1000 }
+    return { revision: revisionOf(data, binding), size: data.length, modified: staged.mtime * 1000, backup }
   } catch (error) {
-    try { await call(sftp, 'unlink', temp) }
+    try { await checkParent(sftp,temp); await call(sftp, 'unlink', temp) }
     catch { throw new Error(`${error.message}；请重新打开文件核实保存状态，并检查临时文件 ${temp}`) }
     throw error
   }
@@ -176,7 +187,7 @@ class Workbench {
       await new Promise((resolve, reject) => {
         client.once('ready', resolve)
         client.on('error', error => { reject(error); notify('error', { message: error.message }); this.close(id) })
-        client.on('close', () => { closeChannel(session.sftp); this.sessions.delete(id); reject(new Error('SSH 连接已关闭')); notify('closed', {}) })
+        client.on('close', () => { session.wakeTransfer?.(); closeChannel(session.sftp); this.sessions.delete(id); reject(new Error('SSH 连接已关闭')); notify('closed', {}) })
         client.connect({ host, port: server.port, username: server.user, ...auth, hostVerifier: trustedKeys(known), readyTimeout: 10000, keepaliveInterval: 15000, keepaliveCountMax: 3 })
       })
       this.get(id)
@@ -189,10 +200,10 @@ class Workbench {
         // Data can arrive before IPC open resolves; renderer subscribes before opening.
       } else if (!execOnly) {
         session.sftp = await call(client, 'sftp')
-          setDeadline(session.sftp, () => {
-            notify('error', { message: 'SFTP 请求超时，已关闭此文件连接，请重新连接核对结果' })
-            this.close(id)
-          })
+        setDeadline(session.sftp, () => {
+          notify('error', { message: 'SFTP 请求超时，已关闭此文件连接，请重新连接核对结果' })
+          this.close(id)
+        })
         session.sftp.on('error', error => { notify('error', { message: error.message }); this.close(id) })
         session.sftp.on('close', () => this.close(id))
       }
@@ -219,6 +230,7 @@ class Workbench {
     const s = this.sessions.get(id)
     if (!s) return
     this.sessions.delete(id)
+    s.wakeTransfer?.()
     closeChannel(s.sftp)
     s.stream?.close()
     s.client?.end()
@@ -299,13 +311,20 @@ class Workbench {
     }
   }
   async changeFile(id, action, path, destination) {
-    const { sftp, server } = this.get(id, 'files')
+    const session = this.get(id, 'files')
+    const { sftp, server } = session
     const target = remotePath(path)
     if (target === '/' || target.endsWith('/') || !['file', 'directory', 'move'].includes(action)) throw new Error('文件操作或路径无效')
     await this.verifyTarget(id)
     const to = action === 'move' ? remotePath(destination) : target
     if (to === '/' || to.endsWith('/')) throw new Error('目标必须包含完整名称')
-    if ([target,to].some(p=>p.split('/').some(managedName))) throw new Error('请勿操作暂存文件或回收项')
+    itemPath(target)
+    itemPath(to)
+    await checkParent(sftp,to)
+    if (action==='move') {
+      if (to.startsWith(target+'/')) throw new Error('不能将目录移入自身')
+      await checkParent(sftp,target)
+    }
     await ensureAbsent(sftp, to)
     await this.verifyTarget(id)
     if (action === 'file') {
@@ -318,16 +337,17 @@ class Workbench {
       await call(sftp, 'rename', target, to)
     }
     this.invalidateFiles(id)
+    const history = action==='move' ? await movedHistory(this.store,session,target,to) : ''
     const title = { file: '新建文件', directory: '新建目录', move: '移动或重命名' }[action]
     const warning = await this.audit(title, server, action === 'move' ? target + ' → ' + to : to)
-    return { path: to, completed: true, warning }
+    return { path: to, completed: true, warning:[history,warning].filter(Boolean).join('。') }
   }
   async preview(id, path) {
     const {server, sftp} = this.get(id, 'files')
     const target = remotePath(path)
     return (await textSnapshot(sftp, target, fileBinding(server, target))).preview
   }
-  async save(id, path, text, revision) {
+  async save(id, path, text, revision, backup = false) {
     const { sftp, server } = this.get(id, 'files')
     const target = remotePath(path)
     if (typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision)) throw new Error('请先打开完整的文本文件')
@@ -336,12 +356,16 @@ class Workbench {
     await this.verifyTarget(id)
     const parent = await call(sftp, 'realpath', posix.dirname(target))
     const actual = posix.join(remotePath(parent), posix.basename(target))
+    if (actual.split('/').some(managedName)) throw new Error('请使用专用入口读取回收项或备份')
+    if (actual !== target) throw new Error('文件父目录已变化，请重新打开文件')
     const key = JSON.stringify([server.host, server.port, actual])
     if (this.savingFiles.has(key)) throw new Error('此文件正在保存，请稍后重试')
     this.savingFiles.add(key)
     try {
-      const saved = await saveText(sftp, actual, text, revision, fileBinding(server, target), () => this.verifyTarget(id))
-        this.invalidateFiles(id)
+      const saved = await saveText(sftp, actual, text, revision, fileBinding(server, target),
+        async () => { await this.verifyTarget(id); await checkParent(sftp,actual) },
+        backup===true ? bytes=>backupText(this,id,actual,bytes) : null)
+      this.invalidateFiles(id)
       await this.store.record({ kind: 'command', title: '编辑文件', detail: `${server.name} · ${target}` })
         .catch(error => this.emit({ method: 'runtime/storageError', params: { message: error.message } }))
       return saved
@@ -349,10 +373,12 @@ class Workbench {
   }
   async transfer(id, remote, local, upload, options = {}) {
     const session = this.get(id, 'files'), target = remotePath(remote)
-    await this.verifyTarget(id)
+    if (target.split('/').some(managedName)) throw new Error('请勿传输暂存文件、备份或回收项')
+    const verify = async () => { await this.verifyTarget(id); await checkParent(session.sftp,target) }
+    await verify()
     const run = upload ? uploadFile : downloadFile
     const warning = await run(session.sftp, target, local, {
-      progress: () => {}, ...options, verify: () => this.verifyTarget(id)
+      progress: () => {}, ...options, verify
     })
     if (upload) this.invalidateFiles(id)
     const audit = await this.audit(upload ? '上传文件' : '下载文件', session.server, target)

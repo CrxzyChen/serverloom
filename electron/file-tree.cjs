@@ -3,14 +3,16 @@ const { call } = require('./file-transfer.cjs')
 
 const MAX_ITEMS = 1000
 const MAX_DEPTH = 32
-const managedName = name => /^\.serverloom-(?:trash-|[a-f0-9-]{36}\.(?:part|tmp)$)/i.test(name)
+const uuid = '[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}'
+const privateEntry = new RegExp('^\\.serverloom-(?:trash-'+uuid+'|backup-'+uuid+'\\.bak|'+uuid+'\\.(?:part|tmp))$','i')
+const managedName = name => privateEntry.test(name)
 const validName = name => typeof name === 'string' && !!name && name !== '.' && name !== '..' &&
   name.isWellFormed() && !/[\/\x00-\x1f\x7f\uFFFD]/.test(name)
 function itemPath(path, root = false) {
   if (root && path === '/') return path
   if (typeof path !== 'string' || !path.startsWith('/') || path.length > 4096 ||
       path.slice(1).split('/').some(name => !validName(name) || managedName(name))) {
-    throw new Error('请选择有效的绝对路径，不能操作根目录、暂存文件或回收项')
+    throw new Error('请选择有效的绝对路径，不能操作根目录、暂存文件、备份或回收项')
   }
   return path
 }

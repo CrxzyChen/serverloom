@@ -11,7 +11,8 @@ for (const name of [
   'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN', 'CODEX_CHATGPT_AUTH_TOKENS'
 ]) delete env[name]
 const fixtures = [
-  'electron', 'connection-targets', 'file-workflow', 'file-actions', 'inspection', 'inspection-watch', 'resource-alerts', 'monitor',
+  'electron', 'connection-targets', 'file-workflow', 'file-actions', 'file-center', 'file-editor',
+  'inspection', 'inspection-watch', 'resource-alerts', 'monitor',
   'copilot', 'scheduler-approvals', 'markdown'
 ]
 for (const name of fixtures) {

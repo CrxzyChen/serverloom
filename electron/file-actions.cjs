@@ -1,6 +1,7 @@
 const { posix } = require('node:path')
 const { randomUUID } = require('node:crypto')
 const { connectionVersion } = require('./store.cjs')
+const { movedHistory } = require('./file-history.cjs')
 const { call, copyBlocks, ensureAbsent, requireUploadSupport } = require('./file-transfer.cjs')
 const { itemPath, checkSelection, checkParent, remoteStamp, ensureSource, walkRemote } = require('./file-tree.cjs')
 
@@ -225,6 +226,10 @@ class FileActions {
             throw error
           }
           if (key) await this.finishRecord(key,kind==='restore').catch(()=>warnings.push('操作完成，回收记录更新失败，请核对 ' + to))
+          if (kind==='move') {
+            const warning=await movedHistory(this.wb.store,session,from,to)
+            if (warning) warnings.push(warning)
+          }
         }
         done.push(from)
         this.wb.invalidateFiles(id)

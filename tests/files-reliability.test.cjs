@@ -105,3 +105,14 @@ test('unsupported hardlink upload is rejected once before the system picker',asy
   assert.equal(picks,0)
   assert.equal(jobs.busy,false)
 })
+
+test('an acknowledged but corrupted stage of the right length is rejected before replacement',async()=>{
+  const {wb,sftp}=workspace()
+  sftp.put('/config','old')
+  const {revision}=await wb.preview('f','/config')
+  sftp.onRead=(handle)=>{if(handle.path.endsWith('.tmp'))handle.item.data[0]=65}
+  await assert.rejects(wb.save('f','/config','new',revision),/暂存内容与草稿不一致/)
+  assert.equal(sftp.at('/config').data.toString(),'old')
+  assert.ok(!sftp.operations.includes('replace'))
+  assert.equal(sftp.handles.size,0)
+})

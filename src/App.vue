@@ -5,6 +5,7 @@ import { Download } from 'lucide-vue-next'
 import SchedulerPane from './components/SchedulerPane.vue'
 import { Clock, Bell, AlarmClock } from 'lucide-vue-next'
 import FilesPane from './components/FilesPane.vue'
+import TransferCenter from './components/TransferCenter.vue'
 import MonitorPane from './components/MonitorPane.vue'
 import InspectionPane from './components/InspectionPane.vue'
 import InspectionWatchPane from './components/InspectionWatchPane.vue'
@@ -21,6 +22,7 @@ import { Minus, Copy, MessageSquare, FolderOpen, PanelRight, Maximize2, Minimize
 import MarkdownMessage from './components/MarkdownMessage.vue'
 import { Server, Plus, Search, ArrowUp, Square, Activity, Settings2, Terminal, ChevronRight, ShieldCheck, CircleHelp, PanelLeft, X, Cpu, History, ArrowRight, RefreshCw } from 'lucide-vue-next'
 const TerminalPane = defineAsyncComponent(() => import('./components/TerminalPane.vue'))
+const transferCenter=ref(null)
 const updateState=ref({version:'',phase:'idle',channel:'alpha',autoCheck:true})
 const updateLabel=computed(()=>({checking:'检查更新中',available:'发现新版本',downloading:`下载更新 ${updateState.value.progress}%`,ready:'更新已就绪',waiting:'等待完成后更新',installing:'正在安装更新',error:'更新失败',current:'已是最新版本',idle:'软件更新'}[updateState.value.phase]))
 async function showUpdates(){selectNav('settings');await nextTick();document.getElementById('software-updates')?.scrollIntoView()}
@@ -210,6 +212,8 @@ async function approve(item, decision) {
 }
 function onEvent(event) {
   const p = event.params || {}
+  if (event.method==='workbench/queue') { transferCenter.value?.receive(p); return }
+  if (event.method==='workbench/transfer') return
   updateApprovals(event.approvalSnapshot)
   if(event.method==='updates/changed'){updateState.value=p;return}
   if(event.method==='scheduler/changed'){refreshSchedules().catch(e=>error.value=e.message);return}
@@ -324,13 +328,14 @@ function openInspection(groupId, start) {
   reveal(tab)
 }
 function newTerminal(server, directory) { openTool('ssh', server, directory, true) }
+function newFiles(server,directory) { openTool('files',server,directory,true) }
 function openTool(kind, server = current.value, path, forceNew = false) {
   if (kind === 'overview') return openOverview(server)
   if (!server) return
   if (server.configStatus !== 'configured') { error.value = '请先补全服务器连接配置'; return }
   let tab = !forceNew && tabs.value.find(t => t.kind === kind && t.server.id === server.id && !staleTab(t) && t.server.connectionVersion === server.connectionVersion)
   if (!tab) {
-    const seq = kind === 'ssh' ? tabs.value.reduce((n,t) => t.kind === 'ssh' && t.server.id === server.id ? Math.max(n, t.seq || 1) : n, 0) + 1 : 0
+    const seq = ['ssh','files'].includes(kind) ? tabs.value.reduce((n,t) => t.kind === kind && t.server.id === server.id ? Math.max(n, t.seq || 1) : n, 0) + 1 : 0
     const title = toolKinds.find(t => t.kind === kind).title + (seq > 1 ? ' ' + seq : '')
     tab = { id: crypto.randomUUID(), kind, path, seq, server: JSON.parse(JSON.stringify(server)), title }
     tabs.value.push(tab)
@@ -404,7 +409,7 @@ function measure() {
 compactLayout.addEventListener('change', measure)
 function beforeUnload(event) {
   saveWorkspace()
-  if (dirtyFiles.size || fileOperations.size) event.preventDefault()
+  if (dirtyFiles.size || fileOperations.size || transferCenter.value?.busy) event.preventDefault()
 }
 window.addEventListener('beforeunload', beforeUnload)
 let drag
@@ -451,7 +456,7 @@ function keyResize(event, target) { if (['ArrowLeft', 'ArrowRight'].includes(eve
       <div v-show="page === 'workspace'" class="workspace-stack"><section v-show="!activeTab" class="workspace-home"><div class="eyebrow">SERVER WORKSPACE</div><h1>选择服务器，开始工作。</h1><p>单击打开概览，双击进入 SSH；右键直接打开文件和监控。</p><div class="home-secondary"><button @click="openEditor()">添加服务器</button><button @click="migration.openImport()">导入连接包</button></div></section>
       <template v-for="tab in tabs" :key="tab.id"><SchedulerPane v-if="tab.kind === 'schedule'" v-show="activeTab === tab.id" :task-id="tab.taskId" :snapshot="scheduleState" :servers="servers" :sessions="sessions" :models="cp.models" @changed="refreshSchedules" @open="openSchedule" @conversation="openRun"/><InspectionPane v-else-if="tab.kind === 'inspection'" :thresholds="thresholdsByConnection" v-show="activeTab === tab.id" :scope="tab.scope" :servers="servers" :groups="groups" :active="page === 'workspace' && activeTab === tab.id && !expanded && (!compactWorkspace || !copilot)" @overview="openOverview" @open="openTool" @watch="groupId => openWatch({groupId})"/>
         <InspectionWatchPane v-else-if="tab.kind === 'watch'" v-show="activeTab === tab.id" :scope="tab.scope" :snapshot="watchState" :servers="servers" :groups="groups" @open="openTool"/>
-        <ServerOverview v-else-if="tab.kind === 'overview'" v-show="activeTab === tab.id" :server="servers.find(s => s.id === tab.server.id) || tab.server" :testing="testing" @open="openTool" @edit="openEditor" @test="checkConnection" @chat="server => newChat(server.id)" @migrate="server => migration.openExport([server.id])" /><div v-else-if="tab.kind !== 'files' && staleTab(tab)" v-show="activeTab === tab.id" class="pane-error" role="alert">服务器连接配置已变化，旧工具已停用。请核对目标后从服务器列表重新打开。</div><TerminalPane v-else-if="tab.kind === 'ssh'" :initial-directory="tab.path" @new-terminal="newTerminal" v-show="activeTab === tab.id" :server="tab.server" :active="page === 'workspace' && activeTab === tab.id && !expanded && (!compactWorkspace || !copilot)" /><FilesPane v-else-if="tab.kind === 'files'" v-show="activeTab === tab.id" :ref="pane => registerFilePane(tab.id, pane)" :server="tab.server" :initial-path="tab.path" :path-request="tab.pathRequest" :active="page==='workspace' && activeTab===tab.id && !expanded && (!compactWorkspace || !copilot)" :stale="staleTab(tab)" @dirty="setFileDirty(tab.id, $event)" @operation="setFileOperation(tab.id, $event)" @terminal="newTerminal" @ask="ask" /><MonitorPane v-else :thresholds="thresholdsByConnection.get(tab.server.connectionVersion)" v-show="activeTab === tab.id" :server="tab.server" :active="page === 'workspace' && activeTab === tab.id && !expanded && (!compactWorkspace || !copilot)" @ask="ask" /></template></div>
+        <ServerOverview v-else-if="tab.kind === 'overview'" v-show="activeTab === tab.id" :server="servers.find(s => s.id === tab.server.id) || tab.server" :testing="testing" @open="openTool" @edit="openEditor" @test="checkConnection" @chat="server => newChat(server.id)" @migrate="server => migration.openExport([server.id])" /><div v-else-if="tab.kind !== 'files' && staleTab(tab)" v-show="activeTab === tab.id" class="pane-error" role="alert">服务器连接配置已变化，旧工具已停用。请核对目标后从服务器列表重新打开。</div><TerminalPane v-else-if="tab.kind === 'ssh'" :initial-directory="tab.path" @new-terminal="newTerminal" v-show="activeTab === tab.id" :server="tab.server" :active="page === 'workspace' && activeTab === tab.id && !expanded && (!compactWorkspace || !copilot)" /><FilesPane v-else-if="tab.kind === 'files'" v-show="activeTab === tab.id" :ref="pane => registerFilePane(tab.id, pane)" :server="tab.server" :initial-path="tab.path" :path-request="tab.pathRequest" :active="page==='workspace' && activeTab===tab.id && !expanded && (!compactWorkspace || !copilot)" :stale="staleTab(tab)" @dirty="setFileDirty(tab.id, $event)" @operation="setFileOperation(tab.id, $event)" @terminal="newTerminal" @new-files="newFiles" @transfers="transferCenter?.open()" @ask="ask" /><MonitorPane v-else :thresholds="thresholdsByConnection.get(tab.server.connectionVersion)" v-show="activeTab === tab.id" :server="tab.server" :active="page === 'workspace' && activeTab === tab.id && !expanded && (!compactWorkspace || !copilot)" @ask="ask" /></template></div>
       <section v-if="page === 'settings'" class="settings-page">
         <div class="eyebrow">ENGINE / LOCAL RUNTIME</div><h1>运行时设置</h1><p>打开客户端时自动启动 Codex 并读取已有登录状态，关闭窗口后保留托盘运行；选择“退出 ServerLoom”才会停止。</p>
         <UpdateSettings :state="updateState" @action="updateAction"/>
@@ -476,7 +481,7 @@ function keyResize(event, target) { if (['ArrowLeft', 'ArrowRight'].includes(eve
   </div>
   <div v-if="error && !copilot" class="global-error" role="alert">{{ error }}<button @click="error = ''">关闭</button></div>
   <div v-if="savedNotice && !copilot" class="global-notice" role="status">{{ savedNotice }}<button aria-label="关闭保存提示" @click="savedNotice = ''">关闭</button></div>
-  <footer class="statusbar"><span><span class="status-dot" :class="state" />{{ state === 'ready' ? 'Runtime ready' : statusText }}</span><span>{{ servers.length }} 台服务器<span class="divider" />{{ tabs.length }} 个标签页<span class="divider" />v{{ updateState.version }}</span><button style="font-size:11px" @click="selectNav('scheduler')">{{scheduleState.paused?'调度已暂停':scheduleState.current?'任务执行中':'Scheduler 就绪'}}</button><button class="update-status" :class="{highlight:['available','ready','waiting'].includes(updateState.phase)}" :title="updateLabel" aria-label="软件更新" @click="showUpdates()"><Download :size="14"/><span>{{updateLabel}}</span></button><QuotaStatus :value="cp.limits" :error="cp.limitsError" :updated="cp.limitsAt" :loading="cp.limitsLoading" :plan="account?.planType" @refresh="cp.refreshLimits"/></footer>
+  <footer class="statusbar"><span><span class="status-dot" :class="state" />{{ state === 'ready' ? 'Runtime ready' : statusText }}</span><span>{{ servers.length }} 台服务器<span class="divider" />{{ tabs.length }} 个标签页<span class="divider" />v{{ updateState.version }}</span><button style="font-size:11px" @click="selectNav('scheduler')">{{scheduleState.paused?'调度已暂停':scheduleState.current?'任务执行中':'Scheduler 就绪'}}</button><TransferCenter ref="transferCenter"/><button class="update-status" :class="{highlight:['available','ready','waiting'].includes(updateState.phase)}" :title="updateLabel" aria-label="软件更新" @click="showUpdates()"><Download :size="14"/><span>{{updateLabel}}</span></button><QuotaStatus :value="cp.limits" :error="cp.limitsError" :updated="cp.limitsAt" :loading="cp.limitsLoading" :plan="account?.planType" @refresh="cp.refreshLimits"/></footer>
     <dialog ref="editor" @cancel.prevent="closeEditor">
       <form @submit.prevent="save">
         <div class="dialog-header"><h2>{{ form.id ? '编辑服务器' : '添加服务器' }}</h2><button type="button" aria-label="关闭服务器表单" @click="closeEditor"><X :size="18" /></button></div>

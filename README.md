@@ -2,7 +2,7 @@
 
 **A desktop workspace for AI-assisted server operations.**
 
-ServerLoom brings your server inventory, SSH terminals, SFTP files, network monitoring and a Codex-powered Copilot into one Electron + Vue 3 app. The Windows x64 development build is **0.11.0-alpha.9**. Published downloads are listed separately in Releases.
+ServerLoom brings your server inventory, SSH terminals, SFTP files, network monitoring and a Codex-powered Copilot into one Electron + Vue 3 app. The Windows x64 development build is **0.11.0-alpha.10**. Published downloads are listed separately in Releases.
 
 > Alpha software: start with a non-production server. Remote commands run with the permissions of your SSH account. This is an independent project, not an official OpenAI product.
 
@@ -26,8 +26,10 @@ The development build bundles the public [Codex 0.177.4](https://github.com/open
 - Open independent terminals on the same host, search scrollback with **Ctrl+Shift+F** and check OpenSSH, the interactive shell and SFTP separately in **分项诊断**.
 - In an SSH terminal, select a command or output and press **Ctrl+C**, **Ctrl+Shift+C** or **Ctrl+Insert**. You can also right-click the selection or use **复制选区**. With no selection, **Ctrl+C** still interrupts the remote command.
 - Paste text with **Ctrl+V**, **Ctrl+Shift+V**, **Shift+Insert**, the **粘贴** button or a right-click with no selection. The terminal asks for confirmation before sending text containing line breaks or control characters, including a trailing newline.
-- Search an entire directory, pin locations, create or move entries, and transfer multiple files with progress, cancellation and selective retry. Uploads require the SFTP `hardlink@openssh.com` extension and owner-only permissions. Existing remote names are preserved.
-- Edit UTF-8 text files up to 256 KiB in the SFTP file manager with **编辑** and **Ctrl+S**. Changing a connection disables its old tabs and preserves unsaved drafts for copying.
+- Search large SFTP directories, open multiple file tabs on one server and work with local and remote files side by side. Use the context menu or keyboard to copy, move, inspect permissions, move items to the remote recycle bin and restore them.
+- Preview folder transfers before confirming. Use **传输中心** to pause, cancel or retry selected items. Interrupted transfers can resume from a verified checkpoint for up to ten minutes while the app stays open. Remote uploads require the SFTP `hardlink@openssh.com` extension and owner-only staging.
+- Edit complete UTF-8 files up to 256 KiB with line numbers, highlighting, find and replace, a change preview and optional private remote backups. Restoring a backup loads an editable draft. Changing a connection disables old tabs and preserves unsaved drafts for copying.
+- Open **查看日志** to page through UTF-8 logs, follow a growing file and filter the current page. Review a locally masked selection before creating a read-only Copilot draft. [File manager guide](docs/workspace.md#文件管理).
 - Independent Copilot panel with conversation history, Markdown, attachments, model/reasoning selectors and Agent/Plan modes. Use the Composer's permissions menu to choose standard permissions, per-operation approval, fixed read-only checks or full local access for each conversation. Full access applies to manual Agent turns and uses the current Windows account's permissions.
 - Native plan/goal status and account usage in the status bar, when supported by the runtime/account.
 - Local Scheduler: once, interval, daily or weekly, explicit timezone, skip/catch-up-once policy and run history.

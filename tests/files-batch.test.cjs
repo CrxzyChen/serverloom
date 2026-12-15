@@ -4,6 +4,7 @@ const fs=require('node:fs/promises')
 const {join,resolve}=require('node:path')
 const {Workbench}=require('../electron/workbench.cjs')
 const {FileJobs}=require('../electron/file-jobs.cjs')
+const {LocalFiles}=require('../electron/local-files.cjs')
 const {SftpFixture}=require('./fixtures/sftp.cjs')
 
 async function fixture() {
@@ -67,6 +68,26 @@ test('changed sources and a local junction are never followed after folder confi
   assert.ok(result.errors.some(e=>e.includes('变化')))
   assert.ok(!sftp.files.has('/etc/data/子目录/hello.txt'))
   assert.ok(!sftp.files.has('/etc/data/link'))
+})
+
+test('local panes require a native root, reject arbitrary names and invalidate stale directory selections', async()=>{
+  const {jobs,root,from}=await fixture()
+  const local=new LocalFiles(jobs)
+  const request={upload:true,directory:'/etc'}
+  await assert.rejects(local.plan('f',{...request,names:['thing']}),/重新选择/)
+  await fs.symlink(join(root,'received'),join(from,'alias'),process.platform==='win32'?'junction':'dir')
+  const base=await local.list('f',{action:'choose'})
+  assert.equal(base.dir,from)
+  assert.equal(base.skipped,1)
+  for (const name of ['../received','alias','..',join(root,'received')])
+    await assert.rejects(local.plan('f',{...request,names:[name],token:base.token}),/授权/)
+  const next=await local.list('f',{action:'enter',token:base.token,name:'子目录'})
+  await assert.rejects(local.plan('f',{...request,token:base.token,names:['子目录']}),/变化/)
+  const plan=await local.plan('f',{...request,token:next.token,names:['hello.txt']})
+  assert.equal(plan.entries[0].to,'/etc/hello.txt')
+  const top=await local.list('f',{action:'up',token:next.token})
+  assert.ok(top.atRoot)
+  assert.equal((await local.list('f',{action:'up',token:top.token})).dir,from)
 })
 
 test('server directory copies never follow links or let unsafe Windows names enter the queue',async()=>{
