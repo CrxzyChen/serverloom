@@ -28,6 +28,13 @@ function request(value) {
   }
   return q
 }
+// Legacy Linux query clients append a delimiter after the JSON body. At
+// a decoder boundary it can remain unread and reset the socket. Prefix one
+// JSON whitespace byte so old binaries also return the full requested series.
+function queryPayload(query) {
+ const body=JSON.stringify(query)
+ return Buffer.byteLength(body)%128===0 ? ' '+body : body
+}
 function configuration(value={}){
  const c={version:1,intervalSeconds:value.intervalSeconds??5,budgetMiB:value.budgetMiB??1024,modules:value.modules??['network','system']}
  if(!Number.isInteger(c.intervalSeconds)||c.intervalSeconds<5||c.intervalSeconds>300||!Number.isInteger(c.budgetMiB)||c.budgetMiB<64||c.budgetMiB>102400||!Array.isArray(c.modules)||!c.modules.length||new Set(c.modules).size!==c.modules.length||c.modules.some(m=>!['network','system'].includes(m)))throw new Error('采集配置无效')
@@ -49,7 +56,7 @@ class Collector {
    if (probe === 'absent') return { installed: false }
    if (probe !== 'installed') throw new Error('无法识别安装状态')
    signal.throwIfAborted()
-   const raw = await this.command(s, `${binary} query`, JSON.stringify(request({ op: 'status' })))
+   const raw = await this.command(s, `${binary} query`, queryPayload(request({ op: 'status' })))
    const reply = JSON.parse(raw)
    if (reply?.protocol !== 1) return { installed: true, incompatible: true }
    if (reply.ok !== true) throw new Error('采集器暂时无法返回状态')
@@ -67,7 +74,7 @@ class Collector {
  async query(serverId,value,version){const q=request(value);return this.connected(serverId,version,async s=>{
   const probe=await this.command(s,`if [ -x ${binary} ]; then printf installed; else printf absent; fi`)
   if(probe==='absent')return {installed:false}
-  let raw;try{raw=await this.command(s,`${binary} query`,JSON.stringify(q))}catch(e){const diagnostic=await this.diagnose(s,e);return {installed:true,unavailable:true,error:diagnostic.message,diagnostic}}
+  let raw;try{raw=await this.command(s,`${binary} query`,queryPayload(q))}catch(e){const diagnostic=await this.diagnose(s,e);return {installed:true,unavailable:true,error:diagnostic.message,diagnostic}}
   const reply=JSON.parse(raw);if(reply.protocol!==1)throw new Error('采集器查询协议不兼容，请升级客户端');if(!reply.ok)throw new Error(reply.error||'采集器查询失败');return {installed:true,...reply}
  })}
  async snapshot(serverId,value,version){
@@ -75,7 +82,7 @@ class Collector {
   return this.connected(serverId,version,async s=>{
    const probe=await this.command(s,`if [ -x ${binary} ]; then printf installed; else printf absent; fi`)
    if(probe==='absent')return {installed:false}
-   const read=async query=>{const reply=JSON.parse(await this.command(s,`${binary} query`,JSON.stringify(query)));if(reply.protocol!==1)throw new Error('查询协议不兼容，请升级客户端');if(!reply.ok)throw new Error(reply.error);return reply.data}
+   const read=async query=>{const reply=JSON.parse(await this.command(s,`${binary} query`,queryPayload(query)));if(reply.protocol!==1)throw new Error('查询协议不兼容，请升级客户端');if(!reply.ok)throw new Error(reply.error);return reply.data}
    let status
    try { status=await read({protocol:1,op:'status'}) }
    catch(error){
@@ -83,12 +90,14 @@ class Collector {
     const diagnostic=await this.diagnose(s,error)
     return {installed:true,unavailable:true,error:diagnostic.message,diagnostic,status:{...info,error:diagnostic.message,modules:{}},catalog:[]}
    }
-   const catalog=await read({protocol:1,op:'catalog'})
-   const interfaces=catalog.filter(m=>m.name==='network.rx_bytes').map(m=>m.entity)
+   // CPU, memory and mount histories bind their entity using status.
+   // Only a network query needs the potentially expensive interface catalog.
    if(value.resource) {
     const gauge=await readGauge(status,value,q,read)
-    return {installed:true,status,catalog,entity:q.entity,rx:null,tx:null,gauge}
+    return {installed:true,status,catalog:[],entity:q.entity,rx:null,tx:null,gauge}
    }
+   const catalog=await read({protocol:1,op:'catalog'})
+   const interfaces=catalog.filter(m=>m.name==='network.rx_bytes').map(m=>m.entity)
    if(value.strictEntity && q.entity && !interfaces.includes(q.entity))
     return {installed:true,status,catalog,entity:q.entity,rx:null,tx:null,noInterface:true}
    const entity=interfaces.includes(q.entity)?q.entity:interfaces.find(n=>n!=='lo')||interfaces[0]
@@ -104,7 +113,7 @@ class Collector {
    for (const field of metrics) {
     signal?.throwIfAborted()
     const query = request({ op: 'history', from, to, entity: 'host', metric: 'system.' + field })
-    const reply = JSON.parse(await this.command(s, binary + ' query', JSON.stringify(query)))
+    const reply = JSON.parse(await this.command(s, binary + ' query', queryPayload(query)))
     if (reply.protocol !== 1 || reply.ok !== true) throw new Error('系统指标不可用，请检查采集器版本和服务状态')
     const data = reply.data
     if (data?.metric !== query.metric || data.entity !== query.entity || data.from !== from || data.to !== to) throw new Error('系统指标与目标时间范围不匹配')
@@ -136,6 +145,12 @@ class Collector {
     const previous=JSON.parse(existing)
     if(previous.version&&(!semver.valid(previous.version)||!semver.valid(manifest.version)||semver.gt(previous.version,manifest.version)))throw new Error('服务器采集器版本更新，不能使用此客户端降级')
     if(previous.schema && previous.schema!==manifest.schema)throw new Error('此升级涉及数据结构变化，需要专用迁移流程；已保留现有服务')
+    // Mirror the collector's 64 MiB pause threshold using unprivileged
+    // available blocks. Unsupported stat formats still use the health check.
+    const space=await this.workbench.command(s.id,"if [ -d /var/lib/serverloom-collector ]; then stat -f -c '%a %S' /var/lib/serverloom-collector; else stat -f -c '%a %S' /var/lib; fi")
+    const blocks=space.code===0 && /^(\d+) (\d+)$/.exec(space.stdout.trim())
+    if(blocks&&Number(blocks[2])>0&&Number(blocks[1])*Number(blocks[2])<64*1048576)
+     throw new Error('采集数据分区可用空间不足 64 MiB，服务将暂停采样。请检查分区占用后再安装。尚未上传文件或停止原服务。')
     const name=`serverloom-collector-linux-${arch}`
     for(const file of [name,'install.sh']){const bytes=await readFile(join(this.resourceDir,file));if(createHash('sha256').update(bytes).digest('hex')!==manifest.files[file])throw new Error('采集器资源校验失败')}
     const stage=`/tmp/serverloom-deploy-${randomUUID()}`

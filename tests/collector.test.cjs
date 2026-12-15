@@ -171,6 +171,32 @@ test('gauge queries bind metric, mount identity and window, preserve zero and re
  await assert.rejects(get('memory',q=>({...series(q),points:[{time:1810,value:50}]})),/时间戳/)
  assert.equal((await readGauge({},{resource:'cpu'},range,()=>assert.fail('old versions cannot serve gauges'))).supported,false)
 })
+test('legacy resource histories keep the 300 point limit without a catalog scan or delimiter reset', async () => {
+ const from=1700000000, to=1700003600
+ const calls=[]
+ const wb={open:async()=>({id:'s'}),close:()=>{},command:async(id,cmd,input)=>{
+  const ok=data=>({code:0,stdout:JSON.stringify({protocol:1,ok:true,data})})
+  if(cmd.startsWith('if '))return {code:0,stdout:'installed'}
+  const q=JSON.parse(input)
+  calls.push(q.op)
+  if(q.op==='status')return ok({version:'0.1.0-alpha.5',capabilities:['resources.history.v1']})
+  assert.equal(q.op,'history')
+  assert.equal(q.maxPoints,300)
+  assert.equal(Buffer.byteLength(JSON.stringify(q)),128)
+  assert.equal(Buffer.byteLength(input),129)
+  assert.equal(input.trim(),JSON.stringify(q))
+  return ok({...q,stepSeconds:15,points:[{time:from,value:25,peak:28,samples:3,invalid:0}]})
+ }}
+ const c=new Collector(wb,'unused')
+ const snap=await c.snapshot('server',{from,to,resource:'memory',entity:'eth0'})
+ assert.equal(snap.gauge.series.points[0].value,25)
+ assert.deepEqual(snap.catalog,[])
+ await c.query('server',{op:'history',metric:'system.memory_percent',entity:'host',from,to})
+ // Use byte length even if the interface has multibyte characters.
+ await c.query('server',{op:'history',metric:'network.rx_bytes',entity:'网卡卡',from,to})
+ assert.deepEqual(calls,['status','history','history','history'])
+})
+
 test('an exact alert interface is never substituted with the first current NIC',async()=>{
  const wb={open:async()=>({id:'s'}),close:()=>{},command:async(id,cmd,input)=>{
    if(cmd.startsWith('if '))return {code:0,stdout:'installed'}
