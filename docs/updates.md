@@ -20,7 +20,7 @@ Installed builds respect the updater's system and rollout eligibility decision a
 
 The client hashes the downloaded installer and checks its size, then repeats those checks after the queue and backup are prepared. A changed or missing file stops the handoff, releases the scheduler and requires a new check. The next check creates a fresh updater instance so a cached file is revalidated. A new unsaved edit during final preparation also stops the handoff. The caller must confirm again after saving. File integrity and Windows publisher identity are separate checks.
 
-Android uses the same public release index only on request. The APK filename supplies the Android version independently of the desktop tag. See the [Android guide](android-beta.6.md) for channel selection, local file review and manual installation.
+Android uses the same public release index only on request. The APK filename supplies the Android version independently of the desktop tag. See the [Android guide](android-beta.7.md) for channel selection, local file review and manual installation.
 
 ## Task coordination
 
@@ -50,7 +50,7 @@ The release workflow builds on a version tag matching `package.json`, then creat
 
 ### Windows code signing
 
-Windows Beta.1 through Beta.6 are unsigned. The project is considering free signing options only. Prerelease builds can continue with an explicit warning and file checksums. Checksums establish file integrity relative to the supplied digest. They cannot identify the publisher. The existing stable release check still requires valid, matching Authenticode signatures on the application and installer.
+Windows Beta.1 through Beta.7 are unsigned. The project is considering free signing options only. Prerelease builds can continue with an explicit warning and file checksums. Checksums establish file integrity relative to the supplied digest. They cannot identify the publisher. The existing stable release check still requires valid, matching Authenticode signatures on the application and installer.
 
 [SignPath Foundation](https://signpath.org/terms) offers free signing for eligible open-source projects under the foundation's publisher name. Its [application](https://signpath.org/apply) asks for evidence of adoption and a verifiable build process. If pursuing this option, document the review and approval roles and privacy policy, and keep upstream executables outside the project signing scope. No integration is active. [Microsoft Store signing](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/code-signing-options) covers MSIX distribution through the Store. It does not sign the NSIS installer distributed on GitHub.
 
@@ -58,13 +58,13 @@ For trusted version tags the build step reads optional repository secrets `WINDO
 
 ### Portable migration
 
-The portable migration test runs the previous executable and the candidate sequentially in a fresh synthetic profile. It checks the server identity, connection version, paused schedule, saved update channel, disabled automatic checks and both 880 px and 1360 px layouts. Beta.6 covers source builds Beta.1 through Beta.5. The test never invokes an installed user's application or publishes an update.
+The portable migration test runs the previous executable and the candidate sequentially in a fresh synthetic profile. It checks the server identity, connection version, paused schedule, saved update channel, disabled automatic checks and both 880 px and 1360 px layouts. Beta.7 covers upgrades from Beta.1 through Beta.6. The test never invokes an installed user's application or publishes an update.
 
 Beta.4 also handles an application-managed key that already belongs to the current user on a volume granting Modify access. Windows distinguishes [changing permissions and assigning an owner](https://learn.microsoft.com/en-us/windows/win32/secauthz/standard-access-rights). The app requests an owner change only if needed. After writing permissions, it reads them back and verifies the owner and a protected list granting full control exclusively to that user. A failed check stops the connection attempt. External key files remain untouched.
 
 ## Verification
 
-To exercise the packaged Windows application over SSH, run `node scripts/smoke-service-ssh.mjs "<unpacked-folder>/NodeTern.exe" "<output-directory>"` in the repository with Go and the development dependencies installed. Use a trusted copy built from the current version. The test creates a fresh application profile and a loopback SSH server with generated sample identities. It imports the synthetic connection bundle and checks the actual service queries, status changes, denied access, clock differences, missing Docker CLI and a truncated list of 520 services. It stops the test server at the end. The output directory retains the isolated fixture and profile for review.
+To exercise the packaged Windows application over SSH, run `node scripts/smoke-service-ssh.mjs "<unpacked-folder>/NodeTern.exe" "<output-directory>"` in the repository with Go and the development dependencies installed. Use a trusted copy built from the current version. The test creates a fresh application profile and a loopback SSH server with generated sample identities. It imports the synthetic connection bundle and checks the actual service queries, status changes, denied access, clock differences, missing Docker CLI and a truncated list of 520 services. It then restarts the isolated profile and checks the encrypted selections and a two-host refresh. It stops the test server at the end. The output directory retains the isolated fixture and profile for review.
 
 For a local Windows and Android candidate, place the verified Windows assets, their checksums and `更新说明.md` under `Windows/`, then put the output of `scripts/package-android.ps1` under `Android/`. The top-level `README.md` names both versions and the delivered packages. Run `node scripts/check-delivery.cjs <directory> --create` once to create a combined SHA-256 list. The command refuses unexpected files and will never overwrite an existing list. Run the same command without `--create` to compare all files against the saved hashes. Keep the original platform-specific signature checks in the build process.
 

@@ -39,7 +39,7 @@ function service(block,remote) {
   const item = {id,name:id,state,load,sub}
   if (result) item.result=result
   if (/^[0-9]{1,9}$/.test(p.get('NRestarts'))) item.restarts=Number(p.get('NRestarts'))
-  const m = p.get('StateChangeTimestamp')?.match(/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d) UTC$/)
+  const m = p.get('StateChangeTimestamp')?.match(/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d) (?:UTC|GMT|\+0000)$/)
   if (m) {
     const iso=m[1]+'T'+m[2]+'Z', stamp=Date.parse(iso)
     if (stamp>0 && stamp/1000<=remote+5 && new Date(stamp).toISOString().replace('.000Z','Z')===iso)
@@ -52,9 +52,9 @@ function parseSource(kind,{code,stdout='',stderr=''},now) {
   if (Buffer.byteLength(stdout)>262144 || Buffer.byteLength(stderr)>4096) return {state:'oversize'}
   if (code!==0) {
     if (code===127) return {state:'absent'}
-    if (code===126 || /permission denied|access denied|operation not permitted/i.test(stderr)) return {state:'denied'}
-    if (/cannot connect|connection refused|failed to connect to bus|not been booted with systemd|no such file or directory/i.test(stderr)) return {state:'unavailable'}
-    if (/unknown option|unknown flag|template parsing/i.test(stderr)) return {state:'unsupported'}
+    if (code===126 || /permission denied|access denied|operation not permitted|interactive authentication required|accessdenied/i.test(stderr)) return {state:'denied'}
+    if (/cannot connect|connection refused|failed to connect to bus|not been booted with systemd|no such file or directory|error during connect|failed to get d-bus connection|host is down/i.test(stderr)) return {state:'unavailable'}
+    if (/unknown (?:shorthand )?(?:option|flag|command)|unrecognized option|invalid option|template parsing|can't evaluate field|is not a docker command|client version .* is too (?:new|old)/i.test(stderr)) return {state:'unsupported'}
     return {state:'failed'}
   }
   const raw=stdout.replaceAll('\r\n','\n')
@@ -84,19 +84,26 @@ class ServiceStatus {
   }
   cancel(id,reason='服务查询已取消') {
     const current=this.current
-    if (current && (id===undefined || id===current.id)) current.abort.abort(new Error(reason))
+    if (id===undefined) this.follows?.pause()
+    else if (id===this.follows?.latest?.requestId) this.follows.latest=null
+    if (current && (id===undefined || id===current.id)) {
+      this.follows?.fail(current.target)
+      current.abort.abort(new Error(reason))
+    }
   }
   changed(servers) {
+    this.follows?.invalidate(servers)
     if (this.current && !targetsCurrent({servers},[this.current.target]))
       this.cancel(undefined,'连接已变化，请重新打开服务状态')
   }
-  async read(input) {
+  async read(input,onlyFollowed=false) {
     const {requestId,id,connectionVersion:version,authorizationId}=input || {}
     if (typeof requestId!=='string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(requestId) ||
         !id || !version || ![id,version,authorizationId].every(x=>typeof x==='string' && x.length<=256))
       throw new Error('服务查询目标无效')
     if (this.blocked()) throw new Error('当前暂停连接，请稍后重试')
-    this.cancel()
+    if (this.current) this.cancel(this.current.id)
+    if (this.follows) this.follows.latest=null
     const job=this.current={id:requestId,target:{id,version,authorizationId},abort:new AbortController()}
     const {signal}=job.abort
     const timer=setTimeout(()=>job.abort.abort(new Error('服务查询超时，请稍后重试')),this.timeout)
@@ -105,10 +112,13 @@ class ServiceStatus {
       const data=await this.store.read()
       signal.throwIfAborted()
       if (this.blocked() || this.current!==job || !targetsCurrent(data,[job.target]) ||
-          data.servers.find(s=>s.id===id)?.configStatus!=='configured') throw new Error('连接已变化或未配置，请重新核对')
+          data.servers.find(s=>s.id===id)?.configStatus!=='configured' ||
+          (onlyFollowed && !this.follows?.has(data,job.target))) throw new Error('连接或关注范围已变化，请重新核对')
+      return data
     }
     const run=async()=>{
-      await valid()
+      const data=await valid()
+      this.follows?.started(data,job.target)
       const result=await this.collector.connected(id,version,async session=>{
         signal.throwIfAborted()
         const read=async kind=>{
@@ -129,10 +139,24 @@ class ServiceStatus {
         if (/指纹|verification failed/i.test(error.message)) throw new Error('主机指纹未通过核验，请检查 SSH 信任配置')
         throw new Error('无法建立只读连接，请核对 SSH 配置和网络')
       })
-      await valid()
-      return result
+      const latest=await valid()
+      if (this.follows) {
+        try { await this.follows.record(latest,job,result,onlyFollowed) }
+        catch (e) {
+          signal.throwIfAborted()
+          this.follows.fail(job.target)
+          if (onlyFollowed) throw e
+          result.followError='关注记录未能更新，请核对本机加密存储'
+        }
+        await valid()
+      }
+      return onlyFollowed ? this.follows.list(job.target) : result
     }
     try { return await Promise.race([run(),interrupted]) }
+    catch (error) {
+      if (this.current===job) this.follows?.fail(job.target)
+      throw error
+    }
     finally { clearTimeout(timer); if(this.current===job)this.current=null }
   }
 }

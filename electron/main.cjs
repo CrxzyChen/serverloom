@@ -35,7 +35,7 @@ let window, runtime, store, workbench, migration, attachments, copilot, migratio
 const threads = new Map()
 const connectionChecks = new Set()
 const updateOperations = new Set()
-const updateProtected = /^(support:export|backup:(enter|create)|collector:|service:read|inspection:run|incident:(save|recheck)|watch:(save|enable|remove|run|read|silence|ack)|workbench:(open|input|list|stat|change|preview|save|transfer|bandwidth)|server:test|migration:|runtime:(start|login)|attachments:add)/
+const updateProtected = /^(support:export|backup:(enter|create)|collector:|service:(read|follow$|refresh-followed)|inspection:run|incident:(save|recheck)|watch:(save|enable|remove|run|read|silence|ack)|workbench:(open|input|list|stat|change|preview|save|transfer|bandwidth)|server:test|migration:|runtime:(start|login)|attachments:add)/
 const dev = !app.isPackaged && process.env.SERVERS_DEV === '1'
 function windowState() { return { maximized: !!window?.isMaximized(), focused: !!window?.isFocused(), fullscreen: !!window?.isFullScreen() } }
 function confirmDiscardEdits(action) {
@@ -187,10 +187,18 @@ if (primaryInstance) app.whenReady().then(async () => {
   })
   serviceStatus = new (require('./service-status.cjs').ServiceStatus)(store, collector,
     () => quitting || leavingForRecovery || updates?.blockNew || inspectionWatch.holds.size > 0)
+  const {ServiceFollows,pruneFollows}=require('./service-follows.cjs')
+  serviceStatus.follows=new ServiceFollows(store,require('electron').safeStorage)
   handle('service:read', value => serviceStatus.read(value))
+  handle('service:followed', () => serviceStatus.follows.list())
+  handle('service:refresh-followed', value => serviceStatus.read(value,true))
+  handle('service:follow', value => {
+    if (serviceStatus.blocked()) throw new Error('当前暂停修改，请稍后重试')
+    return serviceStatus.follows.change(value)
+  })
   handle('service:cancel', id => { if (typeof id === 'string') serviceStatus.cancel(id) })
   const scheduleApprovals = new ScheduleApprovals(event => { runtime.emit('event',event) })
-  store.beforeCommit = data => inspectionWatch.prepare(data)
+  store.beforeCommit = data => { pruneFollows(data); inspectionWatch.prepare(data) }
   store.onInventoryCommitted = (servers, data) => {
     scheduleApprovals.invalidate(data)
     fileJobs.inventoryChanged(servers)
@@ -309,7 +317,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     }
   })
   handle('data:load', async () => {
-    const data = await store.read()
+    const {serviceFollows: privateFollows,...data} = await store.read()
     return { ...data, inspectionWatch: inspectionWatch.snapshot(), servers: data.servers.map(forRenderer), runtime: { state: runtime.state, detail: runtime.detail || '', version: runtimeVersion }, window: windowState(), approvalSnapshot: approvalSnapshot() }
   })
   handle('window:control', action => {

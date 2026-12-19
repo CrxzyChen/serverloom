@@ -382,6 +382,8 @@ class InstalledReleaseTest {
                     "brand",
                     "direct",
                     "services",
+                    "followSave",
+                    "followRead",
                     "resume",
                     "resumeGroup",
                     "favoriteSave",
@@ -425,6 +427,24 @@ class InstalledReleaseTest {
             if (mode == "translated") {
                 find("请安装通用版")
                 find("关闭")
+                return
+            }
+            if (mode == "followSave") {
+                tap("edge-01")
+                tap("服务状态")
+                tap("关注 jobs-worker")
+                find("取消关注 jobs-worker")
+                tap("关闭服务状态")
+                return
+            }
+            if (mode == "followRead") {
+                tap("关注服务")
+                find("待核对 1")
+                tap("刷新 · 1 台")
+                find("异常 1")
+                tap("变化记录 jobs-worker edge-01")
+                find("开始关注 · 异常退出")
+                tap("关闭关注服务")
                 return
             }
             if (mode == "services") {

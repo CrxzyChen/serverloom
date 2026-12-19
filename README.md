@@ -6,7 +6,7 @@
 
 [Download Beta.2 for Windows and Android / 下载 Windows 和 Android 公测版](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.2)
 
-**Local candidate / 本地候选版** · Windows `0.11.0-beta.6` and Android `0.1.0-beta.6` (107) can check Docker containers and systemd services over SSH. Filter failures, compare consecutive readings and add a timestamped result to an incident note. [服务状态与告警排查](docs/beta.6.md) · [Android 操作指南](docs/android-beta.6.md) · [Beta.5 总览与告警处理](docs/beta.5.md). Public downloads still point to Beta.2.
+**Local candidate / 本地候选版** · Windows `0.11.0-beta.7` and Android `0.1.0-beta.7` (108) let you pin Docker containers and systemd services per host. Filter a cross-host view by status, refresh a selection and compare recent changes with nearby alerts. [关注服务与验收说明](docs/beta.7.md) · [Android 操作指南](docs/android-beta.7.md) · [构建空间](docs/build-space.md). Public downloads still point to Beta.2.
 
 NodeTern was previously called ServerLoom. The new name starts with Windows x64 `0.11.0-beta.2` and Android `0.1.0-beta.2` build 103. Both keep the existing application identities, saved connections and pairing formats. See the [logo and upgrade guide / 品牌与升级说明](docs/brand.md).
 

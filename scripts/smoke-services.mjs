@@ -59,7 +59,7 @@ try {
       modules:{system:{available:true,collectedAt:f.at}},resources:{sampledAt:f.at,cpuPercent:96}
     }})
     Collector.prototype.connected=async function(id,version,fn,{signal,execOnly}) {
-      if(id!=='edge' || !version || !signal || !execOnly)throw Error('unexpected connection')
+      if(!['edge','cache'].includes(id) || !version || !signal || !execOnly)throw Error('unexpected connection')
       this.workbench.command=async (sid,cmd,stdin)=>{
         f.calls++
         if(sid!=='local' || stdin!=='' || !Object.values(defs).includes(cmd))throw Error('unexpected command')
@@ -68,7 +68,7 @@ try {
         if(cmd===defs.docker) {
           if(f.mode==='denied')return {code:1,stderr:'permission denied private-reason'}
           if(f.mode==='empty')return {code:0,stdout:output}
-          const hot=f.mode!=='changed'
+          const hot=id==='cache' || f.mode!=='changed'
           const row=(n,name,state,text)=>(n*187907).toString(16).padStart(6,'0').repeat(11).slice(0,64)+'|'+name+'|'+state+'|'+text+'\n'
           output+=row(1,'edge-api','running','Up 3 minutes ('+(hot?'unhealthy':'healthy')+')')
           output+=row(hot?2:5,'jobs-worker',hot?'exited':'running',hot?'Exited (137) 2 minutes ago':'Up 30 seconds')
@@ -104,6 +104,16 @@ try {
   await button('服务状态',home).click()
   await button('异常 3').waitFor()
   await capture('services',1320,865)
+  for (const name of ['postgres','jobs-worker','edge-api','sync-worker.service']) {
+    await button('关注 '+name).click()
+    await button('取消关注 '+name).waitFor()
+  }
+  await button('关注 4').click()
+  assert.equal(await dialog.locator('.service-row').count(),4)
+  await button('取消关注 postgres').click()
+  await button('保留').click()
+  await button('全部 8').click()
+  await capture('pinned',1320,865)
   await button('Docker 来源').click()
   await button('异常 2').click()
   assert.equal(await dialog.locator('.service-row').count(),2)
@@ -122,6 +132,7 @@ try {
   assert.equal(await dialog.getByText('未再列出',{exact:true}).count(),0)
   await refresh('partial')
   await button('全部 9').click()
+  assert.ok(await button('关注 nightly-export').isDisabled())
   await capture('partial',880,640,1.5)
   await refresh('empty')
   await button('变化 0').waitFor()
@@ -167,6 +178,75 @@ try {
   assert.equal((await snapshot()).stats.open,1)
   await page.keyboard.press('Escape')
   await incident.waitFor({state:'hidden'})
+  await page.evaluate(()=>window.servers.saveServer({id:'cache',name:'缓存节点',group:'测试集群',host:'cache.invalid',user:'tester',authType:'sshAgent'}))
+  await page.reload()
+  await home.locator('.host-row').filter({hasText:'缓存节点'}).getByRole('button',{name:'服务状态'}).click()
+  await button('关注 0').waitFor()
+  await button('关注 edge-api').click()
+  await button('取消关注 edge-api').waitFor()
+  await button('关闭服务状态').click()
+  await page.reload()
+  await button('关注服务',home).click()
+  const board=home.locator('.service-board')
+  const tab=name=>button(name,board)
+  const view=async(name,width,height,zoom)=>{
+    await app.evaluate(({BrowserWindow},[width,height,zoom])=>{
+      const win=BrowserWindow.getAllWindows()[0]
+      win.setContentSize(width,height)
+      win.webContents.setZoomFactor(zoom)
+    },[width,height,zoom])
+    await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))
+    await board.waitFor({state:'visible'})
+    assert.deepEqual(await board.evaluate(b=>[b,...b.querySelectorAll('article,.line,.scope,.filters,header,.history')]
+      .filter(e=>e.scrollWidth>e.clientWidth+2).map(e=>e.className)),[])
+    const screenshot=await app.evaluate(async({BrowserWindow})=>{
+      const win=BrowserWindow.getAllWindows()[0]
+      return (await win.webContents.capturePage()).resize({width:win.getContentSize()[0]}).toPNG().toString('base64')
+    })
+    await writeFile(resolve(data,name+'.png'),Buffer.from(screenshot,'base64'))
+  }
+  await tab('待核对 5').waitFor()
+  assert.equal(await page.evaluate(async()=>Object.hasOwn(await window.servers.load(),'serviceFollows')),false)
+  const start=await app.evaluate(()=>global.fixture.calls)
+  await board.getByLabel('服务分组').selectOption({label:'未分组'})
+  await tab('全部 4').waitFor()
+  await tab('刷新关注 · 1 台').click()
+  await tab('异常 3').waitFor()
+  assert.equal(await app.evaluate(()=>global.fixture.calls),start+2)
+  await board.getByLabel('服务分组').selectOption({label:'全部分组'})
+  await mode('changed')
+  await tab('刷新关注 · 2 台').click()
+  await board.getByText('已查询 2 台').waitFor()
+  await tab('异常 2').waitFor()
+  assert.equal(await app.evaluate(()=>global.fixture.calls),start+6)
+  assert.equal(await board.locator('article').first().getAttribute('data-bucket'),'bad')
+  await tab('待核对 1').click()
+  await tab('刷新关注 · 1 台').waitFor()
+  await tab('全部 5').click()
+  await board.getByText('同名容器已更换',{exact:true}).waitFor()
+  await tab('变化记录 edge-api 生产网关').click()
+  await board.getByText(/观察到恢复/).first().waitFor()
+  await view('following',1320,865,1)
+  await board.getByRole('button',{name:/同期告警/}).first().click()
+  await incident.waitFor()
+  await page.keyboard.press('Escape')
+  await incident.waitFor({state:'hidden'})
+  await board.getByLabel('搜索关注服务').fill('edge-api')
+  await tab('全部 2').waitFor()
+  await view('following-compact',880,640,1.5)
+  await mode('delay')
+  await app.evaluate(()=>{global.fixture.cancelled=false})
+  await tab('刷新关注 · 2 台').click()
+  await tab('停止刷新').click()
+  await board.getByText(/已停止刷新/).waitFor()
+  assert.equal(await app.evaluate(()=>global.fixture.cancelled),true)
+  await tab('变化记录 edge-api 缓存节点').click()
+  await tab('取消关注').click()
+  await tab('确认取消关注').click()
+  await tab('全部 1').waitFor()
+  await tab('返回运维总览').click()
+  await mode('normal')
+  assert.doesNotMatch(await readFile(resolve(data,'servers.json'),'utf8'),/jobs-worker|private-reason|edge-api|postgres/)
   await home.locator('.server').first().click()
   await button('服务状态',page.locator('.workspace-home')).click()
   await button('异常 3').waitFor()
@@ -195,5 +275,5 @@ try {
   assert.equal(await app.evaluate(()=>global.fixture.cancelled),true)
   await button('关闭服务状态').click()
   assert.deepEqual(errors,[])
-  console.log('PASS service sources, foreground refresh, cancellation, partial lists, name replacement, retained draft and explicit encrypted note')
+  console.log('PASS services, foreground cancellation, partial lists, identity replacement, encrypted selections, scoped board, linked history and draft')
 } finally {await app.close()}

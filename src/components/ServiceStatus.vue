@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { Boxes, Box, ServerCog, Search, RefreshCw, Square, X, NotebookPen, CircleAlert, Timer } from 'lucide-vue-next'
+import { Boxes, Star, Search, RefreshCw, Square, X, NotebookPen, CircleAlert, Timer } from 'lucide-vue-next'
 import { compareServices, failures, localDate, serviceNote, sourceHint, sources, titles } from '../../electron/service-view.mjs'
 import { pin } from '../../electron/operations.mjs'
 
@@ -9,18 +9,41 @@ const emit=defineEmits(['close','insert'])
 const dialog=ref(), list=ref(), now=ref(Date.now()), auto=ref(false), error=ref(''), pending=ref('')
 const source=ref(''), filter=ref('all'), search=ref('')
 const current=shallowRef(), previous=shallowRef()
+const follows=shallowRef([]), saving=ref(false), confirmRemove=ref(''), followError=ref('')
+const selected=computed(()=>new Map(follows.value.map(row=>[row.kind+row.id,row.uid])))
+const uid=row=>selected.value.get(row.kind+row.item.id)
+let readingId=''
+function applyFollows(data) {
+  follows.value=data.rows.filter(r=>r.key===identity)
+  followError.value=data.error||''
+}
+async function toggle(row) {
+  if (saving.value || disposed || pending.value || identity!==pin(props.server)) return
+  const remove=uid(row)
+  if (remove && confirmRemove.value!==remove) { confirmRemove.value=remove;return }
+  if (!remove && (stale.value || row.gone || current.value?.[row.kind].partial)) return
+  const {id,connectionVersion,authorizationId=''}=props.server
+  saving.value=true
+  try {
+    applyFollows(await window.servers.followService({id,connectionVersion,authorizationId,
+      requestId:readingId,kind:row.kind,serviceId:row.item.id,remove}))
+    confirmRemove.value=''
+  } catch(e) { followError.value=e.message.replace(/^.*Error: /,'') }
+  finally { saving.value=false }
+}
 const snapshot=computed(()=>compareServices(current.value,previous.value,props.incidentAt))
 const stale=computed(()=>!!current.value && (error.value!=='' || now.value/1000-current.value.at>90 || now.value/1000<current.value.at-5))
 const scope=computed(()=>{
   const needle=search.value.trim().toLowerCase()
   return snapshot.value.rows.filter(r=>(!source.value||source.value===r.kind) &&
     (!needle || [r.item.name,r.item.id,r.status,r.item.state,r.item.sub,r.item.result,r.item.health,r.kind]
-      .some(s=>s?.toLowerCase().includes(needle))))
+      .some(s=>s?.toLowerCase().includes(needle)))).sort((a,b)=>Number(!!uid(b))-Number(!!uid(a)))
 })
 const filters=computed(()=>[
   {id:'all',name:'全部',rows:scope.value},
   {id:'bad',name:'异常',rows:scope.value.filter(r=>r.tone==='bad')},
-  {id:'changed',name:'变化',rows:scope.value.filter(r=>r.change)}
+  {id:'changed',name:'变化',rows:scope.value.filter(r=>r.change)},
+  {id:'followed',name:'关注',rows:scope.value.filter(uid)}
 ])
 const shown=computed(()=>filters.value.find(x=>x.id===filter.value).rows)
 const hints=computed(()=>sources.map(k=>sourceHint(k,current.value?.[k])).filter(Boolean))
@@ -47,7 +70,8 @@ function visibility() {
   if (document.hidden) stop()
 }
 async function refresh() {
-  if (disposed || pending.value || document.hidden || pin(props.server)!==identity) return
+  if (disposed || saving.value || pending.value || document.hidden || pin(props.server)!==identity) return
+  confirmRemove.value=''
   const requestId=pending.value=crypto.randomUUID()
   const {id,connectionVersion,authorizationId=''}=props.server
   try {
@@ -55,8 +79,14 @@ async function refresh() {
     if (pending.value!==requestId || disposed || pin(props.server)!==identity) return
     previous.value=error.value?undefined:current.value
     current.value=data
+    readingId=requestId
     error.value=''
     if (sources.every(k=>data[k].state!=='ok')) auto.value=false
+    try {
+      const records=await window.servers.followedServices()
+      if (!disposed && requestId===pending.value) applyFollows(records)
+    } catch { followError.value='无法读取关注列表' }
+    if (data.followError) followError.value=data.followError
   } catch(e) {
     if (pending.value!==requestId || disposed) return
     auto.value=false
@@ -104,6 +134,7 @@ onMounted(()=>{
 onBeforeUnmount(()=>{
   disposed=true
   stop()
+  if (readingId) void window.servers.cancelServiceStatus(readingId).catch(()=>{})
   clearInterval(timer)
   document.removeEventListener('visibilitychange',visibility)
 })
@@ -128,8 +159,9 @@ onBeforeUnmount(()=>{
           <span :class="{warn:current && (current[k].state!=='ok'||current[k].partial)}">{{summary(k)}}</span>
         </button>
       </div>
-      <div v-if="error || hints.length" class="notices" role="status">
+      <div v-if="error || followError || hints.length" class="notices" role="status">
         <p v-if="error"><CircleAlert :size="14"/>{{error}}</p>
+        <p v-if="followError"><CircleAlert :size="14"/>{{followError}}</p>
         <p v-for="text in hints" :key="text"><CircleAlert :size="14"/>{{text}}</p>
       </div>
       <div class="toolbar">
@@ -150,11 +182,17 @@ onBeforeUnmount(()=>{
           <template v-else-if="source && current[source].state!=='ok'">此来源不可用。可以切换到另一个来源。</template>
           <template v-else-if="search">没有匹配项，请更换搜索条件。</template>
           <template v-else-if="filter==='changed'">{{compared.length?'本次未检测到变化。':'需要在 5 分钟内连续取得两次完整结果。'}}</template>
+          <template v-else-if="filter==='followed'">当前列表中没有已关注的服务。可在运维总览查看所有关注项。</template>
           <template v-else-if="filter==='bad'">已返回的项目中没有明确异常。</template>
           <template v-else>此范围未列出容器或服务。</template>
         </div>
         <div v-for="row in shown" :key="row.kind+row.item.id" class="service-row" :class="{old:row.gone}">
-          <component :is="row.kind==='docker'?Box:ServerCog" :size="17" aria-hidden="true"/>
+          <button class="follow" :aria-label="(uid(row)?'取消关注 ':'关注 ')+row.item.name"
+            :aria-pressed="!!uid(row)" @click="toggle(row)"
+            :title="uid(row)?'已关注，点击取消':current[row.kind].partial?'列表不完整，请重新查询':'关注并置顶，在本机保留变化记录'"
+            :disabled="saving || !!pending || (!uid(row) && (stale || row.gone || current[row.kind].partial))">
+            <Star :size="17" :fill="uid(row)?'currentColor':'none'"/>
+          </button>
           <div class="description">
             <strong :title="row.item.name">{{row.item.name}}</strong>
             <span>{{titles[row.kind]}}<template v-if="row.kind==='docker'"> · {{row.item.id.slice(0,12)}}</template></span>
@@ -171,11 +209,16 @@ onBeforeUnmount(()=>{
             <span v-if="row.item.changedAt && !row.gone">状态变更 {{localDate(row.item.changedAt)}}{{row.skew?' · 主机时间待核对':''}}</span>
             <span v-if="row.near" class="near">告警前后 10 分钟内</span>
           </div>
+          <div class="extra" v-if="confirmRemove && confirmRemove===uid(row)">
+            <span>取消关注将清除这项服务的本机变化记录。</span>
+            <button :disabled="saving" @click="toggle(row)">确认取消关注</button>
+            <button @click="confirmRemove=''">保留</button>
+          </div>
         </div>
       </div>
       <footer>
         <span v-if="compared.length">{{compared.map(k=>titles[k]).join('、')}} 与 {{localDate(previous.at)}} 的结果对照。未再列出不代表已删除。</span>
-        <span v-else>仅查询本机 Docker 套接字和 systemd 系统服务。再次刷新可对照变化。</span>
+        <span v-else>星标服务将在本机加密保留最近 12 条变化。仅在前台查询，不会开启后台提醒。</span>
       </footer>
     </dialog>
   </Teleport>
@@ -218,6 +261,9 @@ p svg,.heading svg { flex:none; }
 .empty { display:grid; place-items:center; min-height:100%; padding:26px; }
 .service-row { padding:12px 20px; display:grid; grid-template-columns:19px minmax(0,1.18fr) minmax(0,1fr) auto; gap:4px 12px; align-items:center; }
 .service-row+.service-row { border-top:1px solid var(--line); }
+.follow { width:30px; min-width:0; margin-left:-6px; padding:0; border:0; background:transparent; color:var(--dim); }
+.follow[aria-pressed=true]{color:var(--warning)}
+.filters { flex-wrap:wrap }
 .service-row:hover { background:var(--raised); }
 .description,.metrics { display:grid; gap:4px; min-width:0; }
 .description strong,.metrics strong { font-size:13px; font-weight:550; }

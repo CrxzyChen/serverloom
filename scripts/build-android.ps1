@@ -2,8 +2,9 @@
 # Builds the Android application and Windows relay from the same checkout.
 [CmdletBinding()]
 param(
-    [string]$WorkDir = (Join-Path $env:LOCALAPPDATA ('NodeTernBuilds/android-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))),
+    [string]$WorkDir,
     [string]$Gradle,
+    [string]$Python = 'python',
     [switch]$Sign,
     [switch]$InitializeSigning
 )
@@ -11,12 +12,17 @@ $ErrorActionPreference='Stop'
 if (-not $IsWindows) { throw 'This build entry point creates the Windows companion as well as the Android APK.' }
 if ($InitializeSigning -and -not $Sign) { throw '-InitializeSigning requires -Sign.' }
 $repo = Split-Path -Parent $PSScriptRoot
-$stage = [IO.Path]::GetFullPath($WorkDir)
+$spaceArgs = @('plan','android')
+if ($WorkDir) { $spaceArgs += [IO.Path]::GetFullPath($WorkDir) }
+$stage = node "$PSScriptRoot/build-space.mjs" @spaceArgs
+if ($LASTEXITCODE -or -not $stage) { throw 'Android build space check failed.' }
 if ((Test-Path -LiteralPath $stage) -or $stage -match '[^\x00-\x7F]') {
     throw 'Choose a new, short ASCII work directory outside the repository.'
 }
 if ($stage.StartsWith($repo + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Use a directory outside this checkout.' }
 if (-not $env:ANDROID_HOME -or -not $env:JAVA_HOME) { throw 'Set ANDROID_HOME and JAVA_HOME.' }
+& $Python -c "import hashlib,sys;sys.exit(0 if sys.version_info >= (3,11) and hasattr(hashlib,'file_digest') else 1)"
+if ($LASTEXITCODE) { throw 'Set -Python to a Python 3.11+ executable with hashlib.file_digest.' }
 $ndk = Join-Path $env:ANDROID_HOME 'ndk/29.0.14206865'
 foreach ($file in @("$ndk/source.properties","$env:ANDROID_HOME/build-tools/36.0.0/apksigner.bat","$env:JAVA_HOME/bin/java.exe","$repo/node_modules/@xterm/xterm/package.json")) {
     if (-not (Test-Path -LiteralPath $file)) { throw "Missing build dependency $file" }
@@ -24,7 +30,7 @@ foreach ($file in @("$ndk/source.properties","$env:ANDROID_HOME/build-tools/36.0
 function Assert-AndroidStep([string]$Name) {
     if ($LASTEXITCODE -ne 0) { throw "Failed step $Name ($LASTEXITCODE)" }
 }
-$vars = @('ANDROID_NDK_HOME','ANDROID_SDK_ROOT','GOTOOLCHAIN','GOSUMDB','GOBIN','PATH')
+$vars = @('ANDROID_NDK_HOME','ANDROID_SDK_ROOT','GOTOOLCHAIN','GOSUMDB','GOBIN','PATH','TEMP','TMP','GOCACHE')
 $original = @{}
 foreach($name in $vars){ $original[$name] = [Environment]::GetEnvironmentVariable($name) }
 Push-Location -LiteralPath $repo
@@ -38,7 +44,10 @@ try {
     $project = Join-Path $stage 'android'
     $app = Join-Path $project 'app'
     $out = Join-Path $stage 'packages'
-    foreach ($dir in @($env:GOBIN,"$app/libs",$out)) { [IO.Directory]::CreateDirectory($dir) | Out-Null }
+    $env:TEMP = Join-Path $stage 'temp'
+    $env:TMP = $env:TEMP
+    if (-not $env:GOCACHE) { $env:GOCACHE = Join-Path $stage 'go-cache' }
+    foreach ($dir in @($env:GOBIN,"$app/libs",$out,$env:TEMP)) { [IO.Directory]::CreateDirectory($dir) | Out-Null }
     # Never feed device fixtures, ignored SDK settings, local credentials or an
     # old generated binding to a release build.
     $inputs = @(git -c core.quotePath=false ls-files --cached --others --exclude-standard -- android/)
@@ -66,7 +75,7 @@ try {
     } finally { Pop-Location }
     node scripts/android-assets.mjs "$app/src/main/assets/generated"
     Assert-AndroidStep 'offline terminal'
-    python scripts/android-core.py $app
+    & $Python scripts/android-core.py $app
     Assert-AndroidStep 'pinned Android Codex runtime'
     if (-not $Gradle) { $Gradle = Join-Path $project 'gradlew.bat' }
     & $Gradle -p $project --console=plain :app:runtimeLibraries

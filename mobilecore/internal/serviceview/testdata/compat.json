@@ -1,0 +1,22 @@
+[
+  {"kind":"docker","code":1,"stderr":"error during connect: Get http://fixture.invalid/","state":"unavailable"},
+  {"kind":"docker","code":1,"stderr":"error during connect: permission denied","state":"denied"},
+  {"kind":"systemd","code":1,"stderr":"Failed to get D-Bus connection: Operation not permitted","state":"denied"},
+  {"kind":"systemd","code":1,"stderr":"Failed to get D-Bus connection: No such process","state":"unavailable"},
+  {"kind":"systemd","code":1,"stderr":"org.freedesktop.DBus.Error.AccessDenied","state":"denied"},
+  {"kind":"systemd","code":1,"stderr":"Interactive authentication required.","state":"denied"},
+  {"kind":"systemd","code":1,"stderr":"systemctl: unrecognized option '--no-ask-password'","state":"unsupported"},
+  {"kind":"docker","code":1,"stderr":"template: can't evaluate field State in type formatter.ContainerContext","state":"unsupported"},
+  {"kind":"docker","code":1,"stderr":"docker: 'container' is not a docker command.","state":"unsupported"},
+  {"kind":"docker","code":1,"stderr":"client version 1.32 is too old. Minimum supported API version is 1.40","state":"unsupported"},
+  {"kind":"docker","code":127,"stderr":"sh: docker: not found","state":"absent"},
+  {"kind":"systemd","code":1,"stderr":"System has not been booted with systemd as init system","state":"unavailable"},
+  {"kind":"systemd","code":1,"stderr":"unrecognized diagnostic","state":"failed"},
+  {"kind":"systemd","code":0,"stdout":"NT6 1797688500\r\nId=sync@cache\\x2d01.service\r\nLoadState=loaded\r\nActiveState=active\r\nSubState=running\r\nResult=success\r\nStateChangeTimestamp=Fri 2026-12-18 11:21:36 GMT\r\n\r\n\r\nId=timer-ping.service\r\nLoadState=loaded\r\nActiveState=active\r\nSubState=exited\r\n","state":"ok","count":2,"changedAt":1797592896},
+  {"kind":"systemd","code":0,"stdout":"NT6 1797688500\r\nId=sync@cache\\x2d01.service\r\nLoadState=loaded\r\nActiveState=active\r\nSubState=running\r\nResult=success\r\nStateChangeTimestamp=Fri 2026-12-18 11:21:36 +0000\r\n\r\n\r\nId=timer-ping.service\r\nLoadState=loaded\r\nActiveState=active\r\nSubState=exited\r\n","state":"ok","count":2,"changedAt":1797592896},
+  {"kind":"systemd","code":0,"stdout":"NT6 1797688500\r\nId=sync@cache\\x2d01.service\r\nLoadState=loaded\r\nActiveState=active\r\nSubState=running\r\nResult=success\r\nStateChangeTimestamp=Fri 2026-12-18 11:21:36 CST\r\n\r\n\r\nId=timer-ping.service\r\nLoadState=loaded\r\nActiveState=active\r\nSubState=exited\r\n","state":"ok","count":2,"changedAt":0},
+  {"kind":"docker","code":0,"stdout":"NT6 1797688500\naaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|front-end|running|Up Less than a second (health: starting)\n","state":"ok","count":1,"health":"starting"},
+  {"kind":"docker","code":0,"stdout":"NT6 1797688500\nbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb|front-end|running|Up a minute (healthy)\n","stderr":"warning: setup incomplete","state":"ok","count":1,"partial":true,"health":"healthy"},
+  {"kind":"docker","code":0,"stdout":"NT6 1797692017\n1111111111111111111111111111111111111111111111111111111111111111|web|running|Up About an hour (unhealthy)\n2222222222222222222222222222222222222222222222222222222222222222|backup|exited|Exited (0) 3 hours ago\n3333333333333333333333333333333333333333333333333333333333333333|jobs|restarting|Restarting (137) 2 seconds ago\n","state":"ok","count":3,"health":"unhealthy"},
+  {"kind":"systemd","code":0,"stdout":"NT6 1797691818\nId=nt6-closed-beta6-1.service\nLoadState=loaded\nActiveState=failed\nSubState=failed\nResult=exit-code\nNRestarts=3\nStateChangeTimestamp=Sat 2026-12-19 14:48:18 UTC\n\nId=nt6-closed-beta6-2.service\nLoadState=loaded\nActiveState=active\nSubState=exited\nResult=success\nNRestarts=0\nStateChangeTimestamp=Sat 2026-12-19 14:48:18 UTC\n\nId=nt6-closed-beta6-3.service\nLoadState=loaded\nActiveState=inactive\nSubState=dead\nResult=success\nNRestarts=0\nStateChangeTimestamp=Sat 2026-12-19 14:48:18 UTC\n","state":"ok","count":3,"changedAt":1797691698}
+]

@@ -59,6 +59,9 @@ var (
 	token       = regexp.MustCompile("^[a-z][a-z0-9-]{0,35}$")
 	count       = regexp.MustCompile("^[0-9]{1,9}$")
 	clock       = regexp.MustCompile("^NT6 ([0-9]{1,12})$")
+	denied      = regexp.MustCompile("(?i)permission denied|access denied|operation not permitted|interactive authentication required|accessdenied")
+	unavailable = regexp.MustCompile("(?i)cannot connect|connection refused|failed to connect to bus|not been booted with systemd|no such file or directory|error during connect|failed to get d-bus connection|host is down")
+	unsupported = regexp.MustCompile("(?i)unknown (?:shorthand )?(?:option|flag|command)|unrecognized option|invalid option|template parsing|can't evaluate field|is not a docker command|client version .* is too (?:new|old)")
 )
 
 func container(line string) Item {
@@ -115,7 +118,14 @@ func service(block string, remote int64) Item {
 		v.Restarts = &n
 	}
 	const layout = "Mon 2006-01-02 15:04:05 UTC"
-	t, err := time.ParseInLocation(layout, props["StateChangeTimestamp"], time.UTC)
+	stamp := props["StateChangeTimestamp"]
+	for _, zone := range []string{" GMT", " +0000"} {
+		if strings.HasSuffix(stamp, zone) {
+			stamp = strings.TrimSuffix(stamp, zone) + " UTC"
+			break
+		}
+	}
+	t, err := time.ParseInLocation(layout, stamp, time.UTC)
 	if err == nil && t.Unix() > 0 && t.Unix() <= remote+5 {
 		v.ChangedAt = t.Unix()
 	}
@@ -123,22 +133,24 @@ func service(block string, remote int64) Item {
 }
 
 func Parse(isDocker bool, code int, out, stderr string, now int64) Source {
+	if len(out) > 256<<10 || len(stderr) > 4096 {
+		return Source{State: "oversize"}
+	}
 	if code != 0 {
-		msg := strings.ToLower(stderr)
 		state := "failed"
 		switch {
 		case code == 127:
 			state = "absent"
-		case code == 126 || strings.Contains(msg, "permission denied") || strings.Contains(msg, "access denied") || strings.Contains(msg, "operation not permitted"):
+		case code == 126 || denied.MatchString(stderr):
 			state = "denied"
-		case strings.Contains(msg, "cannot connect") || strings.Contains(msg, "connection refused") || strings.Contains(msg, "failed to connect to bus") || strings.Contains(msg, "not been booted with systemd") || strings.Contains(msg, "no such file or directory"):
+		case unavailable.MatchString(stderr):
 			state = "unavailable"
-		case strings.Contains(msg, "unknown option") || strings.Contains(msg, "unknown flag") || strings.Contains(msg, "template parsing"):
+		case unsupported.MatchString(stderr):
 			state = "unsupported"
 		}
 		return Source{State: state}
 	}
-	if !utf8.ValidString(out) {
+	if !utf8.ValidString(out) || strings.ContainsRune(out, utf8.RuneError) {
 		return Source{State: "invalid"}
 	}
 	header, body, ok := strings.Cut(strings.ReplaceAll(out, "\r\n", "\n"), "\n")
@@ -154,6 +166,7 @@ func Parse(isDocker bool, code int, out, stderr string, now int64) Source {
 	}
 	keys := map[string]bool{}
 	for _, block := range strings.Split(strings.Trim(body, "\n"), sep) {
+		block = strings.Trim(block, "\n")
 		if block == "" {
 			continue
 		}

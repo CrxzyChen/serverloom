@@ -37,10 +37,11 @@ try {
       .then(([line]) => assert.match(line, /^Loopback fixture ready /)),
     exited.then(() => { throw Error('Loopback fixture did not start') })
   ])
-  app = await electron.launch({
+  const launch = () => electron.launch({
     executablePath: resolve(build), env,
     args: ['--hidden', '--user-data-dir=' + profile, '--force-device-scale-factor=1']
   })
+  app = await launch()
   const installed = await app.evaluate(({ app }) => ({
     data: app.getPath('userData'), version: app.getVersion()
   }))
@@ -73,6 +74,10 @@ try {
   assert.equal(count, 5)
   await page.reload()
   const sheet = page.locator('.service-dialog[open]')
+  async function follow(name) {
+    await sheet.getByRole('button', { name: '关注 ' + name, exact: true }).click()
+    await sheet.getByRole('button', { name: '取消关注 ' + name, exact: true }).waitFor()
+  }
   async function check(name, verify) {
     const host = page.locator('.ops-home .host-row').filter({ hasText: name })
     await host.getByRole('button', { name: '服务状态', exact: true }).click()
@@ -86,13 +91,16 @@ try {
     assert.match(text, /退出码 137/)
     assert.match(text, /sync-worker\.service/)
     assert.match(text, /自动重启 3 次/)
+    await follow('edge-api')
+    await follow('sync-worker.service')
     await sheet.getByRole('button', { name: '刷新状态' }).click()
     await sheet.getByText(/健康检查失败 → 运行正常|运行正常 → 健康检查失败/).waitFor()
   })
-  await check('batch-08', text => {
+  await check('batch-08', async text => {
     assert.match(text, /权限不足/)
     assert.match(text, /sync-worker\.service/)
     assert.doesNotMatch(text, /private-fixture/)
+    await follow('sync-worker.service')
   })
   await check('clock-03', text => assert.match(text, /时间偏差/))
   await check('app-05', text => assert.match(text, /未找到命令/))
@@ -101,7 +109,23 @@ try {
     assert.match(text, /queue@511\.service/)
     assert.doesNotMatch(text, /queue@512\.service/)
   })
-  console.log('PASS', version, 'packaged SSH queries, refresh, permissions, clock mismatch, missing Docker and 520 units')
+  assert.doesNotMatch(await readFile(join(profile,'servers.json'),'utf8'), /edge-api|sync-worker|private-fixture/)
+  await app.close()
+  app = await launch()
+  const resumed = await app.firstWindow()
+  resumed.setDefaultTimeout(20_000)
+  await resumed.locator('.ops-home').getByRole('button',{name:'关注服务',exact:true}).click()
+  const board = resumed.locator('.service-board')
+  await board.getByRole('button',{name:'待核对 3',exact:true}).waitFor()
+  await board.getByRole('button',{name:'刷新关注 · 2 台',exact:true}).click()
+  await board.getByText('已查询 2 台',{exact:true}).waitFor()
+  const result = await resumed.evaluate(() => window.servers.followedServices())
+  assert.equal(result.error,'')
+  assert.equal(result.rows.length,3)
+  assert.equal(result.rows.filter(r=>r.name==='sync-worker.service' && r.tone==='bad' && r.live).length,2)
+  assert.equal(result.rows.find(r=>r.name==='edge-api').history.some(e=>e.text.includes('→')),true)
+  assert.equal(new Set(result.rows.map(r=>r.key)).size,2)
+  console.log('PASS', version, 'packaged SSH, encrypted selections after restart, 2-host refresh, permissions, skew, missing Docker and 520 units')
 } finally {
   try { await app?.close() } finally {
     lines.close()

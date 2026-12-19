@@ -36,6 +36,12 @@ function validateLedger(data, directory) {
     if (record.serverIds!==undefined && (!Array.isArray(record.serverIds) || record.serverIds.some(id=>typeof id!=='string'))) invalid()
   }
   if (data.scheduler?.updateResume && !Array.isArray(data.scheduler.updateResume)) invalid()
+  if (data.serviceFollows!==undefined && (!Array.isArray(data.serviceFollows) || data.serviceFollows.length>256 ||
+      data.serviceFollows.some(group=>!group?.target?.id || typeof group.target.version!=='string' ||
+        typeof group.target.authorizationId!=='string' || !Number.isInteger(group.count) || group.count<1 ||
+        group.count>32 || typeof group.sealed!=='string' || !group.sealed || group.sealed.length>2000000) ||
+      data.serviceFollows.reduce((n,group)=>n+group.count,0)>256 ||
+      new Set(data.serviceFollows.map(group=>group.target.id)).size!==data.serviceFollows.length)) invalid()
   const watch = data.inspectionWatch
   if (watch?.actions !== undefined && (!Array.isArray(watch.actions) || watch.actions.some(row =>
     !object(row) || typeof row.key !== 'string' || row.key.length > 2048 || typeof row.id !== 'string' ||

@@ -421,7 +421,7 @@ function measure() {
   compactWorkspace.value = compactLayout.matches
   // Keep the workspace mounted for its local and teleported dialogs. A width
   // change must not discard an incident draft or its in-flight service query.
-  if (compactWorkspace.value && document.querySelector('.center-workspace dialog[open], dialog.incident[open], dialog.service-dialog[open]')) {
+  if (compactWorkspace.value && document.querySelector('.center-workspace dialog[open], dialog.incident[open], dialog.service-dialog[open], .center-workspace .service-board')) {
     copilot.value = false
     sidebar.value = false
   }

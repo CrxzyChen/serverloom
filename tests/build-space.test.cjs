@@ -1,0 +1,58 @@
+const {test}=require('node:test')
+const assert=require('node:assert/strict')
+const {mkdtempSync,mkdirSync,writeFileSync,readFileSync,symlinkSync,existsSync}=require('node:fs')
+const {join,parse}=require('node:path')
+const {tmpdir}=require('node:os')
+const {buildRoot,checkSpace,review}=require('../scripts/build-space.mjs')
+
+test('build stages prefer explicit destinations then F and finally local app data',()=>{
+  const env={LOCALAPPDATA:'C:\\example\\Local'}
+  assert.equal(buildRoot(env,true),'F:\\NodeTernBuilds')
+  assert.equal(buildRoot(env,false),'C:\\example\\Local\\NodeTernBuilds')
+  assert.equal(buildRoot({...env,NODETERN_BUILD_ROOT:'D:\\Builds'},true),'D:\\Builds')
+  assert.throws(()=>buildRoot({NODETERN_BUILD_ROOT:'..\\elsewhere'},true),/absolute/)
+})
+
+test('preflight checks the containing volume without creating the requested directory',()=>{
+  const path=join(tmpdir(),'unused-node-tern-stage','new')
+  const before=existsSync(path)
+  const fake=n=>()=>({bavail:n*1024*1024,bsize:1024})
+  assert.equal(checkSpace('desktop',path,fake(8)).target,path)
+  assert.throws(()=>checkSpace('desktop',path,fake(7)),/Insufficient/)
+  assert.throws(()=>checkSpace('android',path,fake(11)),/Insufficient/)
+  assert.throws(()=>checkSpace('pack',path,fake(3)),/Insufficient/)
+  assert.throws(()=>checkSpace('other',path,fake(100)),/Unknown/)
+  assert.equal(before,existsSync(path))
+})
+
+test('review includes only reproducible intermediate folders and leaves deliveries and test data intact',()=>{
+  const root=mkdtempSync(join(tmpdir(),'nodetern-space-'))
+  const save=(folder,file)=>{
+    mkdirSync(join(root,folder),{recursive:true})
+    writeFileSync(join(root,folder,file),'abc')
+  }
+  save('signed/android/app','build.gradle')
+  save('signed/android/app/build/intermediates','entry')
+  save('signed/packages','app.apk')
+  save('desktop/electron','main.cjs')
+  save('desktop','package-lock.json')
+  save('desktop/dist','index.html')
+  save('desktop/artifacts','test-state')
+  save('avd','config.ini')
+  save('final','checksums')
+  save('archive','release.bundle')
+  save('temp','unknown')
+  symlinkSync(join(root,'final'),join(root,'desktop','node_modules'),process.platform==='win32'?'junction':'dir')
+  const result=review(root)
+  assert.equal(result.total,6)
+  assert.deepEqual(result.candidates.map(c=>c.path).sort(),[
+    join(root,'desktop','dist'),join(root,'signed','android','app','build','intermediates')
+  ])
+  assert.deepEqual(result.skipped,[join(root,'desktop','node_modules')])
+  assert.equal(readFileSync(join(root,'desktop','dist','index.html'),'utf8'),'abc')
+  assert.equal(readFileSync(join(root,'signed','packages','app.apk'),'utf8'),'abc')
+  assert.throws(()=>review('.'),/absolute/)
+  assert.throws(()=>review(parse(root).root),/drive/)
+  save('.git','config')
+  assert.throws(()=>review(root),/checkout/)
+})

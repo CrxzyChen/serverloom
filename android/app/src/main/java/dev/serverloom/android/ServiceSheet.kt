@@ -6,6 +6,7 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -43,8 +44,8 @@ internal fun ServiceAccess(
     DisposableEffect(token) {
         onDispose { if (monitor.owner === token) monitor.close() }
     }
-    LaunchedEffect(token, monitor.auto, monitor.busy) {
-        if (monitor.auto && !monitor.busy) {
+    LaunchedEffect(token, monitor.auto, monitor.busy, monitor.follows.saving) {
+        if (monitor.auto && !monitor.busy && !monitor.follows.saving) {
             delay(30_000)
             if (monitor.owner === token && monitor.auto) monitor.refresh()
         }
@@ -82,7 +83,7 @@ internal fun ServiceAccess(
     }
 }
 
-private enum class ServiceFilter(val title: String) { All("全部"), Bad("异常"), Changed("变化") }
+private enum class ServiceFilter(val title: String) { All("全部"), Bad("异常"), Changed("变化"), Followed("关注") }
 
 @Composable
 private fun ServiceList(
@@ -91,6 +92,18 @@ private fun ServiceList(
 ) {
     val reading = monitor.reading
     val prior = monitor.prior
+    val host = monitor.target ?: return
+    val follows = monitor.follows
+    val pinned = remember(follows.book, host) {
+        follows.book.rows.filter { it.target == host.binding() }.associateBy { it.kind to it.id }
+    }
+    var removing by remember(reading, pinned) { mutableStateOf<ServiceFollow?>(null) }
+    removing?.let { entry ->
+        UnfollowDialog(entry, { removing = null }) {
+            follows.change(host, remove = entry)
+            removing = null
+        }
+    }
     val comparison = remember(reading, prior, incidentAt) { compareServices(reading, prior, incidentAt) }
     var source by remember { mutableStateOf<ServiceKind?>(null) }
     var filter by remember { mutableStateOf(ServiceFilter.All) }
@@ -104,19 +117,21 @@ private fun ServiceList(
         }
     }
     val stale = reading != null && (monitor.error.isNotEmpty() || reading.stale(now))
-    val matches = remember(comparison, source, search) {
+    fun followed(row: ServiceRow) = pinned.containsKey(row.kind to row.item.id)
+    val matches = remember(comparison, source, search, pinned) {
         val word = search.trim()
         comparison.rows.filter { row ->
             (source == null || row.kind == source) &&
                 (word.isEmpty() || listOf(row.item.name, row.item.id, row.status, row.item.state, row.item.sub,
                     row.item.result, row.item.health, row.kind.title).any { it.contains(word, ignoreCase = true) })
-        }
+        }.sortedByDescending { followed(it) }
     }
-    val visible = remember(matches, filter) {
+    val visible = remember(matches, filter, pinned) {
         when (filter) {
             ServiceFilter.All -> matches
             ServiceFilter.Bad -> matches.filter { it.tone == ServiceTone.Bad }
             ServiceFilter.Changed -> matches.filter { it.change.isNotEmpty() }
+            ServiceFilter.Followed -> matches.filter { followed(it) }
         }
     }
     val comparable = comparison.compared.filter { source == null || it == source }
@@ -142,6 +157,7 @@ private fun ServiceList(
             if (monitor.error.isNotEmpty()) Note(monitor.error, Warning)
             if (incidentAt > 0) Note("告警 " + incidentAt.moment(true) + " · 以下为当前状态，时间接近仅供排查。")
         }
+        if (follows.error.isNotEmpty()) item { Note(follows.error, Warning) }
         if (reading == null) {
             item { Note("仅查询本机 Docker 和 systemd 系统服务。关闭窗口或切到后台会停止查询。") }
             return@LazyColumn
@@ -185,6 +201,7 @@ private fun ServiceList(
                             ServiceFilter.All -> matches.size
                             ServiceFilter.Bad -> matches.count { it.tone == ServiceTone.Bad }
                             ServiceFilter.Changed -> matches.count { it.change.isNotEmpty() }
+                            ServiceFilter.Followed -> matches.count { followed(it) }
                         }
                         FilterChip(filter == mode, { filter = mode }, { Text("${mode.title} $count") })
                     }
@@ -209,13 +226,21 @@ private fun ServiceList(
                 source?.let { reading.sources[it]?.state != "ok" } == true ||
                     reading.sources.values.none { it.state == "ok" } -> "当前来源不可用，请核对上方提示。"
                 filter == ServiceFilter.Bad -> "当前列表未发现异常。"
+                filter == ServiceFilter.Followed -> "列表中没有已关注的服务。可到运维总览查看所有关注项。"
                 else -> "当前来源没有列出服务。"
             })
         }
         items(visible, key = { it.kind.key + "-" + it.item.id }) { row ->
             val value = if (append == null || row.gone) null
                 else (if (draft.isEmpty()) "" else "$draft · ") + row.note(reading.at)
-            ServiceLine(row, value, !stale && !monitor.busy, source == ServiceKind.Docker) {
+            val entry = pinned[row.kind to row.item.id]
+            val enabled = !monitor.busy && follows.ready && !follows.saving && (entry != null ||
+                (!stale && !row.gone && reading.sources.getValue(row.kind).complete))
+            ServiceLine(row, value, !stale && !monitor.busy, source == ServiceKind.Docker,
+                entry != null, enabled, {
+                    if (entry != null) removing = entry
+                    else follows.change(host, kind = row.kind, id = row.item.id, reading = reading)
+                }) {
                 if (append != null && value != null && value.length <= 360 && monitor.reading === reading &&
                     !monitor.busy && monitor.error.isEmpty() && !reading.stale(nowSeconds())) {
                     append(value)
@@ -223,12 +248,13 @@ private fun ServiceList(
                 }
             }
         }
-        item { Note("只读查询，关闭后清空。点击来源可筛选，再次刷新可对照变化。") }
+        item { Note("只读查询。点星标关注并置顶，只有关注项会在本机加密保留最近变化。") }
     }
 }
 
 @Composable
-private fun ServiceLine(row: ServiceRow, value: String?, fresh: Boolean, showId: Boolean, append: () -> Unit) {
+private fun ServiceLine(row: ServiceRow, value: String?, fresh: Boolean, showId: Boolean,
+    followed: Boolean, enabled: Boolean, toggle: () -> Unit, append: () -> Unit) {
     val tone = when (row.tone) {
         ServiceTone.Bad -> Bad
         ServiceTone.Caution -> Warning
@@ -238,6 +264,11 @@ private fun ServiceLine(row: ServiceRow, value: String?, fresh: Boolean, showId:
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         HorizontalDivider(color = Hair, modifier = Modifier.padding(bottom = 5.dp))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            IconButton(toggle, enabled = enabled) {
+                Icon(if (followed) Icons.Filled.Star else Icons.Outlined.StarOutline,
+                    (if (followed) "取消关注 " else "关注 ") + row.item.name,
+                    tint = if (followed) Warning else if (enabled) Muted else Hair)
+            }
             Text(row.item.name, Modifier.weight(1f), fontWeight = FontWeight.Medium, fontSize = 15.sp)
             Text(row.status, color = tone, fontWeight = FontWeight.Medium, fontSize = 13.sp)
         }
@@ -256,4 +287,13 @@ private fun ServiceLine(row: ServiceRow, value: String?, fresh: Boolean, showId:
             Text(if (value.length <= 360) "填入备注" else "备注空间不足")
         }
     }
+}
+
+@Composable
+internal fun UnfollowDialog(entry: ServiceFollow, dismiss: () -> Unit, confirm: () -> Unit) {
+    AlertDialog(onDismissRequest = dismiss,
+        title = { Text("取消关注") },
+        text = { Text("同时清除 " + entry.name + " 的本机变化记录。") },
+        confirmButton = { TextButton(confirm) { Text("确认取消关注") } },
+        dismissButton = { TextButton(dismiss) { Text("保留") } })
 }

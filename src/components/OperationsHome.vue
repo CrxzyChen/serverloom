@@ -6,6 +6,7 @@ import { watchRules } from '../../electron/inspection-alerts.mjs'
 import { formatReading, resources } from '../../electron/resource-alerts.mjs'
 import WatchEvent from './WatchEvent.vue'
 import ServiceStatus from './ServiceStatus.vue'
+import ServiceBoard from './ServiceBoard.vue'
 import { Boxes } from 'lucide-vue-next'
 import DiagnosticReview from './DiagnosticReview.vue'
 
@@ -17,6 +18,7 @@ const manual=ref(new Map()), query=ref(''), group=ref('*'), favoriteOnly=ref(fal
 const favorites=ref(new Set()), running=ref(''), pending=ref(new Set()), notice=ref(''), error=ref('')
 const selected=ref(null), draft=ref(null), preparing=ref(false)
 const servicePin=ref('')
+const board=ref(false)
 const serviceServer=computed(()=>servicePin.value && props.servers.find(s=>pin(s)===servicePin.value))
 watch([()=>props.active,serviceServer],([active,server])=>{if(!active||!server)servicePin.value=''})
 const storageKey='nodetern.fleet.favorites'
@@ -210,9 +212,13 @@ onBeforeUnmount(()=>{
 <template>
   <section class="ops-home" aria-label="运维首页">
     <div class="content">
+      <ServiceBoard v-if="board" :active="active && !serviceServer && !incident" :servers="servers" :groups="groups"
+        :snapshot="snapshot" :initial-group="group" @back="board=false" @services="servicePin=pin($event)" @incident="selected=$event"/>
+      <template v-else>
       <header>
         <h1>运维总览</h1>
         <div class="commands">
+          <button :disabled="!!running" @click="board=true"><Boxes :size="15"/>关注服务</button>
           <button title="打开定时巡检" @click="emit('watch',{groupId:group==='*'?undefined:group})"><AlarmClock :size="15"/>巡检计划</button>
           <button v-if="running" @click="cancel()"><Square :size="14"/>取消刷新</button>
           <button v-else class="primary" :disabled="!scope.length || snapshot.held" @click="refresh(scope)">
@@ -316,6 +322,7 @@ onBeforeUnmount(()=>{
           <ChevronRight :size="14"/>
         </button>
       </section>
+      </template>
     </div>
     <ServiceStatus v-if="serviceServer && active" :server="serviceServer" @close="servicePin=''"/>
     <WatchEvent v-if="incident && active" :key="incidentKey(incident)||incident.seq" :event="incident" :snapshot="snapshot"

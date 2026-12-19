@@ -100,6 +100,18 @@ function fixture(timeout) {
   f.monitor=new ServiceStatus({read:async()=>({servers:[server]})},collector,()=>!!f.blocked,timeout)
   return f
 }
+test('the desktop and mobile parsers share the same compatibility fixtures',()=>{
+  for (const item of require('../mobilecore/internal/serviceview/testdata/compat.json')) {
+    const result=parseSource(item.kind,item,1797688500)
+    assert.equal(result.state,item.state)
+    assert.equal(result.items?.length || 0,item.count || 0)
+    assert.equal(Boolean(result.partial),Boolean(item.partial))
+    if (item.changedAt!=null) assert.equal(result.items[0].changedAt || 0,item.changedAt)
+    if (item.health) assert.equal(result.items[0].health,item.health)
+    if (item.stderr) assert.equal(JSON.stringify(result).includes(item.stderr),false)
+  }
+})
+
 test('an independent SSH session executes exactly the two local, fixed queries and preserves partial success',async()=>{
   const f=fixture()
   const out=await f.monitor.read(f.input)

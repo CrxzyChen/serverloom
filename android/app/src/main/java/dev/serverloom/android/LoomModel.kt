@@ -55,7 +55,8 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
             Vault(app, "assistant").exists ||
             Vault(app, FILE_DRAFTS).exists ||
             Vault(app, JOURNAL).exists ||
-            Vault(app, "patrol").exists
+            Vault(app, "patrol").exists ||
+            Vault(app, SERVICE_VAULT).exists
 
     var locked by mutableStateOf(privateData() && secured())
         private set
@@ -170,6 +171,7 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
                 inventory = data
                 statuses.putAll(cached)
                 ready = true
+                services.follows.load()
                 alerts.refresh()
                 withContext(Dispatchers.IO) { runCatching { Patrol.reconcile(app) } }
             } catch (_: Exception) {
@@ -201,6 +203,7 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
 
     fun pause() {
         services.close()
+        services.follows.pause()
         isForeground = false
         alerts.cancelProbe()
         assistant.stop()
@@ -226,6 +229,7 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
 
     private fun lock(keepDeviceFlow: Boolean) {
         services.close()
+        services.follows.pause()
         updates.close()
         alerts.cancelProbe()
         assistant.lock(keepDeviceFlow)
@@ -252,6 +256,7 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
         group = null
         alerts.hide()
         if (secured() && privateData()) {
+            services.follows.hide()
             inventory = Inventory()
             ready = false
             locked = true
@@ -336,6 +341,7 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
                     }
                 }
                 inventory = next
+                if (invalidated.isNotEmpty()) services.follows.prune()
                 if (invalidated.isNotEmpty()) persistSnapshots()
                 if (group != null && next.hosts.none { it.group == group }) group = null
                 after()

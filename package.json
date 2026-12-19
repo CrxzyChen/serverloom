@@ -1,7 +1,7 @@
 {
   "name": "serverloom",
   "productName": "NodeTern",
-  "version": "0.11.0-beta.6",
+  "version": "0.11.0-beta.7",
   "description": "AI-assisted desktop server operations with SSH, SFTP and local scheduling",
   "private": true,
   "main": "electron/main.cjs",
@@ -23,7 +23,8 @@
     "collector:test": "cd collector && go test ./...",
     "privacy:check": "node scripts/privacy-check.mjs",
     "notices": "node scripts/third-party-notices.mjs",
-    "dist": "npm run build && node scripts/build-release.mjs",
+    "dist": "node scripts/build-space.mjs plan pack && npm run build && node scripts/build-release.mjs",
+    "build:review": "node scripts/build-space.mjs review",
     "release:check": "node scripts/check-release.mjs",
     "release:rehearse": "node scripts/check-updater-transport.mjs --packaged"
   },

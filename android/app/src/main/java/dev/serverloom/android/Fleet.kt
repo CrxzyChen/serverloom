@@ -49,12 +49,14 @@ private fun clock(): Long {
 @Composable
 internal fun FleetScreen(vm: LoomModel) {
     var showAdd by remember { mutableStateOf(false) }
+    var following by remember { mutableStateOf(false) }
     var compare by remember { mutableStateOf<List<FleetEvidence>?>(null) }
     var searching by remember { mutableStateOf(vm.search.isNotBlank()) }
     val now = clock()
     val hosts = vm.inventory.hosts
     val groups = hosts.map { it.group }.distinct().sorted()
     compare?.let { snapshots -> FleetReview(vm, snapshots) { compare = null } }
+    if (following) ServiceBoard(vm, now) { following = false }
     Row(
         Modifier.fillMaxWidth().padding(start = 17.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -211,6 +213,8 @@ internal fun FleetScreen(vm: LoomModel) {
             { Text("收藏") },
             leadingIcon = { Icon(Icons.Outlined.StarOutline, null, Modifier.size(17.dp)) },
         )
+        AssistChip({ following = true }, { Text("关注服务") }, enabled = !vm.groupRunning,
+            leadingIcon = { Icon(Icons.Outlined.Dns, null, Modifier.size(17.dp)) })
         groups.forEach { g ->
             FilterChip(g == vm.group, {
                 if (vm.groupRunning) vm.stopGroup()

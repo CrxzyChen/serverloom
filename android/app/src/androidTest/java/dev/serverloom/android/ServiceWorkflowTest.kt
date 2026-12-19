@@ -134,5 +134,60 @@ class ServiceWorkflowTest {
         assertNull(monitor.reading)
         assertFalse(monitor.auto)
         assertFalse(monitor.busy)
+        val follows = monitor.follows
+        fun pin(user: String, service: String) {
+            start(user)
+            waitFor { follows.ready }
+            val target = vm.inventory.hosts.single { it.user == user }.binding()
+            if (follows.book.rows.none { it.target == target && it.name == service }) {
+                compose.onNodeWithContentDescription("关注 $service").performScrollTo().performClick()
+                waitFor { !follows.saving && follows.book.rows.any { it.target == target && it.name == service } }
+            }
+            compose.onNodeWithContentDescription("取消关注 $service").assertIsDisplayed()
+            compose.onNodeWithContentDescription("关闭服务状态").performClick()
+        }
+        pin("demo", "jobs-worker")
+        pin("demo", "sync-worker.service")
+        pin("limited", "sync-worker.service")
+        val saved = ServiceBook.read(Vault(instrument.targetContext, SERVICE_VAULT).load())
+        assertEquals(3, saved.rows.size)
+        ui {
+            vm.navigate(Page.Fleet)
+            vm.group = null
+            vm.pause()
+            vm.resume()
+            follows.load()
+        }
+        waitFor { follows.ready }
+        assertEquals(saved, follows.book)
+        compose.onNodeWithText("关注服务").performClick()
+        compose.onNodeWithText("待核对 3").assertIsDisplayed()
+        compose.onNodeWithText("刷新 · 2 台").performClick()
+        waitFor { !follows.running && follows.live.size == 2 }
+        compose.onNodeWithText("异常 3").assertIsDisplayed()
+        compose.onNodeWithText("待核对 0").performClick()
+        compose.onNodeWithText("刷新 · 0 台").assertIsNotEnabled()
+        compose.onNodeWithText("全部 3").performClick()
+        compose.onNodeWithContentDescription("变化记录 jobs-worker edge-01").performClick()
+        compose.onNodeWithText("开始关注 · 异常退出").assertIsDisplayed()
+        snap("following")
+        compose.onNodeWithText("取消关注").performScrollTo().performClick()
+        compose.onNodeWithText("保留").performClick()
+        assertEquals(3, follows.book.rows.size)
+        compose.onNodeWithText("取消关注").performClick()
+        compose.onNodeWithText("确认取消关注").performClick()
+        waitFor { follows.book.rows.size == 2 }
+        compose.onNodeWithContentDescription("搜索关注服务").performClick()
+        compose.onNodeWithText("主机、服务或容器 ID").performTextInput("batch")
+        compose.onNodeWithText("刷新 · 1 台").assertIsDisplayed()
+        ui {
+            follows.refresh(vm.inventory.hosts)
+            vm.pause()
+            vm.resume()
+        }
+        waitFor { !follows.running }
+        assertTrue(follows.live.isEmpty())
+        compose.onNodeWithContentDescription("关闭关注服务").performClick()
+        assertEquals(2, ServiceBook.read(Vault(instrument.targetContext, SERVICE_VAULT).load()).rows.size)
     }
 }

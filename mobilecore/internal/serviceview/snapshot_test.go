@@ -1,10 +1,35 @@
 package serviceview
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 	"testing"
 )
+
+func TestCompatibilityFixtures(t *testing.T) {
+	data, err := os.ReadFile("testdata/compat.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cases []struct {
+		Kind, Stdout, Stderr, State, Health string
+		Code, Count                         int
+		ChangedAt                           int64
+		Partial                             bool
+	}
+	if err := json.Unmarshal(data, &cases); err != nil || len(cases) == 0 {
+		t.Fatal("missing cases", err)
+	}
+	for i, tc := range cases {
+		s := Parse(tc.Kind == "docker", tc.Code, tc.Stdout, tc.Stderr, 1797688500)
+		if s.State != tc.State || s.Partial != tc.Partial || len(s.Items) != tc.Count ||
+			(tc.Count > 0 && (s.Items[0].ChangedAt != tc.ChangedAt || s.Items[0].Health != tc.Health)) {
+			t.Fatal(i, s)
+		}
+	}
+}
 
 func TestRestrictedSnapshot(t *testing.T) {
 	const now = 1797688500

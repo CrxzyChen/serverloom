@@ -1,0 +1,218 @@
+<script setup>
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { ArrowLeft, Box, ChevronDown, ChevronRight, RefreshCw, Search, ServerCog, Square, Star } from 'lucide-vue-next'
+import { matchesEvent, pin } from '../../electron/operations.mjs'
+import { localDate, titles } from '../../electron/service-view.mjs'
+import { watchRules } from '../../electron/inspection-alerts.mjs'
+
+const props=defineProps({active:Boolean,servers:Array,groups:Array,snapshot:Object,initialGroup:String})
+const emit=defineEmits(['back','services','incident'])
+const api=window.servers
+const records=shallowRef([]), group=ref(props.initialGroup??'*'), query=ref(''), filter=ref('all')
+const loading=ref(true), notice=ref(''), error=ref(''), running=ref(false), progress=ref('')
+const opened=ref(''), removing=ref(''), saving=ref(false)
+const clock=()=>Math.floor(Date.now()/1000), now=ref(clock())
+const hosts=computed(()=>new Map(props.servers.map(s=>[pin(s),s])))
+const identity=computed(()=>JSON.stringify(props.servers.map(s=>[pin(s),s.groupId]).sort()))
+const target=s=>({id:s.id,connectionVersion:s.connectionVersion,authorizationId:s.authorizationId||''})
+const clean=e=>e.message.replace(/^.*Error: /,'')
+const rows=computed(()=>{
+  const result=[], word=query.value.trim().toLowerCase()
+  for (const entry of records.value) {
+    const host=hosts.value.get(entry.key)
+    if (!host || (group.value!=='*' && (host.groupId||'')!==group.value)) continue
+    if (word && ![host.name,host.host,entry.name,entry.id,entry.kind].some(v=>v.toLowerCase().includes(word))) continue
+    const stale=!entry.live || now.value-entry.at>90 || now.value-entry.at< -5
+    const status=entry.failed?'查询中断':stale?'待刷新':entry.status
+    const bucket=stale || entry.tone==='unknown' || entry.tone==='warn'?'review':entry.tone==='bad'?'bad':'other'
+    result.push({...entry,host,stale,bucket,label:status})
+  }
+  const rank={bad:0,review:1,other:2}
+  return result.sort((a,b)=>rank[a.bucket]-rank[b.bucket] || a.host.name.localeCompare(b.host.name,'zh-CN') ||
+    a.name.localeCompare(b.name))
+})
+const visible=computed(()=>rows.value.filter(r=>filter.value==='all'||r.bucket===filter.value))
+const targets=computed(()=>[...new Set(visible.value.map(r=>r.host))])
+const tabs=computed(()=>[['all','全部'],['bad','异常'],['review','待核对']].map(([id,label])=>({
+  id,label,count:id==='all'?rows.value.length:rows.value.filter(r=>r.bucket===id).length
+})))
+function nearby(row,event) {
+  return props.snapshot.events.filter(e=>e.kind==='alert' && matchesEvent(e,row.host) && Math.abs(e.at-event.at)<=600)
+    .sort((a,b)=>Math.abs(a.at-event.at)-Math.abs(b.at-event.at))
+}
+let epoch=0, pending='', pendingHost=''
+function apply(data) {
+  records.value=data.rows
+  error.value=data.error
+  now.value=clock()
+}
+async function load() {
+  const token=++epoch
+  try {
+    const data=await api.followedServices()
+    if (token===epoch) apply(data)
+  } catch(e) { if(token===epoch) error.value=clean(e) }
+  finally { if(token===epoch) loading.value=false }
+}
+function stop() {
+  epoch++
+  if (pending) {
+    records.value=records.value.map(r=>r.key===pendingHost?{...r,failed:true,live:false}:r)
+    void api.cancelServiceStatus(pending).catch(()=>{})
+  }
+  if (running.value) notice.value='已停止刷新，未完成的主机请重新核对'
+  pending=''
+  running.value=false
+}
+function hide() { if(document.hidden) stop();else if(props.active) load() }
+async function refresh() {
+  if (!props.active || running.value || saving.value || document.hidden) return
+  const list=targets.value, token=++epoch
+  running.value=true
+  error.value=notice.value=removing.value=''
+  let failed=0
+  try {
+    for (const [i,host] of list.entries()) {
+      if (epoch!==token || document.hidden || !props.active) return
+      pending=crypto.randomUUID()
+      pendingHost=pin(host)
+      progress.value=(i+1)+' / '+list.length+' · '+host.name
+      try {
+        const next=await api.refreshFollowed({...target(host),requestId:pending})
+        if (epoch!==token) return
+        records.value=records.value.filter(r=>r.key!==pendingHost).concat(next.rows)
+        if(next.error) error.value=next.error
+        now.value=clock()
+      } catch(e) {
+        if(epoch!==token) return
+        failed++
+        records.value=records.value.map(r=>r.key===pin(host)?{...r,failed:true,live:false}:r)
+        error.value=clean(e)
+      }
+    }
+    notice.value='已查询 '+list.length+' 台'+(failed?' · '+failed+' 台连接或查询中断':'')
+  } finally { if(epoch===token){ pending='';running.value=false } }
+}
+async function remove(row) {
+  if(running.value||saving.value) return
+  if(removing.value!==row.uid){removing.value=row.uid;return}
+  saving.value=true
+  const token=++epoch
+  try {
+    const data=await api.followService({...target(row.host),kind:row.kind,serviceId:row.id,remove:row.uid})
+    if (token===epoch) {apply(data);opened.value=removing.value='';notice.value='已取消关注'}
+  } catch(e) { if(token===epoch) error.value=clean(e) }
+  finally {saving.value=false}
+}
+watch([()=>props.active,identity],([active])=>{
+  stop()
+  if (group.value && group.value!=='*' && !props.groups.some(g=>g.id===group.value)) group.value='*'
+  if(active) load()
+},{immediate:true})
+watch([group,query],()=>{filter.value='all';removing.value='';if(running.value) stop()},{flush:'sync'})
+watch(filter,()=>{removing.value='';if(running.value) stop()},{flush:'sync'})
+const timer=setInterval(()=>{if(props.active) now.value=clock()},1000)
+document.addEventListener('visibilitychange',hide)
+onBeforeUnmount(()=>{stop();clearInterval(timer);document.removeEventListener('visibilitychange',hide)})
+</script>
+<template>
+  <section class="service-board" aria-label="关注服务总览">
+    <header>
+      <button class="icon" aria-label="返回运维总览" @click="emit('back')"><ArrowLeft :size="18"/></button>
+      <h1>关注服务</h1>
+      <button v-if="running" @click="stop"><Square :size="14"/>停止刷新</button>
+      <button v-else class="primary" :disabled="!targets.length || saving || snapshot.held" @click="refresh">
+        <RefreshCw :size="14"/>刷新关注 · {{targets.length}} 台
+      </button>
+    </header>
+    <div class="scope">
+      <select v-model="group" aria-label="服务分组">
+        <option value="*">全部分组</option><option v-for="g in groups" :key="g.id" :value="g.id">{{g.name}}</option><option value="">未分组</option>
+      </select>
+      <label><Search :size="15"/><input v-model="query" type="search" placeholder="搜索主机、服务或容器 ID" aria-label="搜索关注服务"/></label>
+    </div>
+    <div class="filters" role="group" aria-label="按服务状态筛选">
+      <button v-for="tab in tabs" :key="tab.id" :aria-pressed="tab.id===filter" @click="filter=tab.id">
+        {{tab.label}} <b :class="tab.id">{{tab.count}}</b>
+      </button>
+    </div>
+    <p role="status">{{running?progress:notice||'仅在前台手动刷新当前范围的主机。超过 90 秒的状态需重新核对。'}}</p>
+    <p v-if="error" class="review" role="alert">{{error}}</p>
+    <div v-if="!visible.length" class="blank">
+      <Star :size="23"/>
+      <strong>{{loading?'读取关注记录…':records.length?'当前范围没有匹配的服务':'还没有关注服务'}}</strong>
+      <p v-if="!loading && !records.length">打开主机的服务状态，点击星标即可关注。</p>
+      <button v-if="!records.length" @click="emit('back')">选择主机</button>
+      <button v-else @click="group='*';query='';filter='all'">查看全部关注</button>
+    </div>
+    <article v-for="r of visible" :key="r.uid" :data-bucket="r.bucket">
+      <div class="line">
+        <button class="expand" :aria-expanded="opened===r.uid" :aria-label="'变化记录 '+r.name+' '+r.host.name"
+          @click="opened=opened===r.uid?'':r.uid;removing=''">
+          <component :is="opened===r.uid?ChevronDown:ChevronRight" :size="15"/>
+          <component :is="r.kind==='docker'?Box:ServerCog" :size="17"/>
+          <span><strong>{{r.name}}</strong><small>{{r.host.name}} · {{titles[r.kind]}}{{r.kind==='docker'?' · '+r.id.slice(0,12):''}}</small></span>
+        </button>
+        <div class="status">
+          <strong :class="r.bucket">{{r.label}}</strong>
+          <small>{{r.stale?'上次 · '+r.status+' · ':''}}{{localDate(r.at)}}</small>
+        </div>
+        <button class="open" :disabled="running||snapshot.held||r.host.configStatus!=='configured'" @click="emit('services',r.host)">服务状态</button>
+      </div>
+      <div v-if="opened===r.uid" class="history">
+        <strong>变化记录</strong><p>按本机观察时间记录。同一主机前后 10 分钟的告警仅供对照。</p>
+        <p v-if="r.status==='同名容器已更换'" class="review">已保留原容器的关注记录。请在服务状态里核对新 ID 后单独关注。</p>
+        <div class="event" v-for="(event,i) in r.history" :key="i">
+          <time>{{localDate(event.at)}}</time><span>{{event.text}}</span>
+          <button v-for="e of nearby(r,event)" :key="e.seq" class="open" :disabled="running" @click="emit('incident',e)">
+            同期告警 · {{watchRules[e.rule]}} · {{localDate(e.at)}} <ChevronRight :size="13"/>
+          </button>
+        </div>
+        <div class="actions">
+          <span v-if="removing===r.uid">将同时清除这项服务的本机变化记录。</span>
+          <button :disabled="saving||running" @click="remove(r)">{{removing===r.uid?'确认取消关注':'取消关注'}}</button>
+          <button v-if="removing===r.uid" @click="removing=''">保留</button>
+        </div>
+      </div>
+    </article>
+  </section>
+</template>
+<style scoped>
+.service-board{container-type:inline-size}
+header,.scope,.filters,label,.expand,.line,.actions,.event{display:flex;align-items:center;gap:9px}
+header,.scope,.filters,.actions,.event{flex-wrap:wrap}
+header h1{margin:0 auto 0 0;font-size:20px;font-weight:550}
+button,select,input{font:inherit;min-height:34px;gap:6px}
+button.icon,.expand,.filters button,.open{border-color:transparent;background:transparent}
+.open,.filters button[aria-pressed=true]{color:var(--accent)}
+.filters button[aria-pressed=true]{background:var(--accent-soft)}
+button:hover:not(:disabled){background:var(--overlay)}
+.scope{margin:17px 0 12px}
+select{max-width:44%;text-overflow:ellipsis}
+label{flex:1 1 190px;min-width:0;padding:0 11px;border:1px solid var(--line-strong);border-radius:6px;color:var(--secondary);background:var(--canvas)}
+label:focus-within{border-color:var(--accent)}
+input{padding:0;border:0;outline:none;background:transparent;flex:1;min-width:0}
+p,small,time,.actions span{font-size:12px;color:var(--secondary);line-height:1.6}
+p{margin:9px 0 14px}
+article{border-top:1px solid var(--line)}
+.line{padding:10px 0;display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) auto}
+.expand{text-align:left;justify-content:flex-start;padding:5px 2px;white-space:normal;min-width:0}
+.expand svg{color:var(--secondary);flex:none}
+.expand span,.status{display:grid;gap:4px;min-width:0;overflow-wrap:anywhere}
+.bad{color:var(--danger)}.review{color:var(--warning)}
+.history{background:var(--raised);border-radius:7px;padding:14px 16px;margin-bottom:12px}
+.history p{margin:3px 0 10px}
+.event{padding:7px 0;border-top:1px solid var(--line);gap:6px 16px}
+.event button{white-space:normal;text-align:left;max-width:100%;overflow-wrap:anywhere}
+.actions{margin-top:9px;justify-content:flex-end}
+.blank{display:grid;justify-items:center;text-align:center;gap:8px;padding:34px 10px}
+.blank svg{color:var(--secondary)}
+@container(max-width:570px){
+ .line{grid-template-columns:minmax(0,1fr) auto;gap:2px 6px}
+ .status{grid-column:1;grid-row:2;margin-left:26px;gap:1px}
+ .open{padding:4px}
+ .line>.open{grid-column:2;grid-row:1/3}
+ .filters{gap:0}
+ .filters button{padding-inline:7px}
+}
+</style>
