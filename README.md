@@ -6,7 +6,7 @@
 
 [Download Beta.2 for Windows and Android / 下载 Windows 和 Android 公测版](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.2)
 
-**Local candidate / 本地候选版** · Windows `0.11.0-beta.8` and Android `0.1.0-beta.8` (109) can check selected Docker containers and systemd units in the background. Enable each service separately and choose whether to receive notifications. Two consecutive checks confirm a problem or recovery. [服务监控与验收说明](docs/beta.8.md) · [Android 操作指南](docs/android-beta.8.md) · [构建空间](docs/build-space.md). Public downloads still point to Beta.2.
+**Local candidate / 本地候选版** · Windows `0.11.0-beta.9` and Android `0.1.0-beta.9` (110) show service monitoring gaps, separate the latest attempt from the latest valid reading, and let you track an incident, silence notifications during maintenance or review a batch before enabling it. [服务监控与验收说明](docs/beta.9.md) · [Android 操作指南](docs/android-beta.9.md) · [构建空间](docs/build-space.md). Public downloads still point to Beta.2.
 
 NodeTern was previously called ServerLoom. The new name starts with Windows x64 `0.11.0-beta.2` and Android `0.1.0-beta.2` build 103. Both keep the existing application identities, saved connections and pairing formats. See the [logo and upgrade guide / 品牌与升级说明](docs/brand.md).
 
@@ -27,7 +27,7 @@ The development build bundles the public [Codex 0.177.4](https://github.com/open
 - [Encrypted local snapshots and recovery](docs/workspace.md#备份与故障恢复), optional protected file drafts, target-bound approvals and a searchable tool activity history. New chats default to per-operation approval. A historical restore suspends scheduling and interrupts unfinished work.
 - Server inventory, groups, direct SSH/SFTP/bandwidth tabs and encrypted connection export/import.
 - **多服务器巡检** checks a group on demand, ranks collector errors and stale samples, and lets you retry failed checks. The group check needs no Codex sign-in.
-- **关注服务** lets you follow services across hosts and optionally check them about every 15 minutes. Manual refreshes have their own history. Open a notification to see the matching service events. [Monitoring guide](docs/beta.8.md).
+- **关注服务** lets you follow services across hosts and optionally check them about every 15 minutes. Manual refreshes have their own history. Open a notification to see the matching events and inspect the past 24 hours or seven days. [Monitoring guide](docs/beta.9.md).
 - **资源阈值** lets you set separate alert and recovery thresholds per plan for CPU, memory, disk usage and inbound and outbound traffic rates. Collector `0.1.0-alpha.4` supports snapshots. Version `0.1.0-alpha.5` also records CPU, memory and per-mount disk usage history alongside network traffic. Existing plans keep their current coverage until you opt in. [Threshold settings](docs/workspace.md#自定义资源告警).
 - Review an incident in **告警记录 → 复盘**. Acknowledge it, mute notifications temporarily by host or rule, inspect the original time window or preview a read-only AI request. Local diagnostic exports also require an explicit preview and save.
 - **定时巡检** runs opt-in, read-only checks on selected servers while NodeTern is open or in the tray. It groups new alerts and recoveries into local notifications and keeps the last 200 events. No Codex login is required. [Setup and alert rules](docs/workspace.md#定时巡检和后台通知).

@@ -3,8 +3,10 @@ const assert = require('node:assert/strict')
 const { randomUUID } = require('node:crypto')
 const { forRenderer, pinTarget } = require('../electron/store.cjs')
 const { ServiceFollows, pruneFollows } = require('../electron/service-follows.cjs')
-const { ServiceWatch, advance, configure } = require('../electron/service-watch.cjs')
-const { historicalState } = require('../electron/backup-center.cjs')
+const { ServiceWatch, advance, configure, manage } = require('../electron/service-watch.cjs')
+const { category, readingTime, interrupted, activeIncident, matchesBatch,
+  serviceTimeline, maintenance, validHealth } = require('../electron/service-health.mjs')
+const { historicalState, validateLedger } = require('../electron/backup-center.cjs')
 const commands = require('../mobilecore/internal/serviceview/commands.json')
 const cases = require('../android/app/src/test/resources/service-watch.json')
 
@@ -75,7 +77,7 @@ function setup(options={}) {
   }}
   f.monitor=new ServiceWatch(book,collector,{automatic:false,clock:()=>f.time,online:()=>f.online,
     notify:(events,batch,fail)=>{
-      assert.ok(book.decode(f.data.serviceFollows[0]).some(r=>r.watch?.events.some(e=>e.batch===batch)))
+      assert.ok(book.decode(f.data.serviceFollows[0]).some(r=>matchesBatch(r.watch,batch)))
       f.notices.push({events,batch,fail})
     },...options})
   f.settings=(mode='on',kind='docker')=>{
@@ -279,6 +281,211 @@ test('enrolling a second service does not force a premature confirmation on the 
   assert.equal(f.notices.length,1)
   await f.run(120)
   assert.equal(f.notices.length,2)
+})
+
+for (const c of require('../android/app/src/test/resources/service-health.json')) test('monitor health: '+c.label, () => {
+  const start=100000
+  const r={...row('docker'),watch:configure(null,'on',start)}
+  let now=start, gapCount=0
+  for (const step of c.steps.split(' ')) {
+    const [sample,t]=step.split('@')
+    now=start+Number(t)
+    const batch=randomUUID()
+    if(sample==='quiet') r.watch=manage(r.watch,'maintenance',60,now)
+    else if(sample==='mute') r.watch=manage(r.watch,'mute',0,now)
+    else if(sample==='pause') r.watch=configure(r.watch,'pause',now)
+    else if(sample==='resume') r.watch=configure(r.watch,'on',now)
+    else if(sample!=='wait') r.watch=advance(r,source(r,sample),now,batch)
+    if(r.watch.health.gap?.batch===batch) gapCount++
+    r.watch=JSON.parse(JSON.stringify(r.watch))
+    assert.ok(validHealth(r.watch))
+  }
+  const w=r.watch
+  assert.equal(category(w,now),c.category)
+  assert.equal(readingTime(w),c.valid<0?0:start+c.valid)
+  assert.equal(interrupted(w,now),c.interrupted)
+  assert.equal(w.health.gap?.delivery||'',c.gap)
+  assert.equal(w.health.gap?.end||0,c.end?start+c.end:0)
+  assert.equal(gapCount,c.gap==='pending'?1:0)
+  assert.equal(!!activeIncident(w),c.open)
+  const bins=serviceTimeline(w,now)
+  assert.equal(bins.length,24)
+  assert.equal(serviceTimeline(w,now,7).length,28)
+  assert.equal(bins.some(b=>b.gaps.length),!!c.gap || c.interrupted)
+})
+
+test('a single offline interruption is persisted, acknowledged and never replayed on restart',async()=>{
+  const f=setup()
+  await f.monitor.init()
+  await f.toggle()
+  await f.run(0)
+  f.online=false
+  await f.run(1810)
+  assert.equal(f.notices.length,0)
+  await f.run(1)
+  const entry=f.watch(), serial=f.monitor.snapshot().serial
+  assert.equal(entry.checkedAt,11811)
+  assert.equal(readingTime(entry),10000)
+  assert.equal(f.monitor.snapshot().health.lost,1)
+  assert.equal(entry.pendingAt,0)
+  assert.equal(entry.health.gap.delivery,'posted')
+  assert.equal(f.monitor.snapshot().health.interrupted,1)
+  assert.deepEqual(f.notices.map(n=>n.events),[['gap']])
+  await f.run(120)
+  assert.equal(f.monitor.snapshot().serial,serial)
+  await f.monitor.init()
+  await f.run(1800)
+  assert.equal(f.notices.length,1)
+  assert.equal(f.calls.length,1)
+  f.online=true
+  await f.run(30)
+  assert.equal(f.watch().since,0)
+  assert.equal(f.watch().health.gap.end,f.time)
+  assert.ok(matchesBatch(f.watch(),f.notices[0].batch))
+  await f.run()
+  assert.deepEqual(f.notices.map(n=>n.events),[['gap'],['alert']])
+  assert.equal(f.monitor.snapshot().health.interrupted,0)
+})
+
+test('handling stays bound to one confirmed alert across recovery and recurrence',async()=>{
+  const f=setup()
+  await f.monitor.init()
+  await f.toggle()
+  await f.run(0)
+  await f.run()
+  const since=f.watch().since
+  const edit=(value,at=since)=>f.monitor.manage({items:[{...f.settings(),since:at}],action:'stage',value})
+  await assert.rejects(edit('closed'))
+  await assert.rejects(edit('working',since-1))
+  for(const stage of ['acknowledged','working','review']) {
+    await edit(stage)
+    assert.equal(activeIncident(f.watch()).stage,stage)
+    assert.equal(f.watch().since,since)
+  }
+  f.ok=true
+  await f.run()
+  await f.run()
+  assert.equal(f.watch().since,0)
+  assert.equal(f.watch().events[1].stage,'review')
+  await assert.rejects(edit('working'))
+  f.ok=false
+  await f.run()
+  await f.run()
+  await assert.rejects(edit('working'))
+  assert.equal(activeIncident(f.watch()).stage,undefined)
+  assert.equal(f.notices.length,3)
+})
+
+test('maintenance keeps all evidence and expiry and early cancellation only allow new events',async()=>{
+  const f=setup()
+  await f.monitor.init()
+  await f.toggle()
+  const quiet=value=>f.monitor.manage({items:[f.settings()],action:'maintenance',value})
+  await assert.rejects(quiet(1))
+  await quiet(30)
+  await f.run(0)
+  await f.run()
+  assert.equal(f.watch().events[0].delivery,'maintenance')
+  assert.equal(f.notices.length,0)
+  assert.equal(f.monitor.snapshot().health.quiet,1)
+  await f.run()
+  assert.equal(f.notices.length,0)
+  assert.equal(f.monitor.snapshot().health.quiet,0)
+  f.ok=true
+  await quiet(60)
+  await f.run()
+  await quiet(0)
+  assert.ok(!maintenance(f.watch(),f.time))
+  await f.run()
+  assert.deepEqual(f.notices.map(n=>n.events),[['recovery']])
+  assert.equal(f.watch().events[1].delivery,'maintenance')
+})
+
+test('a multi-host preview rejects changed pins, duplicate IDs and stale settings atomically',async()=>{
+  const f=setup()
+  const other={...f.data.servers[0],id:'second',authorizationId:'different'}
+  f.data.servers.push(other)
+  const another=row('docker')
+  f.book.save(f.data,pinTarget(other),[another])
+  await f.monitor.init()
+  const first=f.settings()
+  const last={...forRenderer(other),uid:another.uid,revision:''}
+  const submit=(items,action='enable')=>f.monitor.manage({items,action})
+  const before=structuredClone(f.data)
+  for(const list of [[],[first,first],[first,{...last,revision:'expired'}],[first,{...last,authorizationId:'other'}],
+    [first,{...last,connectionVersion:'old'}],Array(257).fill(first)]) {
+    await assert.rejects(submit(list))
+    assert.deepEqual(f.data,before)
+  }
+  f.failWrite=true
+  await assert.rejects(submit([first,last]))
+  assert.deepEqual(f.data,before)
+  f.failWrite=false
+  const saved=await submit([first,last])
+  assert.equal(f.monitor.snapshot().count,2)
+  const selected=[first,last].map(item=>({...item,revision:saved.rows.find(r=>r.uid===item.uid).watch.revision}))
+  await assert.rejects(submit([selected[0],last],'pause'))
+  assert.equal(f.monitor.snapshot().count,2)
+  await submit(selected,'pause')
+  assert.equal(f.monitor.snapshot().paused,2)
+  await f.run()
+  assert.equal(f.calls.length,0)
+})
+
+test('a full 256-service batch fits the backup and restores all histories with monitoring off',async()=>{
+  const f=setup(), items=[]
+  f.time=1797000000
+  const sample={...row('docker'),watch:configure(null,'on',f.time)}
+  // Fill the seven-day record, including 112 pairs of stop/start markers.
+  for(let i=0;i<672;i++){
+    if(i%6===0){
+      sample.watch=configure(sample.watch,'pause',f.time+60)
+      sample.watch=configure(sample.watch,'on',f.time+120)
+    }
+    f.time+=900
+    sample.watch=advance(sample,source(sample,i%4<2?'exit':'healthy'),f.time,randomUUID())
+  }
+  assert.equal(sample.watch.health.trace.split(',').length,896)
+  assert.equal(sample.watch.events.length,12)
+  for(let h=0;h<8;h++){
+    const server=h?{...f.data.servers[0],id:'host-'+h,authorizationId:randomUUID()}:f.data.servers[0]
+    if(h) f.data.servers.push(server)
+    const rows=Array.from({length:32},(_,n)=>{
+      const uid=randomUUID(), revision=randomUUID()
+      items.push({...forRenderer(server),uid,revision})
+      return {...sample,uid,id:n.toString(16).padStart(64,'b'),watch:{...sample.watch,revision}}
+    })
+    f.book.save(f.data,pinTarget(server),rows)
+  }
+  await f.monitor.init()
+  assert.equal(f.monitor.snapshot().count,256)
+  const quiet=items=>f.monitor.manage({items,action:'maintenance',value:60})
+  await assert.rejects(quiet([...items.slice(0,-1),{...items.at(-1),revision:'expired'}]))
+  assert.equal(f.monitor.snapshot().health.quiet,0)
+  const result=await quiet(items)
+  assert.equal(f.monitor.snapshot().health.quiet,256)
+  assert.equal(result.rows.length,256)
+  const backup=historicalState(validateLedger(f.data,process.cwd()),f.time*1000)
+  const restored=backup.serviceFollows.flatMap(group=>f.book.decode(group))
+  assert.equal(restored.length,256)
+  assert.ok(restored.every(r=>!r.watch.enabled && r.watch.health.trace===sample.watch.health.trace &&
+    r.watch.events.length===12))
+  assert.equal(f.calls.length,0)
+})
+
+test('bounded traces and migration do not turn missing observations into successful checks',()=>{
+  const legacy={...configure(null,'on',10000),checkedAt:10001,verdict:'unknown'}
+  delete legacy.health
+  assert.equal(readingTime(legacy),0)
+  assert.equal(readingTime({...legacy,verdict:'bad'}),10001)
+  assert.equal(category(legacy,10001),'uncertain')
+  const r={...row('docker'),watch:legacy}
+  for(let i=0;i<930;i++)r.watch=advance(r,source(r,'healthy'),10002+i,'')
+  assert.equal(r.watch.health.trace.split(',').length,896)
+  assert.equal(validHealth({...r.watch,health:{...r.watch.health,trace:'credential'}}),false)
+  r.watch=advance(r,source(r,'healthy'),999999,'')
+  assert.equal(r.watch.health.trace,'999999g')
+  assert.equal(serviceTimeline(r.watch,999999,7).filter(b=>b.gaps.length).length,28)
 })
 
 test('global pause breaks both confirmation streaks without forgetting open incidents',async()=>{

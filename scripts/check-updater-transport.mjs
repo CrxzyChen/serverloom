@@ -7,7 +7,7 @@ await mkdir('artifacts', { recursive: true })
 const data = await mkdtemp(resolve('artifacts/update-transport-'))
 const packaged = process.argv.includes('--packaged')
 await writeFile(join(data, 'package.json'), JSON.stringify({
-  name: 'serverloom-update-test', version: '0.11.0-beta.7', main: 'main.cjs'
+  name: 'serverloom-update-test', version: '0.11.0-beta.8', main: 'main.cjs'
 }))
 await writeFile(join(data, 'main.cjs'), `
 const { app, BrowserWindow } = require('electron')
@@ -25,7 +25,7 @@ try {
     const path = require('node:path'), assert = require('node:assert/strict')
     const dir = path.join(root, 'release-update')
     const payload = Buffer.alloc(1024 * 256, 42)
-    const version = packaged ? require('./package.json').version : '0.11.0-beta.8'
+    const version = packaged ? require('./package.json').version : '0.11.0-beta.9'
     const channel = require('semver').prerelease(version)?.[0] || 'stable'
     const manifestName = (channel === 'stable' ? 'latest' : channel) + '.yml'
     const info = packaged

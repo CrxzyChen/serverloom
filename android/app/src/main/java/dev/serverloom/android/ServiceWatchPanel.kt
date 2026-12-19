@@ -75,24 +75,26 @@ internal fun ServiceWatchPanel(vm: LoomModel, row: FollowState, now: Long, batch
             }
         }
         if (monitor.checkedAt > 0)
-            Note("上次后台检查 · ${monitor.checkedAt.moment(true)} · ${monitor.status}")
+            Note("上次尝试 · ${monitor.checkedAt.moment(true)} · ${monitor.status}")
         if (monitor.enabled) {
             val last = monitor.checkedAt.takeIf { it >= monitor.startedAt } ?: monitor.startedAt
             when {
-                now - last !in -5L..SERVICE_GAP -> Note("后台检查已延迟，请核对网络、时间和省电设置。", Warning)
+                now - last !in -5L..SERVICE_LATE -> Note("后台检查已延迟，请核对网络、时间和省电设置。", Warning)
                 monitor.checkedAt == 0L -> Note("等待首次后台检查")
                 monitor.pendingAt > 0 -> Note(if (monitor.since > 0) "恢复待确认 1/2" else "异常待确认 1/2", Warning)
                 monitor.since > 0 && monitor.requiresHealth -> Note("需两次健康检查通过，单独显示运行中不会确认恢复。")
             }
         }
+        ServiceContinuity(vm, row, now, batch, available)
         val events = monitor.events
         for (e in if (all || batch.isNotEmpty()) events else events.take(3)) {
             HorizontalDivider(color = Hair)
             if (e.batch == batch && batch.isNotEmpty()) Note("本次通知", Accent)
             Text((if (e.recovery) "服务恢复" else "服务异常") + " · " + e.status,
                 color = if (e.recovery) Good else Bad, fontSize = 14.sp)
-            val result = if (e.delivery == "muted") "仅记录" else deliveryDescriptions[e.delivery] ?: "通知结果未知"
+            val result = watchReceipt(e.delivery)
             Note("${e.at.moment(true)} · $result")
+            if (e.stageAt > 0) Note("标为${serviceStages[e.stage]} · ${e.stageAt.moment(true)}")
             if (e.recovery) Note("对应 ${e.since.moment(true)} 的异常")
         }
         if (events.size > 3 && batch.isEmpty()) TextButton({ all = !all }) {
@@ -107,7 +109,7 @@ internal fun ServiceWatchPanel(vm: LoomModel, row: FollowState, now: Long, batch
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("${row.host.name} · ${entry.kind.title} · ${entry.name}", fontWeight = FontWeight.Medium)
                 Text("允许手机在应用关闭或锁定时使用此连接，通过 SSH 只读查询该来源。约每 15 分钟一次，系统省电策略可能延迟执行。")
-                Text("连续两次确认异常或恢复才提醒。监控记录仅在本机保存，通知只显示数量。")
+                Text("连续两次明确异常或恢复才确认。长时间没有有效读数时单独提醒。监控记录仅在本机保存，通知只显示数量。")
                 if (!allowed) Note("系统通知当前关闭。可在开启监控后允许通知。", Warning)
             }
         },

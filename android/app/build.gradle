@@ -11,8 +11,8 @@ android {
         applicationId 'dev.serverloom.android'
         minSdk 29
         targetSdk 37
-        versionCode 109
-        versionName '0.1.0-beta.8'
+        versionCode 110
+        versionName '0.1.0-beta.9'
         def core = new groovy.json.JsonSlurper().parse(rootProject.file('codex-runtime.json'))
         buildConfigField 'String', 'CODEX_VERSION', '"' + core.version + '"'
         buildConfigField 'String', 'CODEX_CATALOG_SHA256', '"' + core.catalogSHA256 + '"'

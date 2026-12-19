@@ -201,14 +201,16 @@ if (primaryInstance) app.whenReady().then(async () => {
     },
     notify: (events, batch, failed) => {
       const alerts = events.filter(e => e === 'alert').length
+      const gaps = events.filter(e => e === 'gap').length
       const notice = new Notification({title:'NodeTern · 服务监控',
-        body:'新增异常 '+alerts+' 项 · 已恢复 '+(events.length-alerts)+' 项，点击查看关注服务'})
+        body:'新增异常 '+alerts+' 项 · 已恢复 '+(events.length-alerts-gaps)+' 项'+(gaps?' · 检查中断 '+gaps+' 项':'')+'，点击查看关注服务'})
       notice.once('click', () => openWatches(false, {batch}, true))
       notice.once('failed', failed)
       notice.show()
     }
   })
   handle('service:watch', value => serviceWatch.change(value))
+  handle('service:manage', value => serviceWatch.manage(value))
   handle('service:read', value => serviceStatus.read(value))
   handle('service:followed', () => serviceStatus.follows.list())
   handle('service:refresh-followed', value => serviceStatus.read(value,true))

@@ -11,17 +11,19 @@ internal enum class MonitorMode { Notify, Silent, Pause }
 internal data class ServiceAlarm(
     val recovery: Boolean, val at: Long, val since: Long, val firstAt: Long,
     val status: String, val delivery: String, val batch: String,
+    val stage: String = "new", val stageAt: Long = 0,
 ) {
     fun json() = obj(
         "recovery" to recovery, "at" to at, "since" to since, "firstAt" to firstAt,
-        "status" to status, "delivery" to delivery, "batch" to batch,
+        "status" to status, "delivery" to delivery, "batch" to batch, "stage" to stage, "stageAt" to stageAt,
     )
 
     companion object {
         fun read(o: JSONObject) = ServiceAlarm(
             o.getBoolean("recovery"), o.getLong("at"), o.getLong("since"), o.getLong("firstAt"),
             o.getString("status"), o.getString("delivery"), o.getString("batch"),
-        )
+            o.optString("stage", "new"), o.optLong("stageAt"),
+        ).also { require(it.stage in serviceStages && (it.stageAt == 0L || it.stageAt >= it.at)) }
     }
 }
 
@@ -38,6 +40,9 @@ internal data class ServiceWatch(
     val since: Long = 0,
     val requiresHealth: Boolean = false,
     val events: List<ServiceAlarm> = emptyList(),
+    val health: WatchHealth? = null,
+    val quietFrom: Long = 0,
+    val quietUntil: Long = 0,
 ) {
     fun configure(mode: MonitorMode, now: Long): ServiceWatch {
         require(mode != MonitorMode.Pause || enabled)
@@ -46,6 +51,7 @@ internal data class ServiceWatch(
         if (active == enabled && send == notify) return this
         return copy(
             revision = newId(), enabled = active, notify = send,
+            health = if (active && enabled) health else record(if (active) "s" else "p", now),
             startedAt = if (active && !enabled) now else startedAt,
             pendingAt = if (active && enabled) pendingAt else 0,
             requiresHealth = requiresHealth && (since > 0 || active && enabled),
@@ -55,9 +61,13 @@ internal data class ServiceWatch(
     fun advance(row: ServiceFollow, source: ServiceSource?, at: Long, batch: String): ServiceWatch {
         if (!enabled || at <= 0 || at == checkedAt) return this
         val checked = copy(checkedAt = at, pendingAt = 0)
-        fun unknown(message: String) = checked.copy(status = message, requiresHealth = since > 0 && requiresHealth)
+        fun unknown(message: String, code: String = "u") = checked.copy(
+            status = message, requiresHealth = since > 0 && requiresHealth, health = record(code, at, batch),
+        )
         if (at < checkedAt || at < since) return unknown("本机时间待核对")
-        if (source == null) return unknown("连接中断")
+        if (source == null) return unknown("连接中断", "e")
+        if (source.state == "offline") return unknown("本机离线", "e")
+        if (source.state == "timeout") return unknown(source.status, "e")
         if (source.partial) return unknown("列表不完整")
         if (!source.complete) return unknown(source.status)
         if (source.skew) return unknown("主机时间偏差")
@@ -68,26 +78,28 @@ internal data class ServiceWatch(
         val (tone, label) = item.status(row.kind)
         val bad = tone == ServiceTone.Bad
         if (!bad) {
-            if (tone != ServiceTone.Good) return unknown(label)
+            if (tone != ServiceTone.Good) return unknown(label, "w")
             when (row.kind) {
                 ServiceKind.Docker -> if (item.health != "healthy" && requiresHealth)
-                    return unknown("缺少健康检查结果")
+                    return unknown("缺少健康检查结果", "w")
                 ServiceKind.Systemd -> if (item.sub !in setOf("running", "exited") ||
                         item.result.isNotEmpty() && item.result != "success")
-                    return unknown("运行结果待核对")
+                    return unknown("运行结果待核对", "w")
             }
         }
         val open = since > 0
         val first = pendingAt.takeIf { it > 0 && at - it in 0..SERVICE_GAP } ?: 0L
         val next = checked.copy(
             status = label,
+            health = record(if (bad) "b" else "g", at, batch),
             requiresHealth = item.health == "unhealthy" || requiresHealth && (open || first > 0 && bad),
         )
         if (open == bad) return next
         if (first == 0L || at - first < 60) return next.copy(pendingAt = if (first > 0) first else at)
+        val how = disposition(at)
         val event = ServiceAlarm(
             open, at, if (open) since else at, first, label,
-            if (notify) "pending" else "muted", if (notify) batch else "",
+            how, if (how == "pending") batch else "",
         )
         return next.copy(
             since = if (open) 0 else at,
@@ -100,6 +112,7 @@ internal data class ServiceWatch(
         "revision" to revision, "enabled" to enabled, "notify" to notify, "startedAt" to startedAt,
         "checkedAt" to checkedAt, "status" to status, "pendingAt" to pendingAt,
         "since" to since, "requiresHealth" to requiresHealth, "events" to JSONArray(events.map { it.json() }),
+        "health" to health?.json(), "quietFrom" to quietFrom, "quietUntil" to quietUntil,
     )
 
     companion object {
@@ -107,9 +120,11 @@ internal data class ServiceWatch(
             o.getString("revision"), o.getBoolean("enabled"), o.getBoolean("notify"), o.getLong("startedAt"),
             o.getLong("checkedAt"), o.getString("status"), o.getLong("pendingAt"), o.getLong("since"),
             o.getBoolean("requiresHealth"), o.getJSONArray("events").mapObjects(ServiceAlarm::read),
+            o.optJSONObject("health")?.let(WatchHealth::read), o.optLong("quietFrom"), o.optLong("quietUntil"),
         ).also {
             require(it.revision.isNotBlank() && it.events.size <= 12 && it.startedAt > 0 &&
-                it.since >= 0 && it.pendingAt in 0..it.checkedAt)
+                it.since >= 0 && it.pendingAt in 0..it.checkedAt && it.quietFrom >= 0 &&
+                it.quietUntil - it.quietFrom in 0L..86400L)
         }
     }
 }

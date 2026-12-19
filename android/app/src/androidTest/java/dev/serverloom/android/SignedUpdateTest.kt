@@ -36,7 +36,7 @@ class SignedUpdateTest {
         @Suppress("DEPRECATION")
         val prior = context.packageManager.getPackageInfo(comparison.packageName, 0)
         check(prior.longVersionCode < BuildConfig.VERSION_CODE)
-        val tag = "v0.11.0-beta.8"
+        val tag = "v0.11.0-beta.9"
         val name = "NodeTern-Android-${BuildConfig.VERSION_NAME}.apk"
         val index = """[{"draft":false,"prerelease":true,"tag_name":"$tag","assets":[
             {"name":"$name","state":"uploaded","size":${source.length()},"digest":"sha256:$expected",

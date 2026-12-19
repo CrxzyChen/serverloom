@@ -4,6 +4,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
 import androidx.core.app.NotificationCompat
 import androidx.work.*
 import java.security.MessageDigest
@@ -17,6 +18,9 @@ import mobilecore.Mobilecore
 
 internal const val SERVICE_WORK = "nodetern-service-monitor"
 internal const val OPEN_SERVICES = "dev.serverloom.OPEN_SERVICES"
+
+internal fun serviceNetwork(ctx: Context): Boolean? =
+    runCatching { ctx.getSystemService(ConnectivityManager::class.java).activeNetwork != null }.getOrNull()
 
 // One encrypted book and one writer for both interactive updates and scheduled
 // observations. WorkManager never receives host names, IDs or key material.
@@ -43,11 +47,12 @@ internal object ServiceMonitoring {
             manager.cancelUniqueWork(SERVICE_WORK)
             return
         }
+        // A local offline observation is useful even when no SSH call can
+        // run. Keep one periodic job and preserve its existing enqueue time.
         val request = PeriodicWorkRequestBuilder<ServiceWatchWorker>(SERVICE_PERIOD, TimeUnit.MINUTES)
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .addTag(SERVICE_WORK)
             .build()
-        manager.enqueueUniquePeriodicWork(SERVICE_WORK, ExistingPeriodicWorkPolicy.KEEP, request)
+        manager.enqueueUniquePeriodicWork(SERVICE_WORK, ExistingPeriodicWorkPolicy.UPDATE, request)
     }
 
     private fun ServiceBook.scope(target: Binding) = activeWatches.filter { it.target == target }
@@ -115,6 +120,19 @@ internal object ServiceMonitoring {
     }
 
     @Synchronized
+    fun manage(ctx: Context, selected: List<ServiceFollow>, action: WatchAction, minutes: Int, stage: String): ServiceBook {
+        val old = read(ctx)
+        val hosts = inventory(ctx).hosts
+        for (row in selected) {
+            val host = requireNotNull(row.target.find(hosts))
+            if (action == WatchAction.Enable || action == WatchAction.Record) require(host.unattended)
+        }
+        val next = old.manage(selected, action, nowSeconds(), minutes, stage)
+        replace(ctx, old, next, action == WatchAction.Enable || action == WatchAction.Record)
+        return next
+    }
+
+    @Synchronized
     private fun start(ctx: Context, target: Binding, scope: Map<String, String>, job: Job): Host? {
         job.ensureActive()
         if (scope.isEmpty() || running[target]?.isActive == true || read(ctx).scope(target) != scope) return null
@@ -124,6 +142,8 @@ internal object ServiceMonitoring {
     }
 
     private suspend fun inspect(ctx: Context, host: Host, kinds: Set<ServiceKind>): ServiceReading? {
+        if (serviceNetwork(ctx) == false)
+            return ServiceReading(nowSeconds(), kinds.associateWith { ServiceSource("offline") })
         return try {
             withTimeoutOrNull(24_000L) {
                 val link = Mobilecore.newLink(host.target().toString())
@@ -162,19 +182,23 @@ internal object ServiceMonitoring {
         val next = ServiceBook(rows)
         persist(ctx, next)
         val pending = rows.mapNotNull { it.watch?.events?.firstOrNull()?.takeIf { e -> e.batch == batch } }
-        if (pending.isEmpty() || !job.isActive) return
+        val gaps = rows.count { it.watch?.health?.gap?.batch == batch }
+        if (pending.isEmpty() && gaps == 0 || !job.isActive) return
         // A failed or uncertain notification handoff is never replayed.
-        val receipt = runCatching { notify(ctx, target, batch, pending) }.getOrDefault("failed")
+        val receipt = runCatching { notify(ctx, target, batch, pending, gaps) }.getOrDefault("failed")
         persist(ctx, ServiceBook(rows.map { row ->
             val w = row.watch
-            if (w == null || w.events.firstOrNull()?.batch != batch) row
-            else row.copy(watch = w.copy(events = w.events.map {
-                if (it.batch == batch) it.copy(delivery = receipt) else it
-            }))
+            if (w == null || !w.matchesBatch(batch)) row
+            else row.copy(watch = w.copy(
+                events = w.events.map { if (it.batch == batch) it.copy(delivery = receipt) else it },
+                health = w.health?.let { h ->
+                    if (h.gap?.batch == batch) h.copy(gap = h.gap.copy(delivery = receipt)) else h
+                },
+            ))
         }))
     }
 
-    private fun notify(ctx: Context, target: Binding, batch: String, events: List<ServiceAlarm>): String {
+    private fun notify(ctx: Context, target: Binding, batch: String, events: List<ServiceAlarm>, gaps: Int): String {
         if (!notificationsAllowed(ctx)) return "blocked"
         val intent = Intent(ctx, MainActivity::class.java)
             .setAction(OPEN_SERVICES).setIdentifier(batch).putExtra("batch", batch)
@@ -182,10 +206,14 @@ internal object ServiceMonitoring {
         val action = PendingIntent.getActivity(ctx, 4, intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val recovered = events.count { it.recovery }
+        val summary = listOfNotNull(
+            if (events.isNotEmpty()) "${events.size - recovered} 项异常 · $recovered 项恢复" else null,
+            if (gaps > 0) "$gaps 项检查中断" else null,
+        ).joinToString(" · ")
         val notice = NotificationCompat.Builder(ctx, ALERT_CHANNEL)
             .setSmallIcon(R.drawable.ic_event)
             .setContentTitle("NodeTern · 服务监控")
-            .setContentText("${events.size - recovered} 项异常 · $recovered 项恢复，解锁后查看关注服务")
+            .setContentText("$summary，解锁后查看关注服务")
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setContentIntent(action)
             .setAutoCancel(true)

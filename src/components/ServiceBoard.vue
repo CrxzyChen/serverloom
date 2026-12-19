@@ -4,12 +4,17 @@ import { ArrowLeft, Box, ChevronDown, ChevronRight, RefreshCw, Search, ServerCog
 import { matchesEvent, pin } from '../../electron/operations.mjs'
 import { localDate, titles } from '../../electron/service-view.mjs'
 import ServiceWatchPanel from './ServiceWatchPanel.vue'
+import ServiceHealthBar from './ServiceHealthBar.vue'
+import ServiceBatch from './ServiceBatch.vue'
+import { category, categoryNames, healthCounts, interrupted, maintenance, matchesBatch } from '../../electron/service-health.mjs'
 import { watchRules } from '../../electron/inspection-alerts.mjs'
 
 const props=defineProps({active:Boolean,servers:Array,groups:Array,snapshot:Object,initialGroup:String,monitor:Object,request:Object})
 const emit=defineEmits(['back','services','incident'])
 const api=window.servers
-const records=shallowRef([]), group=ref(props.initialGroup??'*'), query=ref(''), filter=ref(props.request?.batch?'batch':props.request?.open?'open':'all')
+const records=shallowRef([]), group=ref(props.initialGroup??'*'), query=ref('')
+const filter=ref(props.request?.batch?'batch':props.request?.open?'open':props.request?.health?'h-'+props.request.health:'all')
+const preview=shallowRef(null)
 const board=ref(null)
 const loading=ref(true), notice=ref(''), error=ref(''), running=ref(false), progress=ref('')
 const opened=ref(''), removing=ref(''), saving=ref(false)
@@ -36,10 +41,24 @@ const rows=computed(()=>{
 function matches(row, option) {
   if (option==='open') return !!row.watch?.since
   if (option==='active') return row.watch?.enabled
-  if (option==='batch') return row.watch?.events?.some(e=>e.batch && e.batch===props.request?.batch)
+  if (option==='batch') return matchesBatch(row.watch,props.request?.batch)
+  if (option==='h-interrupted') return interrupted(row.watch,now.value)
+  if (option==='h-quiet') return row.watch?.enabled && maintenance(row.watch,now.value)
+  if (option.startsWith('h-')) return row.watch && category(row.watch,now.value)===option.slice(2)
   return option==='all' || row.bucket===option
 }
+function monitorLabel(w) {
+  const state=category(w,now.value)
+  const labels=[w.enabled?'监控中':'监控已暂停']
+  if(w.enabled && !(state==='pending' && w.pendingAt)) labels.push(categoryNames[state])
+  if(w.since) labels.push('未恢复')
+  if(w.pendingAt) labels.push(w.since?'恢复待确认':'异常待确认')
+  if(interrupted(w,now.value)) labels.push('检查中断')
+  if(w.enabled && maintenance(w,now.value)) labels.push('静默中')
+  return labels.join(' · ')
+}
 const visible=computed(()=>rows.value.filter(row=>matches(row,filter.value)))
+const health=computed(()=>healthCounts(rows.value.map(r=>r.watch),now.value))
 const monitorHint=computed(()=>{
   const m=props.monitor
   if(m?.error) return m.error
@@ -47,7 +66,7 @@ const monitorHint=computed(()=>{
   if(m?.offline) return '当前离线，联网后继续检查服务'
   if(m?.count && !m.supported) return '系统不支持桌面通知，后台检查结果仍保留在此处'
   if(m?.running) return '正在后台检查 '+m.running+' 台主机'
-  return m?.count?'每 15 分钟检查已开启监控的服务。手动刷新不会触发提醒。':'展开服务可开启后台监控。手动读数超过 90 秒需重新核对。'
+  return m?.count?'后台计划间隔 15 分钟。检查中断和静默可能与其他状态重叠。手动刷新不会触发提醒。':'展开服务可开启后台监控。手动读数超过 90 秒需重新核对。'
 })
 const targets=computed(()=>[...new Set(visible.value.map(r=>r.host))])
 const tabs=computed(()=>[['all','全部'],['bad','异常'],['review','待核对'],['active','监控中'],['open','未恢复'],
@@ -129,6 +148,27 @@ async function configure(row,mode) {
   } catch(e) { if(token===epoch) error.value=clean(e) }
   finally {saving.value=false}
 }
+function plan(anchor) {
+  const list=anchor ? records.value.filter(r=>r.key===anchor.key && r.watch?.enabled)
+    .map(r=>({...r,host:anchor.host})) : visible.value
+  if(list.length) preview.value={rows:list,anchor,at:clock()}
+}
+async function manage({rows,action,value,label}) {
+  if(running.value || saving.value || !props.active || document.hidden) return
+  saving.value=true
+  notice.value=''
+  const token=++epoch
+  const items=rows.map(r=>({...target(r.host),uid:r.uid,revision:r.watch?.revision||'',since:r.watch?.since||0}))
+  try {
+    const data=await api.manageServiceWatches({items,action,value})
+    if(token===epoch) {
+      apply(data)
+      notice.value=action==='stage'?'已更新处理状态，仍需后台检查确认恢复':label+' · 已更新 '+items.length+' 项'
+      if(!visible.value.length && filter.value!=='batch') filter.value='all'
+    }
+  } catch(e) { if(token===epoch) error.value=clean(e) }
+  finally {preview.value=null;saving.value=false}
+}
 async function remove(row) {
   if(running.value||saving.value) return
   if(removing.value!==row.uid){removing.value=row.uid;return}
@@ -142,6 +182,7 @@ async function remove(row) {
 }
 watch([()=>props.active,identity],([active])=>{
   stop()
+  preview.value=null
   if (group.value && group.value!=='*' && !props.groups.some(g=>g.id===group.value)) group.value='*'
   if(active) load()
 },{immediate:true})
@@ -159,6 +200,7 @@ onBeforeUnmount(()=>{stop();clearInterval(timer);document.removeEventListener('v
     <header>
       <button class="icon" aria-label="返回运维总览" @click="emit('back')"><ArrowLeft :size="18"/></button>
       <h1>关注服务</h1>
+      <button :disabled="!visible.length || running || saving || snapshot.held" @click="plan()">批量管理</button>
       <button v-if="running" @click="stop"><Square :size="14"/>停止刷新</button>
       <button v-else class="primary" :disabled="!targets.length || saving || snapshot.held" @click="refresh">
         <RefreshCw :size="14"/>刷新关注 · {{targets.length}} 台
@@ -175,6 +217,8 @@ onBeforeUnmount(()=>{stop();clearInterval(timer);document.removeEventListener('v
         {{tab.label}} <b :class="tab.id">{{tab.count}}</b>
       </button>
     </div>
+    <ServiceHealthBar :counts="health" title="后台监控" :selected="filter.startsWith('h-')?filter.slice(2):''"
+      @select="filter=filter==='h-'+$event?'all':'h-'+$event"/>
     <p role="status">{{running?progress:notice||monitorHint}}</p>
     <p v-if="notice && (monitor?.error || monitor?.held || monitor?.offline)" class="review">{{monitorHint}}</p>
     <p v-if="error" class="review" role="alert">{{error}}</p>
@@ -193,7 +237,7 @@ onBeforeUnmount(()=>{stop();clearInterval(timer);document.removeEventListener('v
           <component :is="r.kind==='docker'?Box:ServerCog" :size="17"/>
           <span><strong>{{r.name}}</strong><small>{{r.host.name}} · {{titles[r.kind]}}{{r.kind==='docker'?' · '+r.id.slice(0,12):''}}</small>
             <small v-if="r.watch" :class="{bad:r.watch.since}">
-              {{r.watch.enabled?'监控中':'监控已暂停'}}{{r.watch.since?' · 未恢复':''}}{{r.watch.pendingAt?(r.watch.since?' · 恢复待确认':' · 异常待确认'):''}}
+              {{monitorLabel(r.watch)}}
             </small>
           </span>
         </button>
@@ -204,7 +248,8 @@ onBeforeUnmount(()=>{stop();clearInterval(timer);document.removeEventListener('v
         <button class="open" :disabled="running||snapshot.held||r.host.configStatus!=='configured'" @click="emit('services',r.host)">服务状态</button>
       </div>
       <div v-if="opened===r.uid" class="history">
-        <ServiceWatchPanel :row="r" :busy="running||saving||snapshot.held" :now="now" :batch="request?.batch" @change="configure(r,$event)"/>
+        <ServiceWatchPanel :row="r" :busy="running||saving||snapshot.held" :now="now" :batch="request?.batch"
+          @change="configure(r,$event)" @quiet="plan(r)" @stage="manage({rows:[r],action:'stage',value:$event})"/>
         <strong>变化记录</strong><p>按本机观察时间记录。同一主机前后 10 分钟的告警仅供对照。</p>
         <p v-if="r.status==='同名容器已更换'" class="review">已保留原容器的关注记录。请在服务状态里核对新 ID 后单独关注。</p>
         <div class="event" v-for="(event,i) in r.history" :key="i">
@@ -220,6 +265,7 @@ onBeforeUnmount(()=>{stop();clearInterval(timer);document.removeEventListener('v
         </div>
       </div>
     </article>
+    <ServiceBatch v-if="preview" :preview="preview" :busy="saving" @cancel="preview=null" @apply="manage"/>
   </section>
 </template>
 <style scoped>

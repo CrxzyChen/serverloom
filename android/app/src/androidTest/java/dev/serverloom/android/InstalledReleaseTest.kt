@@ -34,7 +34,7 @@ class InstalledReleaseTest {
         for (i in 0 until n.childCount) n.getChild(i)?.let { addAll(nodes(it)) }
     }
 
-    private fun find(label: String, picker: Boolean = false): AccessibilityNodeInfo {
+    private fun find(label: String, picker: Boolean = false, prefix: Boolean = false): AccessibilityNodeInfo {
         val end = SystemClock.elapsedRealtime() + if (label.startsWith("Core ")) 60_000 else 14_000
         val allowed =
             if (picker) setOf("com.android.documentsui", "com.google.android.documentsui")
@@ -62,7 +62,7 @@ class InstalledReleaseTest {
                 }
                 nodes
                     .firstOrNull {
-                        it.text?.toString()?.lines()?.contains(label) == true ||
+                        it.text?.toString()?.lines()?.any { text -> if (prefix) text.startsWith(label) else text == label } == true ||
                             it.contentDescription?.toString() == label ||
                             it.hintText?.toString() == label
                     }
@@ -89,6 +89,16 @@ class InstalledReleaseTest {
                             "版本与更新",
                             "选择 APK",
                             "重新选择 APK",
+                            "监控历史",
+                            "7 天",
+                            "从左到右，逐行至现在 · 每格 6 小时",
+                            "上次检查中断 · ",
+                            "异常待确认 1/2",
+                            "上次有效读数 · ",
+                            "维护静默",
+                            "管理静默",
+                            "上次尝试 · ",
+                            "服务异常 · 异常退出",
                         )
                 )
                     nodes
@@ -387,6 +397,13 @@ class InstalledReleaseTest {
                     "monitorSave",
                     "monitorPause",
                     "monitorRead",
+                    "watchQuiet",
+                    "watchResume",
+                    "watchHistory",
+                    "watchDoctor",
+                    "watchContinue",
+                    "watchGap",
+                    "watchReport",
                     "resume",
                     "resumeGroup",
                     "favoriteSave",
@@ -440,12 +457,86 @@ class InstalledReleaseTest {
                 tap("关闭服务状态")
                 return
             }
+            if (mode in setOf("watchQuiet", "watchResume", "watchHistory", "watchDoctor")) {
+                tap("关注服务")
+                find("待核对 1")
+                if (mode == "watchDoctor") {
+                    tap("后台诊断")
+                    find("WorkManager · ", prefix = true)
+                    find("默认网络 · ", prefix = true)
+                    tap("关闭诊断")
+                } else {
+                    tap("变化记录 jobs-worker edge-01")
+                    val last = find("上次有效读数 · ", prefix = true)
+                    check(!last.text.toString().contains("尚无记录"))
+                    when (mode) {
+                        "watchQuiet" -> {
+                            tap("维护静默")
+                            tap("30 分钟")
+                            tap("确认维护静默")
+                            find("管理静默")
+                        }
+                        "watchResume" -> {
+                            tap("管理静默")
+                            tap("确认结束静默")
+                            find("维护静默")
+                        }
+                        "watchHistory" -> {
+                            tap("监控历史")
+                            tap("7 天")
+                            find("从左到右，逐行至现在 · 每格 6 小时")
+                        }
+                    }
+                }
+                tap("关闭关注服务")
+                return
+            }
+            if (mode in setOf("watchContinue", "watchGap", "watchReport")) {
+                tap("关注服务")
+                tap("变化记录 jobs-worker edge-01")
+                if (mode == "watchContinue") {
+                    tap("继续监控")
+                    tap("仅记录")
+                    find("监控中 1")
+                    find("异常待确认 1/2")
+                } else if (mode == "watchGap") {
+                    // First successful sample after an interruption must start
+                    // a new confirmation window, even after an OS restart.
+                    find("监控中 1")
+                    find("异常待确认 1/2")
+                } else {
+                    find("未恢复 1")
+                    find("服务异常 · 异常退出")
+                }
+                for (text in listOf("上次尝试 · ", "上次有效读数 · ")) {
+                    val value = find(text, prefix = true).text.toString().lines().first { it.startsWith(text) }
+                    check(!value.contains("尚无记录"))
+                    println("Signed service sample " + value.take(38))
+                }
+                if (mode == "watchGap") {
+                    val gap = find("上次检查中断 · ", prefix = true).text.toString()
+                    println("Signed service sample " + gap.take(85))
+                }
+                if (mode == "watchReport") {
+                    tap("暂停监控")
+                    find("继续监控")
+                    // Reading the last event can scroll the counters off
+                    // screen. Reopen the board and check the persisted state.
+                    tap("关闭关注服务")
+                    tap("关注服务")
+                    find("监控中 0")
+                    find("已暂停 1")
+                    find("未恢复 1")
+                }
+                tap("关闭关注服务")
+                return
+            }
             if (mode in setOf("monitorSave", "monitorPause", "monitorRead")) {
                 tap("关注服务")
                 find("待核对 1")
                 tap("变化记录 jobs-worker edge-01")
                 if (mode == "monitorSave") {
-                    // A Beta.7 follow must not grant permission to check in the background.
+                    // An existing follow must not grant permission to check in the background.
                     tap("开启监控")
                     find("开启后台监控")
                     tap("仅记录")

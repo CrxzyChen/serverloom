@@ -20,11 +20,13 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
 
+internal const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
+
 @Composable
 internal fun LocalNetworkAction() {
     if (Build.VERSION.SDK_INT < 37) return
     val context = LocalContext.current
-    val permission = "android.permission.ACCESS_LOCAL_NETWORK"
+    val permission = LOCAL_NETWORK_PERMISSION
     var granted by remember { mutableStateOf(false) }
     var declined by remember { mutableStateOf(false) }
     LifecycleResumeEffect(Unit) {

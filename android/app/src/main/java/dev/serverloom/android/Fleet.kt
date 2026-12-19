@@ -228,6 +228,9 @@ internal fun FleetScreen(vm: LoomModel) {
             }, { Text(g.ifEmpty { "未分组" }, maxLines = 1) })
         }
     }
+    if (follows.ready && follows.book.rows.any { it.watch != null })
+        HealthFilters(follows.book, remember(now, follows.book) { nowSeconds() }, "", !vm.groupRunning,
+            home = true) { follows.noticeBatch = "h-$it" }
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
     LaunchedEffect(vm.group, vm.search, vm.favoritesOnly, filter) { list.scrollToItem(0) }
     LazyColumn(

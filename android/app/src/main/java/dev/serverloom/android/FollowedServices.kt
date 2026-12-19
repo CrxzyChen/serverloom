@@ -112,27 +112,47 @@ internal class FollowedServices(private val vm: LoomModel, private val scope: Co
     }
 
     fun configure(row: ServiceFollow, mode: MonitorMode) {
+        edit({ ServiceMonitoring.configure(vm.app, row, mode) }) {
+            when (mode) {
+                MonitorMode.Notify -> if (notificationsAllowed(vm.app)) "服务监控和通知已开启"
+                    else "监控已开启，请允许系统通知"
+                MonitorMode.Silent -> "后台监控中，仅记录变化"
+                MonitorMode.Pause -> "监控已暂停，保留原记录"
+            }
+        }
+    }
+
+    fun manage(selected: List<ServiceFollow>, action: WatchAction, minutes: Int = 0, stage: String = "") {
+        edit({ ServiceMonitoring.manage(vm.app, selected, action, minutes, stage) }) {
+            when {
+                action == WatchAction.Stage -> "已标为${serviceStages[stage]}，仍需后台检查确认恢复"
+                (action == WatchAction.Notify || action == WatchAction.Enable) && !notificationsAllowed(vm.app) ->
+                    "已更新 ${selected.size} 项，请允许系统通知"
+                else -> "${action.label} · 已更新 ${selected.size} 项"
+            }
+        }
+    }
+
+    private fun edit(update: () -> ServiceBook, message: () -> String) {
         if (!ready || saving || running || !vm.interactive) return
         val token = epoch
         saving = true
+        progress = ""
         scope.launch {
             try {
                 access.withLock {
                     if (token != epoch || !vm.interactive) return@withLock
-                    val latest = withContext(Dispatchers.IO) { ServiceMonitoring.configure(vm.app, row, mode) }
+                    val latest = withContext(Dispatchers.IO) { update() }
                     if (token == epoch && !vm.locked) {
                         book = latest.current(vm.inventory.hosts)
                         error = ""
-                        progress = when (mode) {
-                            MonitorMode.Notify -> if (notificationsAllowed(vm.app)) "服务监控和通知已开启"
-                                else "监控已开启，请允许系统通知"
-                            MonitorMode.Silent -> "后台监控中，仅记录变化"
-                            MonitorMode.Pause -> "监控已暂停，保留原记录"
-                        }
+                        progress = message()
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (_: IllegalArgumentException) {
+                if (token == epoch) error = "连接、监控设置或告警已变化，请重新核对全部选项"
             } catch (_: Exception) {
                 if (token == epoch) error = "未能更新服务监控，请核对连接和系统后台设置"
             } finally {

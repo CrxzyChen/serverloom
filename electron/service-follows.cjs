@@ -1,6 +1,7 @@
 const { randomUUID } = require('node:crypto')
 const { targetsCurrent } = require('./store.cjs')
 const { describe, failures, sources } = require('./service-view.mjs')
+const { validHealth, stageNames } = require('./service-health.mjs')
 
 // Only explicitly selected services get a local record. Never persist a complete
 // query, its output, or a container's changing display age.
@@ -22,9 +23,10 @@ function validWatch(w) {
     typeof w.revision === 'string' && /^[a-f0-9-]{36}$/.test(w.revision) &&
     [w.startedAt,w.due,w.since,w.checkedAt,w.pendingAt].every(x=>Number.isSafeInteger(x) && x>=0) &&
     w.startedAt>0 && w.due>0 && w.pendingAt<=w.checkedAt && typeof w.requiresHealth === 'boolean' &&
-    Array.isArray(w.events) && w.events.length<=12 && w.events.every(e=>
+    validHealth(w) && Array.isArray(w.events) && w.events.length<=12 && w.events.every(e=>
       e && ['alert','recovery'].includes(e.kind) && typeof e.batch === 'string' &&
-      typeof e.status === 'string' && ['posted','pending','failed','muted','unsupported'].includes(e.delivery) &&
+      (e.stage===undefined || Object.hasOwn(stageNames,e.stage) && Number.isSafeInteger(e.stageAt) && e.stageAt>=e.at) &&
+      typeof e.status === 'string' && ['posted','pending','failed','muted','maintenance','unsupported'].includes(e.delivery) &&
       [e.at,e.firstAt,e.since].every(t=>Number.isSafeInteger(t) && t>0)))
 }
 

@@ -7,6 +7,7 @@ import { formatReading, resources } from '../../electron/resource-alerts.mjs'
 import WatchEvent from './WatchEvent.vue'
 import ServiceStatus from './ServiceStatus.vue'
 import ServiceBoard from './ServiceBoard.vue'
+import ServiceHealthBar from './ServiceHealthBar.vue'
 import { Boxes } from 'lucide-vue-next'
 import DiagnosticReview from './DiagnosticReview.vue'
 
@@ -236,6 +237,8 @@ onBeforeUnmount(()=>{
           </button>
         </div>
       </header>
+      <ServiceHealthBar v-if="monitor?.count || monitor?.paused" :counts="monitor.health" :disabled="!!running"
+        title="本机服务监控 · 全部分组" @select="requested={health:$event};board=true"/>
       <div class="tools">
         <select aria-label="总览分组" v-model="group">
           <option value="*">全部分组</option>

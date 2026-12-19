@@ -56,6 +56,13 @@ class ServicePeriodTest {
                     println("Periodic service check ${i+1} at ${watch.checkedAt}, events ${watch.events.size}")
                     if (i > 0) assertTrue(times[i] - times[i-1] >= 14 * 60)
                     assertEquals(if (i < 3) "健康检查失败" else "运行正常", watch.status)
+                    assertEquals(watch.checkedAt, watch.validAt)
+                    assertEquals(if (i < 3) "b" else "g", watch.health?.state)
+                    assertEquals(listOf("pending", "alert", "alert", "alert", "healthy")[i],
+                        watch.category(watch.checkedAt))
+                    assertEquals(i+1, watch.timeline(watch.checkedAt, 1).sumOf { bin ->
+                        bin.points.count { it.code == "b" || it.code == "g" }
+                    })
                     assertEquals(listOf(0,1,1,1,2)[i], watch.events.size)
                     assertEquals(i in 1..3, watch.since > 0)
                     if (i == 0) assertNull(notice())

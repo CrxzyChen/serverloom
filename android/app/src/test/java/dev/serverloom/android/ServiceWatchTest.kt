@@ -68,6 +68,124 @@ class ServiceWatchTest {
         }
     }
 
+    @Test fun sharedHealthBoundariesAndTimelineAfterEveryRestart() {
+        val file = checkNotNull(javaClass.getResourceAsStream("/service-health.json"))
+        val cases = JSONArray(file.bufferedReader().use { it.readText() })
+        assertTrue(cases.length() >= 25)
+        for (case in cases.mapObjects { it }) {
+            val label = case.getString("label")
+            val start = 100000L
+            val row = entry(ServiceKind.Docker)
+            var w = ServiceWatch().configure(MonitorMode.Notify, start)
+            var now = start
+            var emitted = 0
+            for (step in case.getString("steps").split(" ")) {
+                val (sample, offset) = step.split("@")
+                now = start + offset.toLong()
+                val batch = newId()
+                val current = row.copy(watch = w)
+                w = when (sample) {
+                    "quiet" -> ServiceBook(listOf(current)).manage(listOf(current),
+                        WatchAction.Quiet, now, 60).rows.single().watch!!
+                    "mute" -> w.configure(MonitorMode.Silent, now)
+                    "pause" -> w.configure(MonitorMode.Pause, now)
+                    "resume" -> w.configure(MonitorMode.Notify, now)
+                    "wait" -> w
+                    else -> w.advance(row, source(row, sample), now, batch)
+                }
+                if (w.health?.gap?.batch == batch) emitted++
+                w = ServiceWatch.read(JSONObject(w.json().toString()))
+            }
+            val end = case.getLong("end")
+            val valid = case.getLong("valid")
+            val gap = case.getString("gap")
+            assertEquals(label, case.getString("category"), w.category(now))
+            assertEquals(label, if (valid < 0) 0 else start + valid, w.validAt)
+            assertEquals(label, case.getBoolean("interrupted"), w.interrupted(now))
+            assertEquals(label, gap, w.health?.gap?.delivery.orEmpty())
+            assertEquals(label, if (end > 0) start + end else 0, w.health?.gap?.end ?: 0L)
+            assertEquals(label, if (gap == "pending") 1 else 0, emitted)
+            assertEquals(label, case.getBoolean("open"), w.activeIncident != null)
+            val bins = w.timeline(now, 1)
+            assertEquals(24, bins.size)
+            assertEquals(28, w.timeline(now, 7).size)
+            assertEquals(label, gap.isNotEmpty() || w.interrupted(now), bins.any { it.gaps.isNotEmpty() })
+        }
+    }
+
+    @Test fun stageIsOnlyForCurrentIncidentAndExpiresWithRecovery() {
+        val row = entry(ServiceKind.Docker)
+        var w = ServiceWatch().configure(MonitorMode.Notify, 10000L)
+        fun next(sample: String) {
+            w = w.advance(row, source(row, sample), w.checkedAt.coerceAtLeast(10000) + 900, newId())
+        }
+        fun mark(r: ServiceFollow, stage: String) {
+            w = ServiceBook(listOf(row.copy(watch = w))).manage(
+                listOf(r), WatchAction.Stage, w.checkedAt, stage = stage).rows.single().watch!!
+        }
+        next("bad")
+        next("bad")
+        val since = w.since
+        val original = row.copy(watch = w)
+        assertThrows(IllegalArgumentException::class.java) { mark(original, "closed") }
+        for (stage in listOf("acknowledged", "working", "review")) {
+            mark(row.copy(watch = w), stage)
+            assertEquals(stage, w.activeIncident?.stage)
+            assertEquals(since, w.since)
+        }
+        val before = row.copy(watch = w)
+        next("healthy")
+        next("healthy")
+        assertEquals(0L, w.since)
+        assertEquals("review", w.events[1].stage)
+        assertThrows(IllegalArgumentException::class.java) { mark(before, "working") }
+        next("bad")
+        next("bad")
+        assertThrows(IllegalArgumentException::class.java) { mark(before, "working") }
+        assertEquals("new", w.activeIncident?.stage)
+    }
+
+    @Test fun batchRejectsStaleAndDuplicateSelectionsBeforeSaving() {
+        val a = entry(ServiceKind.Docker)
+        val b = entry(ServiceKind.Systemd).copy(target = Binding("second","original"))
+        val off = ServiceBook(listOf(a,b))
+        val active = off.manage(off.rows, WatchAction.Record, 10000)
+        assertEquals(2, active.activeWatches.size)
+        val first = active.rows.first()
+        for (rows in listOf(emptyList(), listOf(first,first), listOf(first,b),
+            listOf(first,active.rows.last().copy(target = Binding("second","changed"))),
+            listOf(first,active.rows.last().copy(uid = newId())))) {
+            assertThrows(IllegalArgumentException::class.java) { active.manage(rows, WatchAction.Pause, 10200) }
+        }
+        val notify = active.manage(active.rows, WatchAction.Notify, 10500)
+        assertTrue(notify.rows.all { it.watch!!.notify })
+        assertThrows(IllegalArgumentException::class.java) { notify.manage(notify.rows, WatchAction.Quiet, 10600, 15) }
+        val quiet = notify.manage(notify.rows, WatchAction.Quiet, 10600, 30)
+        assertEquals(2, quiet.healthCounts(12399)["quiet"])
+        assertEquals(0, quiet.healthCounts(12400)["quiet"])
+        val cancel = quiet.manage(quiet.rows, WatchAction.CancelQuiet, 11000)
+        assertEquals(0, cancel.healthCounts(11000)["quiet"])
+        val stopped = cancel.manage(cancel.rows, WatchAction.Pause, 11100)
+        assertEquals(2, stopped.healthCounts(11100)["paused"])
+        assertTrue(stopped.activeWatches.isEmpty())
+        assertTrue(off.rows.all { it.watch == null })
+    }
+
+    @Test fun legacyWatchAndBoundedSeriesNeverInventValidReadings() {
+        val row = entry(ServiceKind.Docker)
+        val raw = ServiceWatch(enabled = true, startedAt = 10000, checkedAt = 10001, status = "权限不足").json()
+        for (key in listOf("health","quietFrom","quietUntil")) raw.remove(key)
+        assertEquals(0L, ServiceWatch.read(raw).validAt)
+        raw.put("status", "异常退出")
+        var w = ServiceWatch.read(raw)
+        assertEquals(10001L, w.validAt)
+        repeat(930) { i -> w = w.advance(row, source(row,"healthy"), 10002L + i, newId()) }
+        assertEquals(896, w.health!!.trace.split(',').size)
+        w = w.advance(row, source(row,"healthy"), 999999L, newId())
+        assertEquals("999999g", w.health!!.trace)
+        assertEquals(28, w.timeline(999999L, 7).count { it.gaps.isNotEmpty() })
+    }
+
     @Test fun legacyOffAndForegroundCannotRollBackNewerDelivery() {
         val row = entry(ServiceKind.Docker)
         val old = row.json().also { it.remove("watch") }

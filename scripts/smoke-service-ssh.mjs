@@ -12,10 +12,11 @@ import { _electron as electron } from 'playwright'
 
 const [build, output = 'artifacts', ...options] = process.argv.slice(2)
 if (!build) throw Error('Expected an unpacked NodeTern executable')
-const from = options.indexOf('--from-beta7')
+const base = options.includes('--from-beta8') ? 8 : 7
+const from = options.indexOf('--from-beta' + base)
 const previous = from < 0 ? undefined : options[from + 1]
 if (from >= 0 && (!previous || previous.startsWith('--') || resolve(previous) === resolve(build)))
-  throw Error('Supply the separate trusted Beta.7 executable after --from-beta7')
+  throw Error('Supply the separate trusted previous release after --from-beta' + base)
 const root = fileURLToPath(new URL('..', import.meta.url))
 const { version } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
 const env = { ...process.env }
@@ -51,7 +52,7 @@ try {
     data: app.getPath('userData'), version: app.getVersion()
   }))
   assert.equal(resolve(installed.data), profile)
-  assert.equal(installed.version, previous ? '0.11.0-beta.7' : version)
+  assert.equal(installed.version, previous ? '0.11.0-beta.'+base : version)
   const page = await app.firstWindow()
   page.setDefaultTimeout(15_000)
   await page.locator('.brand-logo').waitFor()
@@ -115,10 +116,46 @@ try {
     assert.doesNotMatch(text, /queue@512\.service/)
   })
   assert.doesNotMatch(await readFile(join(profile,'servers.json'),'utf8'), /edge-api|sync-worker|private-fixture/)
+  const existing = !!previous && base===8
+  if(existing) {
+    // Opt in two synthetic units on the actual predecessor, then pause one.
+    // The unmonitored Docker star must remain off after the upgrade.
+    await page.evaluate(async()=>{
+      const api=window.servers
+      const units=(await api.followedServices()).rows.filter(r=>r.kind==='systemd')
+      const {servers}=await api.load()
+      for(const row of units){
+        const host=servers.find(s=>s.id===JSON.parse(row.key)[0])
+        if(host.host!=='127.0.0.1') throw Error('Expected local fixture')
+        await api.watchService({...host,uid:row.uid,revision:'',mode:'silent'})
+      }
+    })
+    // Read back both committed samples before pausing. A newly enabled
+    // monitor can still have its first read queued when the page is hidden.
+    const started=Date.now()
+    for (;;) {
+      const units=await page.evaluate(async()=>(await window.servers.followedServices())
+        .rows.filter(r=>r.kind==='systemd').map(r=>r.watch))
+      assert.equal(units.length,2)
+      if(units.every(w=>w?.checkedAt>0)){
+        assert.deepEqual(units.map(w=>w.verdict),['bad','bad'])
+        break
+      }
+      if(Date.now()-started>60_000) throw Error('Beta.8 has not saved both scheduled observations')
+      await delay(250)
+    }
+    await page.evaluate(async()=>{
+      const api=window.servers
+      const row=(await api.followedServices()).rows.find(r=>r.kind==='systemd')
+      const host=(await api.load()).servers.find(s=>s.id===JSON.parse(row.key)[0])
+      await api.watchService({...host,uid:row.uid,revision:row.watch.revision,mode:'pause'})
+    })
+  }
   const selections = await page.evaluate(() => window.servers.followedServices())
   const history = rows => rows.map(({uid,id,kind,history}) => ({uid,id,kind,history}))
     .sort((a,b) => a.uid.localeCompare(b.uid))
   assert.equal(selections.rows.length, 3)
+  if(existing) assert.equal(selections.rows.filter(r=>r.watch?.checkedAt && r.watch.verdict==='bad').length,2)
   await app.close()
   app = await launch(build)
   assert.deepEqual(await app.evaluate(({ app }) => [app.getPath('userData'), app.getVersion()]), [profile, version])
@@ -127,11 +164,26 @@ try {
   await resumed.locator('.ops-home').getByRole('button',{name:'关注服务',exact:true}).click()
   const board = resumed.locator('.service-board')
   await board.getByRole('button',{name:'待核对 3',exact:true}).waitFor()
-  await board.getByRole('button',{name:'监控中 0',exact:true}).waitFor()
+  await board.getByRole('button',{name:existing?'监控中 1':'监控中 0',exact:true}).waitFor()
   const restored = await resumed.evaluate(() => window.servers.followedServices())
   assert.deepEqual(history(restored.rows), history(selections.rows))
-  assert.ok(restored.rows.every(row => !row.watch), 'Following a service must not grant background access')
-  if (previous) console.log('PASS Beta.7 encrypted selections and histories, all monitors remain off after upgrade')
+  if(existing) {
+    assert.equal(restored.rows.filter(r=>r.watch?.enabled).length,1)
+    assert.equal(restored.rows.filter(r=>r.watch && !r.watch.enabled).length,1)
+    assert.equal(restored.rows.find(r=>r.kind==='docker').watch,undefined)
+    for(const row of restored.rows)assert.deepEqual(row.watch,selections.rows.find(r=>r.uid===row.uid).watch)
+    await board.getByRole('button',{name:'筛选已暂停 1 项',exact:true}).waitFor()
+    await board.getByRole('button',{name:'批量管理',exact:true}).click()
+    await board.getByLabel('监控操作').selectOption('pause')
+    await board.getByRole('button',{name:'确认暂停监控 · 1 项',exact:true}).click()
+    await board.getByRole('button',{name:'监控中 0',exact:true}).waitFor()
+    const paused=await resumed.evaluate(()=>window.servers.followedServices())
+    assert.ok(paused.rows.some(r=>r.watch?.health?.validAt>0 && !r.watch.enabled))
+    console.log('PASS Beta.8 encrypted histories, scheduled reads, paused and unmonitored selections, batch pause')
+  } else {
+    assert.ok(restored.rows.every(row => !row.watch), 'Following a service must not grant background access')
+    if (previous) console.log('PASS Beta.7 encrypted selections and histories, all monitors remain off after upgrade')
+  }
   await board.getByRole('button',{name:'刷新关注 · 2 台',exact:true}).click()
   await board.getByText('已查询 2 台',{exact:true}).waitFor()
   const result = await resumed.evaluate(() => window.servers.followedServices())
@@ -176,6 +228,9 @@ try {
       if(i) assert.ok(watch.checkedAt-before>=900)
       assert.equal(watch.events.length,[0,1,1,2][i])
       assert.equal(watch.status,i<2?'健康检查失败':'运行正常')
+      assert.equal(watch.health.validAt,watch.checkedAt)
+      assert.equal(watch.health.state,i<2?'b':'g')
+      assert.equal(watch.health.trace.split(',').filter(p=>/[gb]$/.test(p)).length,i+1)
       assert.equal(!!watch.since,i===1 || i===2)
       assert.ok(watch.events.every(e=>e.delivery==='muted' && !e.batch))
       console.log('Background check',i+1,watch.checkedAt,'alerts and recoveries',watch.events.length)

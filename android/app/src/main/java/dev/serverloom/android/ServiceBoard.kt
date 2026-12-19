@@ -21,8 +21,10 @@ import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.launch
 
 @Composable
-internal fun ServiceBoard(vm: LoomModel, now: Long, dismiss: () -> Unit) {
+internal fun ServiceBoard(vm: LoomModel, tick: Long, dismiss: () -> Unit) {
     val follows = vm.services.follows
+    // A setting or a worker result can arrive between screen clock ticks.
+    val now = remember(tick, follows.book) { nowSeconds() }
     val hosts = vm.inventory.hosts
     var group by remember { mutableStateOf(vm.group) }
     var search by remember { mutableStateOf("") }
@@ -34,6 +36,8 @@ internal fun ServiceBoard(vm: LoomModel, now: Long, dismiss: () -> Unit) {
     var searching by remember { mutableStateOf(false) }
     var incident by remember { mutableStateOf<Incident?>(null) }
     var removing by remember { mutableStateOf<FollowState?>(null) }
+    var preview by remember { mutableStateOf<WatchPreview?>(null) }
+    var diagnostic by remember { mutableStateOf(false) }
     val scroll = rememberLazyListState()
     val belowFilters by remember { derivedStateOf { scroll.firstVisibleItemIndex > 0 } }
     val scope = rememberCoroutineScope()
@@ -45,8 +49,9 @@ internal fun ServiceBoard(vm: LoomModel, now: Long, dismiss: () -> Unit) {
         when (monitoring) {
             "active" -> watch?.enabled == true
             "open" -> (watch?.since ?: 0) > 0
-            "notice" -> watch?.events?.any { it.batch == batch && batch.isNotEmpty() } == true
-            else -> filter == null || row.group == filter
+            "notice" -> watch?.matchesBatch(batch) == true
+            else -> if (monitoring.startsWith("h-")) watch?.inHealthFilter(monitoring.drop(2), now) == true
+                else filter == null || row.group == filter
         }
     }
     val targets = visible.map { it.host }.distinctBy { it.binding() }
@@ -67,10 +72,11 @@ internal fun ServiceBoard(vm: LoomModel, now: Long, dismiss: () -> Unit) {
             group = null
             search = ""
             if (request == "open") monitoring = "open"
+            else if (request.startsWith("h-")) monitoring = request
             else if (request != "monitors") {
                 monitoring = "notice"
                 selected = follows.book.rows.firstOrNull { row ->
-                    row.watch?.events?.any { it.batch == batch } == true
+                    row.watch?.matchesBatch(batch) == true
                 }?.uid.orEmpty()
             }
         }
@@ -120,6 +126,13 @@ internal fun ServiceBoard(vm: LoomModel, now: Long, dismiss: () -> Unit) {
                                         }
                                     }
                                 }
+                                IconButton({ diagnostic = true }) {
+                                    Icon(Icons.Outlined.Troubleshoot, "后台诊断")
+                                }
+                                IconButton({ preview = WatchPreview(visible.map { it.entry }, now) },
+                                    enabled = follows.ready && visible.isNotEmpty() && !follows.saving && !follows.running) {
+                                    Icon(Icons.Outlined.Checklist, "批量管理")
+                                }
                                 IconButton({ reset(); searching = !searching; search = "" }) {
                                     Icon(if (searching) Icons.Outlined.Close else Icons.Outlined.Search,
                                         if (searching) "收起关注搜索" else "搜索关注服务")
@@ -150,6 +163,11 @@ internal fun ServiceBoard(vm: LoomModel, now: Long, dismiss: () -> Unit) {
                                     if (batch.isNotEmpty()) FilterChip(monitoring == "notice", {
                                         reset(); monitoring = "notice"
                                     }, { Text("本次通知") })
+                                }
+                                HealthFilters(ServiceBook(rows.map { it.entry }), now, monitoring.removePrefix("h-")) {
+                                    val same = monitoring == "h-$it"
+                                    reset()
+                                    if (!same) monitoring = "h-$it"
                                 }
                             }
                             Note(follows.progress.ifEmpty {
@@ -190,6 +208,8 @@ internal fun ServiceBoard(vm: LoomModel, now: Long, dismiss: () -> Unit) {
                 }
             }
         }
+        preview?.let { WatchPreviewDialog(vm, it) { preview = null } }
+        if (diagnostic) ServiceDiagnostics(vm, now) { diagnostic = false }
         removing?.let { row ->
             UnfollowDialog(row.entry, { removing = null }) {
                 follows.change(row.host, remove = row.entry)
@@ -224,10 +244,17 @@ private fun FollowLine(vm: LoomModel, row: FollowState, now: Long, batch: String
             val shortId = if (entry.kind == ServiceKind.Docker) " · " + entry.id.take(12) else ""
             Note(row.host.name + " · " + entry.kind.title + shortId)
             entry.watch?.let { watch ->
-                val state = if (watch.enabled) "监控中" else "监控已暂停"
+                val category = watch.category(now)
+                val state = when {
+                    !watch.enabled -> "监控已暂停"
+                    category == "pending" && watch.pendingAt > 0 -> "监控中"
+                    else -> "监控中 · " + healthNames[category]
+                }
                 val open = if (watch.since > 0) " · 未恢复" else ""
                 val pending = if (watch.pendingAt == 0L) "" else if (watch.since > 0) " · 恢复待确认" else " · 异常待确认"
-                Note(state + open + pending, if (watch.since > 0) Bad else if (watch.enabled) Accent else Muted)
+                val gap = if (watch.interrupted(now)) " · 检查中断" else ""
+                val quiet = if (watch.enabled && watch.maintenance(now)) " · 静默中" else ""
+                Note(state + open + pending + gap + quiet, if (watch.since > 0) Bad else if (watch.enabled) Accent else Muted)
             }
             Note((if (!row.live) "上次 · ${entry.status} · " else "") + entry.at.moment(true))
         }

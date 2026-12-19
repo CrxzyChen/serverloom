@@ -175,6 +175,11 @@ class ServiceWorkflowTest {
         // unconfirmed. Foreground refresh and process-local reads cannot open it.
         fun monitored() = follows.book.rows.single { it.name == "jobs-worker" }.watch
         if (monitored()?.enabled == true) {
+            if (monitored()?.maintenance(nowSeconds()) == true) {
+                compose.onNodeWithText("管理静默").performScrollTo().performClick()
+                compose.onNodeWithText("确认结束静默").performClick()
+                waitFor { !follows.saving && monitored()?.quietUntil == 0L }
+            }
             compose.onNodeWithText("暂停监控").performScrollTo().performClick()
             waitFor { !follows.saving && monitored()?.enabled == false }
         }
@@ -192,11 +197,46 @@ class ServiceWorkflowTest {
         assertTrue(prior.events.isEmpty())
         compose.onNodeWithText("异常待确认 1/2").performScrollTo().assertIsDisplayed()
         snap("monitor-pending")
+        compose.onNodeWithText("上次有效读数", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("监控历史").performScrollTo().performClick()
+        compose.onNodeWithText("7 天").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("检查时段 28 ·", substring = true).performScrollTo().performClick()
+        compose.onNodeWithText(prior.checkedAt.moment() + " · 异常读数").performScrollTo().assertIsDisplayed()
+        snap("monitor-history")
+        compose.onNodeWithText("24 小时").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("检查时段 24 ·", substring = true).assertExists()
+        compose.onNodeWithText("监控历史").performScrollTo().performClick()
         compose.onNodeWithText("刷新 · 2 台").performClick()
         waitFor { !follows.running && follows.live.size == 2 }
         assertEquals(prior, monitored())
         compose.onNodeWithText("开启通知").performScrollTo().performClick()
         waitFor { !follows.saving && monitored()?.notify == true }
+        compose.onNodeWithText("维护静默").performScrollTo().performClick()
+        compose.onNodeWithText("此主机当前监控项").performScrollTo().performClick()
+        compose.onNodeWithText("30 分钟").performClick()
+        snap("monitor-quiet")
+        compose.onNodeWithText("确认维护静默").performClick()
+        waitFor { !follows.saving && monitored()?.maintenance(nowSeconds()) == true }
+        assertEquals(prior.checkedAt, monitored()!!.checkedAt)
+        assertEquals(1800L, monitored()!!.let { it.quietUntil - it.quietFrom })
+        compose.onNodeWithText("管理静默").performScrollTo().performClick()
+        compose.onNodeWithText("确认结束静默").performClick()
+        waitFor { !follows.saving && monitored()?.quietUntil == 0L }
+        fun top() {
+            if (compose.onAllNodesWithContentDescription("返回关注筛选").fetchSemanticsNodes().isNotEmpty())
+                compose.onNodeWithContentDescription("返回关注筛选").performClick()
+            compose.waitForIdle()
+        }
+        top()
+        compose.onNodeWithContentDescription("后台诊断").performScrollTo().performClick()
+        compose.waitUntil(15000) { compose.onAllNodesWithText("WorkManager ·", substring = true)
+            .fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("默认网络 · 已连接").assertExists()
+        if (Build.VERSION.SDK_INT >= 37) compose.onNodeWithText("局域网权限 · ", substring = true).assertExists()
+        compose.onNodeWithText("应用后台限制", substring = true).assertExists()
+        snap("monitor-doctor")
+        compose.onNodeWithText("关闭诊断").performClick()
+        assertEquals(prior.checkedAt, monitored()!!.checkedAt)
         compose.onNodeWithText("暂停监控").performScrollTo().performClick()
         waitFor { !follows.saving && monitored()?.enabled == false }
         assertEquals(0L, monitored()!!.pendingAt)
@@ -208,6 +248,30 @@ class ServiceWorkflowTest {
         compose.onNodeWithText("取消关注").performClick()
         compose.onNodeWithText("确认取消关注").performClick()
         waitFor { follows.book.rows.size == 2 }
+        top()
+        compose.onNodeWithContentDescription("批量管理").performScrollTo().performClick()
+        compose.onNodeWithText("启用仅记录").performClick()
+        compose.onNodeWithText("已选 2 台 · 2 项").assertIsDisplayed()
+        compose.onNodeWithText("取消全选").performScrollTo().performClick()
+        compose.onNodeWithText("确认启用仅记录").assertIsNotEnabled()
+        compose.onNodeWithText("全选").performClick()
+        snap("monitor-batch")
+        compose.onNodeWithText("确认启用仅记录").performClick()
+        waitFor { !follows.saving && follows.book.activeWatches.size == 2 }
+        assertTrue(follows.book.activeWatches.all { it.watch?.notify == false })
+        compose.onNodeWithText("监控中 2").assertExists()
+        compose.onNodeWithContentDescription("批量管理").performClick()
+        compose.onNodeWithText("开启通知").performScrollTo().performClick()
+        compose.onNodeWithText("确认开启通知").performClick()
+        waitFor { !follows.saving && follows.book.activeWatches.count { it.watch?.notify == true } == 2 }
+        compose.onNodeWithContentDescription("批量管理").performClick()
+        compose.onNodeWithText("确认暂停监控").performClick()
+        waitFor { !follows.saving && follows.book.activeWatches.isEmpty() }
+        compose.onNodeWithContentDescription("关闭关注服务").performClick()
+        compose.onNodeWithContentDescription("筛选已暂停 2 项").performScrollTo().performClick()
+        compose.onNodeWithText("刷新 · 2 台").assertIsDisplayed()
+        compose.waitUntil(10000) { compose.onAllNodes(
+            hasContentDescription("筛选已暂停 2 项") and isSelected()).fetchSemanticsNodes().size == 1 }
         compose.onNodeWithContentDescription("搜索关注服务").performClick()
         compose.onNodeWithText("主机、服务或容器 ID").performTextInput("batch")
         compose.onNodeWithText("刷新 · 1 台").assertIsDisplayed()

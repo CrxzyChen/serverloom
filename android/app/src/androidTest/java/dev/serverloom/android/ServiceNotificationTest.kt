@@ -106,9 +106,64 @@ class ServiceNotificationTest {
             }
             preview.recycle()
             image.recycle()
-            compose.onNodeWithContentDescription("关闭关注服务").performClick()
             assertEquals(before,ServiceMonitoring.read(ctx))
+            for ((stage, label) in listOf("acknowledged" to "已知晓","working" to "处理中","review" to "等待复查")) {
+                compose.onNodeWithText(label).performScrollTo().performClick()
+                waitFor { vm.services.follows.book.rows.find { it.uid == selected.uid }
+                    ?.watch?.activeIncident?.stage == stage }
+                assertEquals(2, ServiceMonitoring.read(ctx).openWatches)
+            }
+            val changed = ServiceMonitoring.read(ctx)
+            assertEquals("review", changed.rows.single { it.uid == selected.uid }.watch!!.activeIncident?.stage)
+            assertEquals("new", changed.rows.single { it.uid != selected.uid && it.watch?.enabled == true }
+                .watch!!.activeIncident?.stage)
+            compose.onNodeWithContentDescription("关闭关注服务").performClick()
+            assertEquals(changed,ServiceMonitoring.read(ctx))
             assertFalse(Vault(ctx,SERVICE_VAULT).load().toString().contains("private-fixture"))
+            // A real denied Docker query must produce one count-only gap
+            // notification while another item on that host is in maintenance.
+            val original = changed.json()
+            val deniedHost = hosts.single { it.user == "limited" }
+            val start = nowSeconds() - SERVICE_GAP - 20
+            val missing = listOf("a", "b").map { letter ->
+                ServiceFollow(deniedHost.binding(), ServiceKind.Docker, letter.repeat(64), "demo-$letter",
+                    at = start, watch = ServiceWatch().configure(MonitorMode.Notify, start))
+            }
+            val pending = ServiceBook(missing).manage(listOf(missing[1]), WatchAction.Quiet, nowSeconds(), 30)
+            try {
+                synchronized(ServiceMonitoring) { Vault(ctx, SERVICE_VAULT).save(pending.json()) }
+                runBlocking { assertTrue(ServiceMonitoring.run(ctx)) }
+                val interrupted = ServiceMonitoring.read(ctx)
+                assertEquals(0, interrupted.openWatches)
+                assertEquals(2, interrupted.healthCounts(nowSeconds())["interrupted"])
+                val gaps = interrupted.rows.map { it.watch!!.health!!.gap!! }
+                assertEquals(listOf("posted", "maintenance"), gaps.map { it.delivery })
+                assertTrue(gaps[1].batch.isEmpty())
+                compose.waitUntil(10000) {
+                    notifications.activeNotifications.any { notice ->
+                        val text = notice.notification.extras.getCharSequence("android.text").toString()
+                        notice.id == 1051 && text.contains("1 项检查中断") && !text.contains("demo-") &&
+                            !text.contains(deniedHost.host) && !text.contains(deniedHost.name)
+                    }
+                }
+                val unquiet = ServiceMonitoring.manage(ctx, listOf(interrupted.rows[1]), WatchAction.CancelQuiet, 0, "")
+                android.os.SystemClock.sleep(1100)
+                runBlocking { assertTrue(ServiceMonitoring.run(ctx)) }
+                val again = ServiceMonitoring.read(ctx)
+                assertEquals(gaps, again.rows.map { it.watch!!.health!!.gap!! })
+                assertTrue(again.rows.all { it.watch!!.checkedAt > unquiet.rows.first().watch!!.checkedAt })
+                instrument.runOnMainSync {
+                    compose.activity.startActivity(Intent(compose.activity, MainActivity::class.java)
+                        .setAction(OPEN_SERVICES).setIdentifier(gaps[0].batch).putExtra("batch",gaps[0].batch)
+                        .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP))
+                }
+                waitFor { vm.services.follows.noticeBatch == gaps[0].batch }
+                compose.onNodeWithText("本次通知 · 检查中断").performScrollTo().assertIsDisplayed()
+                compose.onNodeWithText("demo-b").assertDoesNotExist()
+                compose.onNodeWithContentDescription("关闭关注服务").performClick()
+            } finally {
+                synchronized(ServiceMonitoring) { Vault(ctx, SERVICE_VAULT).save(original) }
+            }
         } finally {
             for (row in ServiceMonitoring.read(ctx).activeWatches)
                 ServiceMonitoring.configure(ctx,row,MonitorMode.Pause)
