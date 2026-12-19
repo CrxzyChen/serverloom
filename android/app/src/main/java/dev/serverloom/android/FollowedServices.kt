@@ -6,7 +6,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 internal class FollowedServices(private val vm: LoomModel, private val scope: CoroutineScope) {
-    private val vault = Vault(vm.app, SERVICE_VAULT)
     private val access = Mutex()
     private var epoch = 0L
     private var generation = 0L
@@ -27,6 +26,27 @@ internal class FollowedServices(private val vm: LoomModel, private val scope: Co
         private set
     var progress by mutableStateOf("")
         private set
+    var noticeBatch by mutableStateOf("")
+
+    init {
+        scope.launch {
+            ServiceMonitoring.revision.collect {
+                if (!ready || vm.locked) return@collect
+                val token = epoch
+                access.withLock {
+                    if (token != epoch || vm.locked) return@withLock
+                    try {
+                        val updated = withContext(Dispatchers.IO) { ServiceMonitoring.read(vm.app) }
+                        if (token == epoch && !vm.locked) book = updated.current(vm.inventory.hosts)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        if (token == epoch) error = "监控记录未能刷新，请重新打开"
+                    }
+                }
+            }
+        }
+    }
 
     fun load() {
         val token = ++epoch
@@ -35,7 +55,7 @@ internal class FollowedServices(private val vm: LoomModel, private val scope: Co
         scope.launch {
             access.withLock {
                 try {
-                    val saved = withContext(Dispatchers.IO) { ServiceBook.read(vault.load()) }
+                    val saved = withContext(Dispatchers.IO) { ServiceMonitoring.read(vm.app) }
                     if (token != epoch || vm.locked) return@withLock
                     val current = saved.current(vm.inventory.hosts)
                     book = current
@@ -65,6 +85,7 @@ internal class FollowedServices(private val vm: LoomModel, private val scope: Co
 
     fun hide() {
         pause()
+        noticeBatch = ""
         epoch++
         book = ServiceBook()
         ready = false
@@ -78,14 +99,44 @@ internal class FollowedServices(private val vm: LoomModel, private val scope: Co
         currentCoroutineContext().ensureActive()
         return withContext(NonCancellable) {
             try {
-                withContext(Dispatchers.IO) { vault.save(next.json()) }
+                val merged = withContext(Dispatchers.IO) { ServiceMonitoring.saveForeground(vm.app, next) }
                 if (token != epoch || vm.locked) return@withContext false
-                book = next.current(vm.inventory.hosts)
+                book = merged.current(vm.inventory.hosts)
                 error = ""
                 true
             } catch (_: Exception) {
                 if (token == epoch) error = "未能保存关注记录，请检查本机存储"
                 false
+            }
+        }
+    }
+
+    fun configure(row: ServiceFollow, mode: MonitorMode) {
+        if (!ready || saving || running || !vm.interactive) return
+        val token = epoch
+        saving = true
+        scope.launch {
+            try {
+                access.withLock {
+                    if (token != epoch || !vm.interactive) return@withLock
+                    val latest = withContext(Dispatchers.IO) { ServiceMonitoring.configure(vm.app, row, mode) }
+                    if (token == epoch && !vm.locked) {
+                        book = latest.current(vm.inventory.hosts)
+                        error = ""
+                        progress = when (mode) {
+                            MonitorMode.Notify -> if (notificationsAllowed(vm.app)) "服务监控和通知已开启"
+                                else "监控已开启，请允许系统通知"
+                            MonitorMode.Silent -> "后台监控中，仅记录变化"
+                            MonitorMode.Pause -> "监控已暂停，保留原记录"
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (token == epoch) error = "未能更新服务监控，请核对连接和系统后台设置"
+            } finally {
+                saving = false
             }
         }
     }

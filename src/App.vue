@@ -35,6 +35,10 @@ async function showUpdates(){selectNav('settings');await nextTick();document.get
 // a cancel acknowledgment) must never overwrite a newer download state.
 async function updateAction(name,value){try{await api[name](value)}catch(e){error.value=e.message}}
 const scheduleState=ref({tasks:[],runs:[],paused:false,current:null}), desktop=ref({loginStartup:false,startHidden:false})
+const serviceWatch = ref({serial:-1, count:0, open:0}), serviceRequest = ref(null)
+function updateServiceWatch(value) {
+  if (value?.serial >= serviceWatch.value.serial) serviceWatch.value = value
+}
 const watchState = ref({ serial: -1, stats: {}, plans: [], events: [], running: [] })
 const thresholdsByConnection = computed(() => new Map(watchState.value.plans.flatMap(plan => plan.enabled && plan.thresholds
   ? plan.targets.filter(target => !target.invalid).map(target => [target.connectionVersion, plan.thresholds]) : [])))
@@ -140,6 +144,7 @@ async function load() {
   }
   initialLoad = false
   setWatchState(data.inspectionWatch)
+  updateServiceWatch(data.serviceWatch)
   groups.value = data.groups || []
   history.value = data.history
   state.value = data.runtime.state
@@ -231,6 +236,12 @@ function onEvent(event) {
   if(event.method==='scheduler/changed'){refreshSchedules().catch(e=>error.value=e.message);return}
   if(event.method==='scheduler/openRun'){openRun(p.run);return}
   if (event.method === 'watch/changed') { setWatchState(p); return }
+  if (event.method === 'services/changed') { updateServiceWatch(p); return }
+  if (event.method === 'services/open') {
+    openHome()
+    serviceRequest.value = {id:crypto.randomUUID(), batch:p.notification?.batch || ''}
+    return
+  }
   if (event.method === 'watch/open') { openWatch(p); return }
   if (event.method === 'window/state') { windowInfo.value = p; return }
   const eventConversation = event.conversationId || runningConversation.value || conversationId.value
@@ -476,7 +487,7 @@ function keyResize(event, target) { if (['ArrowLeft', 'ArrowRight'].includes(eve
     <main class="center-workspace" v-show="!expanded">
       <div v-show="tabs.length || !servers.length || page!=='workspace'" class="tab-strip" role="tablist" aria-label="工具标签页"><div v-for="tab in tabs" :key="tab.id" class="tab-item" :class="{ active: activeTab === tab.id && page === 'workspace' }"><button role="tab" :aria-selected="activeTab === tab.id && page === 'workspace'" @click="reveal(tab)">{{ tab.title }}{{ tab.server ? ' · '+tab.server.name : '' }}{{ staleTab(tab) ? '（旧连接）' : '' }}{{ dirtyFiles.has(tab.id) ? ' *' : '' }}</button><button :aria-label="'关闭 ' + tab.title + (tab.server ? ' · '+tab.server.name : '')" @click="closeTab(tab.id)"><X :size="13" /></button></div></div>
       <div v-show="page === 'workspace'" class="workspace-stack">
-        <OperationsHome v-if="servers.length" v-show="!activeTab" :active="homeActive" :servers="servers" :groups="groups" :snapshot="watchState" @open="openTool" @inspect="openInspection" @watch="openWatch"/>
+        <OperationsHome v-if="servers.length" v-show="!activeTab" :active="homeActive" :servers="servers" :groups="groups" :snapshot="watchState" :monitor="serviceWatch" :service-request="serviceRequest" @service-seen="serviceRequest=null" @open="openTool" @inspect="openInspection" @watch="openWatch"/>
         <section v-else v-show="!activeTab" class="workspace-home"><div class="eyebrow">SERVER WORKSPACE</div><h1>选择服务器，开始工作。</h1><p>单击打开概览，双击进入 SSH；右键直接打开文件和监控。</p><div class="home-secondary"><button @click="openEditor()">添加服务器</button><button @click="migration.openImport()">导入连接包</button></div></section>
       <template v-for="tab in tabs" :key="tab.id"><SchedulerPane v-if="tab.kind === 'schedule'" v-show="activeTab === tab.id" :task-id="tab.taskId" :snapshot="scheduleState" :servers="servers" :sessions="sessions" :models="cp.models" @changed="refreshSchedules" @open="openSchedule" @conversation="openRun"/><InspectionPane v-else-if="tab.kind === 'inspection'" :thresholds="thresholdsByConnection" v-show="activeTab === tab.id" :scope="tab.scope" :servers="servers" :groups="groups" :active="page === 'workspace' && activeTab === tab.id && !expanded && (!compactWorkspace || !copilot)" @overview="openOverview" @open="openTool" @watch="groupId => openWatch({groupId})"/>
         <InspectionWatchPane v-else-if="tab.kind === 'watch'" v-show="activeTab === tab.id" :scope="tab.scope" :snapshot="watchState" :servers="servers" :groups="groups" @open="openTool"/>

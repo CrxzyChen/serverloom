@@ -78,6 +78,32 @@ function parseSource(kind,{code,stdout='',stderr=''},now) {
   return source
 }
 
+// A scheduled check never replaces a foreground result. Both paths execute
+// the same allowlisted, bounded probes with independent cancellation.
+async function probeServices(collector,target,signal,kinds) {
+  const {id,version}=target
+  return collector.connected(id,version,async session=>{
+    signal.throwIfAborted()
+    const read=async kind=>{
+      try {
+        const response=await collector.workbench.command(session.id,commands[kind],'',13500)
+        signal.throwIfAborted()
+        return parseSource(kind,response,Math.floor(Date.now()/1000))
+      } catch(e) {
+        signal.throwIfAborted()
+        const state=e.code==='SSH_COMMAND_TIMEOUT'?'timeout':/查询结果超过上限/.test(e.message)?'oversize':'failed'
+        return {state}
+      }
+    }
+    const rows=await Promise.all(kinds.map(async kind=>[kind,await read(kind)]))
+    return {at:Math.floor(Date.now()/1000),...Object.fromEntries(rows)}
+  },{signal,execOnly:true}).catch(error=>{
+    signal.throwIfAborted()
+    if (/指纹|verification failed/i.test(error.message)) throw new Error('主机指纹未通过核验，请检查 SSH 信任配置')
+    throw new Error('无法建立只读连接，请核对 SSH 配置和网络')
+  })
+}
+
 class ServiceStatus {
   constructor(store,collector,blocked=()=>false,timeout=24000) {
     Object.assign(this,{store,collector,blocked,timeout})
@@ -119,26 +145,7 @@ class ServiceStatus {
     const run=async()=>{
       const data=await valid()
       this.follows?.started(data,job.target)
-      const result=await this.collector.connected(id,version,async session=>{
-        signal.throwIfAborted()
-        const read=async kind=>{
-          try {
-            const response=await this.collector.workbench.command(session.id,commands[kind],'',13500)
-            signal.throwIfAborted()
-            return parseSource(kind,response,Math.floor(Date.now()/1000))
-          } catch(e) {
-            signal.throwIfAborted()
-            const state=e.code==='SSH_COMMAND_TIMEOUT'?'timeout':/查询结果超过上限/.test(e.message)?'oversize':'failed'
-            return {state}
-          }
-        }
-        const [docker,systemd]=await Promise.all([read('docker'),read('systemd')])
-        return {at:Math.floor(Date.now()/1000),docker,systemd}
-      },{signal,execOnly:true}).catch(error=>{
-        signal.throwIfAborted()
-        if (/指纹|verification failed/i.test(error.message)) throw new Error('主机指纹未通过核验，请检查 SSH 信任配置')
-        throw new Error('无法建立只读连接，请核对 SSH 配置和网络')
-      })
+      const result=await probeServices(this.collector,job.target,signal,['docker','systemd'])
       const latest=await valid()
       if (this.follows) {
         try { await this.follows.record(latest,job,result,onlyFollowed) }
@@ -160,4 +167,4 @@ class ServiceStatus {
     finally { clearTimeout(timer); if(this.current===job)this.current=null }
   }
 }
-module.exports={ ServiceStatus, parseSource }
+module.exports={ ServiceStatus, parseSource, probeServices }

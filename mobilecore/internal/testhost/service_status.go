@@ -32,7 +32,13 @@ func (h *Host) serviceStatus(user string, docker bool, c ssh.Channel) uint32 {
 	fmt.Fprintf(c, "NT6 %d\n", now.Unix())
 	if docker {
 		health := "unhealthy"
-		if h.dockerReads.Add(1)%2 == 0 {
+		// An opt-in isolated WorkManager test observes one ongoing health
+		// failure and a sustained recovery on the same container ID.
+		if user == "service-cycle" {
+			if h.serviceCycle.Add(1) > 3 {
+				health = "healthy"
+			}
+		} else if h.dockerReads.Add(1)%2 == 0 {
 			health = "healthy"
 		}
 		fmt.Fprintf(c, "%s|edge-api|running|Up 3 minutes (%s)\n", strings.Repeat("edffa138", 8), health)

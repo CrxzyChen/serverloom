@@ -18,6 +18,7 @@ internal data class ServiceFollow(
     val uid: String = newId(), val at: Long = 0, val status: String = "",
     val tone: ServiceTone = ServiceTone.Caution, val last: ServiceItem? = null,
     val history: List<ServiceChange> = emptyList(),
+    val watch: ServiceWatch? = null,
 ) {
     fun observe(reading: ServiceReading, continuous: Boolean): ServiceFollow {
         val source = reading.sources[kind]
@@ -67,6 +68,7 @@ internal data class ServiceFollow(
                 "restarts" to it.restarts, "changedAt" to it.changedAt)
         },
         "history" to JSONArray(history.map { obj("at" to it.at, "text" to it.text) }),
+        "watch" to watch?.json(),
     )
 
     companion object {
@@ -77,7 +79,8 @@ internal data class ServiceFollow(
                 o.getString("id"), o.getString("name"), o.getString("uid"),
                 o.getLong("at"), o.getString("status"), ServiceTone.valueOf(o.getString("tone")),
                 if (o.isNull("last")) null else ServiceItem.read(o.getJSONObject("last")),
-                o.getJSONArray("history").mapObjects { ServiceChange(it.getLong("at"), it.getString("text")) }
+                o.getJSONArray("history").mapObjects { ServiceChange(it.getLong("at"), it.getString("text")) },
+                o.optJSONObject("watch")?.let(ServiceWatch::read),
             )
             require(value.uid.isNotBlank() && value.name.isNotBlank() && value.id.isNotBlank() &&
                 value.at > 0 && value.history.size <= 12 && (value.last == null || value.last.id == value.id))
@@ -151,5 +154,5 @@ internal fun ServiceBook.overview(
                 .none { it.contains(word, ignoreCase = true) }) return@mapNotNull null
         val read = live[entry.target]
         FollowState(entry, host, read == entry.at && now - entry.at in -5L..90L, read == -1L)
-    }.sortedWith(compareBy({ it.group }, { it.host.name }, { it.entry.name }))
+    }.sortedWith(compareBy({ (it.entry.watch?.since ?: 0L) == 0L }, { it.group }, { it.host.name }, { it.entry.name }))
 }

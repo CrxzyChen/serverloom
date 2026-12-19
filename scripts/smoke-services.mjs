@@ -46,6 +46,19 @@ try {
     const {InspectionWatch}=require('./electron/inspection-watch.cjs')
     const defs=require('./mobilecore/internal/serviceview/commands.json')
     const f=global.fixture={mode:'normal',calls:0,at:Math.floor(Date.now()/1000)-90}
+    const {ServiceWatch}=require('./electron/service-watch.cjs')
+    const configure=ServiceWatch.prototype.change
+    f.notices=[]
+    f.monitorNow=f.at-3600
+    ServiceWatch.prototype.change=function(value){
+      this.automatic=false
+      this.supported=true
+      this.online=()=>true
+      this.clock=()=>f.monitorNow
+      this.notify=(events,batch)=>f.notices.push({events,batch})
+      f.monitor=this
+      return configure.call(this,value)
+    }
     const original=InspectionWatch.prototype.snapshot
     InspectionWatch.prototype.snapshot=function(){
       this.automatic=false
@@ -197,7 +210,7 @@ try {
     },[width,height,zoom])
     await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))))
     await board.waitFor({state:'visible'})
-    assert.deepEqual(await board.evaluate(b=>[b,...b.querySelectorAll('article,.line,.scope,.filters,header,.history')]
+    assert.deepEqual(await board.evaluate(b=>[b,...b.querySelectorAll('article,.line,.scope,.filters,header,.history,.service-monitor,.monitor-line,.consent')]
       .filter(e=>e.scrollWidth>e.clientWidth+2).map(e=>e.className)),[])
     const screenshot=await app.evaluate(async({BrowserWindow})=>{
       const win=BrowserWindow.getAllWindows()[0]
@@ -234,6 +247,53 @@ try {
   await board.getByLabel('搜索关注服务').fill('edge-api')
   await tab('全部 2').waitFor()
   await view('following-compact',880,640,1.5)
+  // A real IPC change arms the encrypted row. Drive the main process clock
+  // without modifying system time or submitting a real desktop notification.
+  await tab('开启监控').click()
+  await tab('监控并通知').waitFor()
+  await view('monitor-prompt',880,640,1.5)
+  await tab('取消').click()
+  assert.equal(await page.evaluate(async()=>(await window.servers.load()).serviceWatch.count),0)
+  await tab('开启监控').click()
+  await tab('监控并通知').click()
+  await tab('监控中 1').waitFor()
+  const step=async(mode,seconds=900)=>app.evaluate(async(_,{mode,seconds})=>{
+    const f=global.fixture
+    f.mode=mode
+    f.monitorNow+=seconds
+    await f.monitor.tick()
+    return {calls:f.calls,notices:f.notices.map(n=>n.events)}
+  },{mode,seconds})
+  const base=await app.evaluate(()=>global.fixture.calls)
+  assert.deepEqual(await step('normal',0),{calls:base+1,notices:[]})
+  assert.deepEqual((await step('normal')).notices,[['alert']])
+  await tab('未恢复 1').waitFor()
+  assert.deepEqual((await step('normal')).notices,[['alert']])
+  assert.deepEqual((await step('changed')).notices,[['alert']])
+  assert.deepEqual((await step('changed')).notices,[['alert'],['recovery']])
+  await board.getByText('服务恢复 · 运行正常').waitFor()
+  await tab('监控中 1').click()
+  await board.getByLabel('搜索关注服务').fill('')
+  await tab('监控中 1').click()
+  await view('monitor',1320,885,1)
+  await tab('仅记录').click()
+  await tab('开启通知').waitFor()
+  await tab('暂停监控').click()
+  await tab('继续监控').waitFor()
+  assert.equal((await step('normal')).calls,base+5)
+  await view('monitor-paused',880,640,1.5)
+  await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].webContents.send(
+    'runtime:event',{method:'services/open',params:{notification:{batch:global.fixture.notices[0].batch}}}))
+  await tab('本次通知 1').waitFor()
+  await board.locator('.notice.match').filter({hasText:'服务异常'}).waitFor()
+  await view('monitor-notice',880,640,1.5)
+  assert.equal(await board.locator('.notice.match').evaluate(el=>{
+    const rect=el.getBoundingClientRect()
+    return rect.top>40 && rect.bottom<window.innerHeight-24
+  }),true,'matched notification visible in compact view')
+  await tab('全部 5').click()
+  await board.getByLabel('搜索关注服务').fill('edge-api')
+  await tab('全部 2').waitFor()
   await mode('delay')
   await app.evaluate(()=>{global.fixture.cancelled=false})
   await tab('刷新关注 · 2 台').click()
@@ -275,5 +335,5 @@ try {
   assert.equal(await app.evaluate(()=>global.fixture.cancelled),true)
   await button('关闭服务状态').click()
   assert.deepEqual(errors,[])
-  console.log('PASS services, foreground cancellation, partial lists, identity replacement, encrypted selections, scoped board, linked history and draft')
+  console.log('PASS services, scoped probes, confirmation, deduplication, recovery, pause, notification navigation, encrypted state, linked history and draft')
 } finally {await app.close()}

@@ -27,6 +27,8 @@ internal fun ServiceBoard(vm: LoomModel, now: Long, dismiss: () -> Unit) {
     var group by remember { mutableStateOf(vm.group) }
     var search by remember { mutableStateOf("") }
     var filter by remember { mutableStateOf<FollowGroup?>(null) }
+    var monitoring by remember { mutableStateOf("") }
+    val batch = follows.noticeBatch.takeIf { it.length == 36 }.orEmpty()
     var selected by remember { mutableStateOf("") }
     var picking by remember { mutableStateOf(false) }
     var searching by remember { mutableStateOf(false) }
@@ -38,17 +40,41 @@ internal fun ServiceBoard(vm: LoomModel, now: Long, dismiss: () -> Unit) {
     val rows = remember(follows.book, follows.live, hosts, now, group, search) {
         follows.book.overview(hosts, follows.live, now, group, search)
     }
-    val visible = rows.filter { filter == null || it.group == filter }
+    val visible = rows.filter { row ->
+        val watch = row.entry.watch
+        when (monitoring) {
+            "active" -> watch?.enabled == true
+            "open" -> (watch?.since ?: 0) > 0
+            "notice" -> watch?.events?.any { it.batch == batch && batch.isNotEmpty() } == true
+            else -> filter == null || row.group == filter
+        }
+    }
     val targets = visible.map { it.host }.distinctBy { it.binding() }
     fun reset() {
         follows.stop()
         filter = null
+        monitoring = ""
         selected = ""
     }
     DisposableEffect(follows) {
         onDispose { follows.stop() }
     }
-    LaunchedEffect(group, search, filter) { scroll.scrollToItem(0) }
+    LaunchedEffect(group, search, filter, monitoring) { scroll.scrollToItem(0) }
+    LaunchedEffect(follows.noticeBatch, follows.ready) {
+        val request = follows.noticeBatch
+        if (request.isNotEmpty() && follows.ready) {
+            reset()
+            group = null
+            search = ""
+            if (request == "open") monitoring = "open"
+            else if (request != "monitors") {
+                monitoring = "notice"
+                selected = follows.book.rows.firstOrNull { row ->
+                    row.watch?.events?.any { it.batch == batch } == true
+                }?.uid.orEmpty()
+            }
+        }
+    }
     Dialog(onDismissRequest = dismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding().padding(10.dp),
             contentAlignment = Alignment.Center) {
@@ -105,12 +131,31 @@ internal fun ServiceBoard(vm: LoomModel, now: Long, dismiss: () -> Unit) {
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 for (tab in listOf(null, FollowGroup.Bad, FollowGroup.Review)) {
                                     val count = if (tab == null) rows.size else rows.count { it.group == tab }
-                                    FilterChip(filter == tab, {
-                                        if (filter != tab) { follows.stop(); filter = tab }
+                                    FilterChip(filter == tab && monitoring.isEmpty(), {
+                                        if (filter != tab || monitoring.isNotEmpty()) { reset(); filter = tab }
                                     }, { Text((tab?.label ?: "全部") + " $count") })
                                 }
                             }
-                            Note(follows.progress.ifEmpty { "仅在前台手动刷新当前范围。超过 90 秒的状态需重新核对。" })
+                            if (rows.any { it.entry.watch != null } || batch.isNotEmpty()) {
+                                Row(Modifier.horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    val active = rows.count { it.entry.watch?.enabled == true }
+                                    val open = rows.count { (it.entry.watch?.since ?: 0L) > 0 }
+                                    FilterChip(monitoring == "active", {
+                                        reset(); monitoring = "active"
+                                    }, { Text("监控中 $active") })
+                                    FilterChip(monitoring == "open", {
+                                        reset(); monitoring = "open"
+                                    }, { Text("未恢复 $open", color = if (open > 0) Bad else Ink) })
+                                    if (batch.isNotEmpty()) FilterChip(monitoring == "notice", {
+                                        reset(); monitoring = "notice"
+                                    }, { Text("本次通知") })
+                                }
+                            }
+                            Note(follows.progress.ifEmpty {
+                                if (follows.book.activeWatches.isNotEmpty()) "手动刷新不会触发提醒。前台读数超过 90 秒需重新核对。"
+                                else "展开服务可开启后台监控。前台读数超过 90 秒需重新核对。"
+                            })
                             if (follows.error.isNotEmpty()) {
                                 Note(follows.error, Warning)
                                 if (!follows.ready) TextButton(follows::load) { Text("重试读取") }
@@ -129,7 +174,7 @@ internal fun ServiceBoard(vm: LoomModel, now: Long, dismiss: () -> Unit) {
                                         OutlinedButton(dismiss) { Text("选择主机") }
                                     }
                                     else -> {
-                                        Text("当前范围无匹配服务")
+                                        Text(if (monitoring == "notice") "此通知的监控记录已不在本机" else "当前范围无匹配服务")
                                         TextButton({ reset(); search = ""; group = null }) { Text("查看全部关注") }
                                     }
                                 }
@@ -137,7 +182,7 @@ internal fun ServiceBoard(vm: LoomModel, now: Long, dismiss: () -> Unit) {
                         }
                         items(visible, key = { it.entry.uid }) { row ->
                             val expanded = selected == row.entry.uid
-                            FollowLine(vm, row, expanded, {
+                            FollowLine(vm, row, now, batch, expanded, {
                                 selected = if (expanded) "" else row.entry.uid
                             }, { removing = row }, { incident = it })
                         }
@@ -156,7 +201,7 @@ internal fun ServiceBoard(vm: LoomModel, now: Long, dismiss: () -> Unit) {
 }
 
 @Composable
-private fun FollowLine(vm: LoomModel, row: FollowState, expanded: Boolean, toggle: () -> Unit,
+private fun FollowLine(vm: LoomModel, row: FollowState, now: Long, batch: String, expanded: Boolean, toggle: () -> Unit,
     remove: () -> Unit, open: (Incident) -> Unit) {
     val entry = row.entry
     val follows = vm.services.follows
@@ -178,11 +223,18 @@ private fun FollowLine(vm: LoomModel, row: FollowState, expanded: Boolean, toggl
             }
             val shortId = if (entry.kind == ServiceKind.Docker) " · " + entry.id.take(12) else ""
             Note(row.host.name + " · " + entry.kind.title + shortId)
+            entry.watch?.let { watch ->
+                val state = if (watch.enabled) "监控中" else "监控已暂停"
+                val open = if (watch.since > 0) " · 未恢复" else ""
+                val pending = if (watch.pendingAt == 0L) "" else if (watch.since > 0) " · 恢复待确认" else " · 异常待确认"
+                Note(state + open + pending, if (watch.since > 0) Bad else if (watch.enabled) Accent else Muted)
+            }
             Note((if (!row.live) "上次 · ${entry.status} · " else "") + entry.at.moment(true))
         }
         if (expanded) {
             Surface(shape = RoundedCornerShape(12.dp), color = Accent.copy(.05f), contentColor = Ink) {
                 Column(Modifier.fillMaxWidth().padding(13.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ServiceWatchPanel(vm, row, now, batch)
                     Text("变化记录", fontSize = 15.sp, fontWeight = FontWeight.Medium)
                     Note("记录本机观察时间。同一主机前后 10 分钟的告警仅供对照。")
                     if (entry.status == "同名容器已更换")

@@ -12,6 +12,15 @@ import (
 // ServiceStatus uses one freshly authenticated link, two independent, bounded
 // channels and no request arguments. Never pass remote stderr to the UI.
 func (l *Link) ServiceStatus() (string, error) {
+	return l.WatchedServices(true, true)
+}
+
+// WatchedServices runs only the fixed probes selected for this connection.
+// No service name, filter, container ID or user-provided command goes over SSH.
+func (l *Link) WatchedServices(readDocker, readSystemd bool) (string, error) {
+	if !readDocker && !readSystemd {
+		return "", errors.New("尚未选择服务来源")
+	}
 	if l.files != nil || l.terminal != nil || l.deadline(14*time.Second) != nil {
 		return "", errors.New("需要单独建立服务查询连接")
 	}
@@ -51,11 +60,16 @@ func (l *Link) ServiceStatus() (string, error) {
 		}
 		return serviceview.Parse(docker, code, out.String(), stderr.String(), time.Now().Unix())
 	}
-	var docker, systemd serviceview.Source
+	docker, systemd := serviceview.Source{State: "skipped"}, serviceview.Source{State: "skipped"}
 	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() { defer wg.Done(); docker = query(true) }()
-	go func() { defer wg.Done(); systemd = query(false) }()
+	if readDocker {
+		wg.Add(1)
+		go func() { defer wg.Done(); docker = query(true) }()
+	}
+	if readSystemd {
+		wg.Add(1)
+		go func() { defer wg.Done(); systemd = query(false) }()
+	}
 	wg.Wait()
 	if l.ctx.Err() != nil {
 		return "", errors.New("服务查询已取消")

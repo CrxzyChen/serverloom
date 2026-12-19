@@ -15,6 +15,18 @@ const brief = item => {
   return {id,name,state,health,exit,load,sub,result,restarts,changedAt}
 }
 const label = (row,text,at) => [{at,text},...row.history].slice(0,12)
+// Old follows have no watch. Only a complete, deliberately saved consent
+// record can be used to make an unattended connection.
+function validWatch(w) {
+  return w === undefined || (w && typeof w.enabled === 'boolean' && typeof w.notify === 'boolean' &&
+    typeof w.revision === 'string' && /^[a-f0-9-]{36}$/.test(w.revision) &&
+    [w.startedAt,w.due,w.since,w.checkedAt,w.pendingAt].every(x=>Number.isSafeInteger(x) && x>=0) &&
+    w.startedAt>0 && w.due>0 && w.pendingAt<=w.checkedAt && typeof w.requiresHealth === 'boolean' &&
+    Array.isArray(w.events) && w.events.length<=12 && w.events.every(e=>
+      e && ['alert','recovery'].includes(e.kind) && typeof e.batch === 'string' &&
+      typeof e.status === 'string' && ['posted','pending','failed','muted','unsupported'].includes(e.delivery) &&
+      [e.at,e.firstAt,e.since].every(t=>Number.isSafeInteger(t) && t>0)))
+}
 
 function observe(row,source,at,continuous) {
   const {kind,id,name,last}=row
@@ -70,7 +82,10 @@ class ServiceFollows {
       const {key,rows}=JSON.parse(this.storage.decryptString(Buffer.from(group.sealed,'base64')))
       if (key!==hostKey(group.target) || !Array.isArray(rows) || rows.length!==group.count ||
           rows.length>32 || rows.some(r=>!sources.includes(r.kind) || !r.id || !r.uid ||
-            !Array.isArray(r.history) || r.history.length>12)) throw unavailable()
+            !Array.isArray(r.history) || r.history.length>12 || !validWatch(r.watch))) throw unavailable()
+      if (group.restored) for (const row of rows) {
+        if (row.watch) row.watch = {...row.watch,enabled:false,pendingAt:0}
+      }
       return rows
     } catch { throw unavailable() }
   }
@@ -174,4 +189,4 @@ class ServiceFollows {
     return this.list()
   }
 }
-module.exports={ServiceFollows,observe,pruneFollows}
+module.exports={ServiceFollows,observe,pruneFollows,hostKey,current,lookup}

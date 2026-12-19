@@ -41,6 +41,32 @@ func TestServiceStatusOnlyRunsTwoFixedProbes(t *testing.T) {
 	}
 }
 
+func TestWatchedServicesScopesFixedProbes(t *testing.T) {
+	h := host(t)
+	link := connected(t, h, "demo")
+	defer link.Close()
+	if _, err := link.WatchedServices(false, false); err == nil || h.ServiceReads.Load() != 0 {
+		t.Fatal("empty selection must not execute a probe")
+	}
+	for _, docker := range []bool{true, false} {
+		raw, err := link.WatchedServices(docker, !docker)
+		var result struct{ Docker, Systemd serviceview.Source }
+		if err != nil || json.Unmarshal([]byte(raw), &result) != nil {
+			t.Fatal("bad scoped result", err)
+		}
+		enabled, disabled := result.Docker, result.Systemd
+		if !docker {
+			enabled, disabled = disabled, enabled
+		}
+		if enabled.State != "ok" || len(enabled.Items) == 0 || disabled.State != "skipped" || len(disabled.Items) != 0 {
+			t.Fatal("a source outside the monitoring scope was queried")
+		}
+	}
+	if h.ServiceReads.Load() != 2 || h.Commands.Load() != 0 || h.Shells.Load() != 0 || h.Checks.Load() != 0 {
+		t.Fatal("unexpected channel")
+	}
+}
+
 func TestCloseInterruptsServiceStatus(t *testing.T) {
 	h := host(t)
 	l := connected(t, h, "slow")

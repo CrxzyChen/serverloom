@@ -10,15 +10,15 @@ import ServiceBoard from './ServiceBoard.vue'
 import { Boxes } from 'lucide-vue-next'
 import DiagnosticReview from './DiagnosticReview.vue'
 
-const props = defineProps({ servers:Array, groups:Array, snapshot:Object, active:Boolean })
-const emit = defineEmits(['open','watch','inspect'])
+const props = defineProps({ servers:Array, groups:Array, snapshot:Object, active:Boolean, monitor:Object, serviceRequest:Object })
+const emit = defineEmits(['open','watch','inspect','service-seen'])
 const api=window.servers
 const now=ref(Math.floor(Date.now()/1000))
 const manual=ref(new Map()), query=ref(''), group=ref('*'), favoriteOnly=ref(false), filter=ref('all')
 const favorites=ref(new Set()), running=ref(''), pending=ref(new Set()), notice=ref(''), error=ref('')
 const selected=ref(null), draft=ref(null), preparing=ref(false)
 const servicePin=ref('')
-const board=ref(false)
+const board=ref(false), requested=ref(null)
 const serviceServer=computed(()=>servicePin.value && props.servers.find(s=>pin(s)===servicePin.value))
 watch([()=>props.active,serviceServer],([active,server])=>{if(!active||!server)servicePin.value=''})
 const storageKey='nodetern.fleet.favorites'
@@ -201,6 +201,13 @@ watch(()=>props.active, active=>{
   now.value=Math.floor(Date.now()/1000)
   if (!active) { epoch++; cancel('已离开首页，未完成的刷新已取消'); selected.value=draft.value=null }
 })
+watch(()=>props.serviceRequest, value=>{
+  if (!value) return
+  cancel()
+  requested.value=value
+  board.value=true
+  emit('service-seen')
+},{immediate:true})
 const timer=setInterval(()=>{if(props.active)now.value=Math.floor(Date.now()/1000)},5000)
 onBeforeUnmount(()=>{
   epoch++;cancel();off();clearInterval(timer)
@@ -213,12 +220,15 @@ onBeforeUnmount(()=>{
   <section class="ops-home" aria-label="运维首页">
     <div class="content">
       <ServiceBoard v-if="board" :active="active && !serviceServer && !incident" :servers="servers" :groups="groups"
-        :snapshot="snapshot" :initial-group="group" @back="board=false" @services="servicePin=pin($event)" @incident="selected=$event"/>
+        :snapshot="snapshot" :initial-group="requested?'*':group" :monitor="monitor"
+        :key="requested?.id" :request="requested" @back="board=false;requested=null" @services="servicePin=pin($event)" @incident="selected=$event"/>
       <template v-else>
       <header>
         <h1>运维总览</h1>
         <div class="commands">
           <button :disabled="!!running" @click="board=true"><Boxes :size="15"/>关注服务</button>
+          <button v-if="monitor?.open" class="service-issues" :disabled="!!running"
+            @click="requested={open:true};board=true"><Bell :size="15"/>服务未恢复 {{monitor.open}}</button>
           <button title="打开定时巡检" @click="emit('watch',{groupId:group==='*'?undefined:group})"><AlarmClock :size="15"/>巡检计划</button>
           <button v-if="running" @click="cancel()"><Square :size="14"/>取消刷新</button>
           <button v-else class="primary" :disabled="!scope.length || snapshot.held" @click="refresh(scope)">
@@ -331,6 +341,7 @@ onBeforeUnmount(()=>{
   </section>
 </template>
 <style scoped>
+.service-issues{color:var(--danger)}
 .ops-home{flex:1;min-width:0;min-height:0;overflow:auto;container-type:inline-size;background:var(--surface);--secondary:color-mix(in srgb,var(--muted) 66%,var(--text))}
 .content{max-width:1250px;margin:auto;padding:22px clamp(14px,3.3cqw,32px) 36px;font-size:13px;overflow-wrap:anywhere}
 header,.commands,.tools,.tools label,.signal,.row-actions,.host-line,.health strong,.stage,.metrics,.sub{display:flex;align-items:center;gap:8px}

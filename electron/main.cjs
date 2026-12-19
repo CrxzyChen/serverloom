@@ -29,13 +29,13 @@ const { Scheduler } = require('./scheduler.cjs')
 const { createExecutor } = require('./scheduled-executor.cjs')
 let recoveryMode = false, leavingForRecovery = false
 let updates, scheduler, tray, quitting = false, quitReady = false
-let fileEditorDirty = false, fileJobs, inspections, inspectionWatch, serviceStatus
+let fileEditorDirty = false, fileJobs, inspections, inspectionWatch, serviceStatus, serviceWatch
 const { Migration } = require('./migration.cjs')
 let window, runtime, store, workbench, migration, attachments, copilot, migrationBusy = false, active = null, sending = false
 const threads = new Map()
 const connectionChecks = new Set()
 const updateOperations = new Set()
-const updateProtected = /^(support:export|backup:(enter|create)|collector:|service:(read|follow$|refresh-followed)|inspection:run|incident:(save|recheck)|watch:(save|enable|remove|run|read|silence|ack)|workbench:(open|input|list|stat|change|preview|save|transfer|bandwidth)|server:test|migration:|runtime:(start|login)|attachments:add)/
+const updateProtected = /^(support:export|backup:(enter|create)|collector:|service:(read|follow$|refresh-followed|watch)|inspection:run|incident:(save|recheck)|watch:(save|enable|remove|run|read|silence|ack)|workbench:(open|input|list|stat|change|preview|save|transfer|bandwidth)|server:test|migration:|runtime:(start|login)|attachments:add)/
 const dev = !app.isPackaged && process.env.SERVERS_DEV === '1'
 function windowState() { return { maximized: !!window?.isMaximized(), focused: !!window?.isFocused(), fullscreen: !!window?.isFullScreen() } }
 function confirmDiscardEdits(action) {
@@ -116,6 +116,7 @@ if (primaryInstance) app.whenReady().then(async () => {
       scheduler.suspendForUpdate()
       serviceStatus?.cancel()
       inspectionWatch.suspend('recovery')
+      serviceWatch?.suspend('recovery')
       try {
         await store.queue
         if (fileEditorDirty || fileJobs.busy || scheduler.current ||
@@ -125,6 +126,7 @@ if (primaryInstance) app.whenReady().then(async () => {
       } catch (e) {
         leavingForRecovery = false
         inspectionWatch.resume('recovery')
+        serviceWatch?.resume('recovery')
         await scheduler.resumeAfterUpdate()
         throw e
       }
@@ -154,13 +156,13 @@ if (primaryInstance) app.whenReady().then(async () => {
   const collector = new Collector(workbench, app.isPackaged ? join(process.resourcesPath, 'collector') : join(__dirname, '../resources/collector'), event => window?.webContents.send('runtime:event', event))
   inspections = new Inspections(store, collector, event => window?.webContents.send('runtime:event', event), { blocked: () => updates?.blockNew || quitting })
   const diagnostics = new Diagnostics(store, collector, inspections)
-  function openWatches(history = false, notification) {
+  function openWatches(history = false, notification, services = false) {
     if (quitting) return
     if (!window) createWindow()
     if (window.isMinimized()) window.restore()
     window.show()
     window.focus()
-    const send = () => window?.webContents.send('runtime:event', { method: 'watch/open', params: { history, notification } })
+    const send = () => window?.webContents.send('runtime:event', { method: services ? 'services/open' : 'watch/open', params: { history, notification } })
     if (window.webContents.isLoadingMainFrame()) window.webContents.once('did-finish-load', send)
     else send()
   }
@@ -189,6 +191,24 @@ if (primaryInstance) app.whenReady().then(async () => {
     () => quitting || leavingForRecovery || updates?.blockNew || inspectionWatch.holds.size > 0)
   const {ServiceFollows,pruneFollows}=require('./service-follows.cjs')
   serviceStatus.follows=new ServiceFollows(store,require('electron').safeStorage)
+  serviceWatch = new (require('./service-watch.cjs').ServiceWatch)(serviceStatus.follows, collector, {
+    online: () => net.isOnline(),
+    blocked: serviceStatus.blocked,
+    supported: Notification.isSupported(),
+    changed: params => {
+      window?.webContents.send('runtime:event', {method:'services/changed',params})
+      void updateTray()
+    },
+    notify: (events, batch, failed) => {
+      const alerts = events.filter(e => e === 'alert').length
+      const notice = new Notification({title:'NodeTern · 服务监控',
+        body:'新增异常 '+alerts+' 项 · 已恢复 '+(events.length-alerts)+' 项，点击查看关注服务'})
+      notice.once('click', () => openWatches(false, {batch}, true))
+      notice.once('failed', failed)
+      notice.show()
+    }
+  })
+  handle('service:watch', value => serviceWatch.change(value))
   handle('service:read', value => serviceStatus.read(value))
   handle('service:followed', () => serviceStatus.follows.list())
   handle('service:refresh-followed', value => serviceStatus.read(value,true))
@@ -198,7 +218,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   })
   handle('service:cancel', id => { if (typeof id === 'string') serviceStatus.cancel(id) })
   const scheduleApprovals = new ScheduleApprovals(event => { runtime.emit('event',event) })
-  store.beforeCommit = data => { pruneFollows(data); inspectionWatch.prepare(data) }
+  store.beforeCommit = data => { pruneFollows(data); serviceWatch.prepare(data); inspectionWatch.prepare(data) }
   store.onInventoryCommitted = (servers, data) => {
     scheduleApprovals.invalidate(data)
     fileJobs.inventoryChanged(servers)
@@ -207,8 +227,10 @@ if (primaryInstance) app.whenReady().then(async () => {
     serviceStatus.changed(servers)
     diagnostics.prune(servers)
     inspectionWatch.committed(data)
+    if (serviceWatch.ready) serviceWatch.committed(data)
   }
   await inspectionWatch.init()
+  await serviceWatch.init()
   handle('watch:snapshot', () => inspectionWatch.snapshot())
   const operations = new (require('./operations.cjs').Operations)(store, inspections, inspectionWatch, require('electron').safeStorage)
   handle('incident:timeline', key => operations.timeline(key))
@@ -240,12 +262,13 @@ if (primaryInstance) app.whenReady().then(async () => {
   powerMonitor.on('suspend', () => {
     serviceStatus.cancel()
     inspectionWatch.suspend('sleep')
+    serviceWatch.suspend('sleep')
     inspections.cancel(undefined, '电脑进入休眠，请唤醒后重新检查')
     inspections.latest.clear()
     diagnostics.reset()
     window?.webContents.send('runtime:event', { method: 'inspection/invalidated', params: {} })
   })
-  powerMonitor.on('resume', () => inspectionWatch.resume('sleep'))
+  powerMonitor.on('resume', () => { inspectionWatch.resume('sleep'); serviceWatch.resume('sleep') })
   handle('collector:evidence', view => diagnostics.single(view))
   handle('collector:incident-evidence',(seq, options)=>diagnostics.incident(seq, options))
   handle('collector:group-evidence', rows => diagnostics.group(rows))
@@ -318,7 +341,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   })
   handle('data:load', async () => {
     const {serviceFollows: privateFollows,...data} = await store.read()
-    return { ...data, inspectionWatch: inspectionWatch.snapshot(), servers: data.servers.map(forRenderer), runtime: { state: runtime.state, detail: runtime.detail || '', version: runtimeVersion }, window: windowState(), approvalSnapshot: approvalSnapshot() }
+    return { ...data, inspectionWatch: inspectionWatch.snapshot(), serviceWatch: serviceWatch.snapshot(), servers: data.servers.map(forRenderer), runtime: { state: runtime.state, detail: runtime.detail || '', version: runtimeVersion }, window: windowState(), approvalSnapshot: approvalSnapshot() }
   })
   handle('window:control', action => {
     if (!['minimize', 'toggleMaximize', 'close'].includes(action)) throw new Error('不支持的窗口操作')
@@ -516,8 +539,8 @@ if (primaryInstance) app.whenReady().then(async () => {
     fetch: (...args) => require('electron').net.fetch(...args),
     emit: params => window?.webContents.send('runtime:event', { method: 'updates/changed', params }),
     activity: () => ({ tasks: Number(!!scheduler.current || scheduler.draining || scheduler.ticking || !!active || sending), operations: updateOperations.size + connectionChecks.size + Number(migrationBusy), sessions: workbench.sessions.size, fileEditorDirty }),
-    suspend: () => { serviceStatus.cancel(); inspectionWatch.suspend('update'); inspections.cancel(undefined, '等待更新，巡检已停止'); return scheduler.suspendForUpdate() },
-    resume: () => { inspectionWatch.resume('update'); return scheduler.resumeAfterUpdate() },
+    suspend: () => { serviceStatus.cancel(); inspectionWatch.suspend('update'); serviceWatch.suspend('update'); inspections.cancel(undefined, '等待更新，巡检已停止'); return scheduler.suspendForUpdate() },
+    resume: () => { inspectionWatch.resume('update'); serviceWatch.resume('update'); return scheduler.resumeAfterUpdate() },
     confirm: async status => {
       const choice = await dialog.showMessageBox(window, { type: 'question', buttons: ['稍后', '完成后重启并更新'], defaultId: 0, cancelId: 0,
         message: '安装更新需要重启 NodeTern', detail: `等待当前任务与文件操作完成后重启。${status.sessions} 个 SSH / 文件连接将断开，排队任务将在重启后恢复。等待期间不接受新任务；可取消等待。` })
@@ -579,6 +602,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     }
     const current = snap.runs.find(r => r.id === snap.current)
     const { stats, running, offline, error } = inspectionWatch.snapshot()
+    const services = serviceWatch.snapshot()
     const state = snap.paused ? '已暂停' : error ? '保存失败' : offline ? '本机离线' :
       running.length ? '检查中' : stats.enabled + ' 个计划'
     const summary = ['定时巡检', state, stats.open + ' 项未恢复']
@@ -588,6 +612,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: '打开 NodeTern', click: () => { window?.show(); window?.focus() } },
       { label: summary.join(' · '), click: () => openWatches(stats.unread > 0) },
+      { label: '服务监控 · '+services.count+' 项启用 · '+services.open+' 项未恢复', click: () => openWatches(false, {}, true) },
       { label: current ? '当前任务：' + current.name : '当前没有运行任务', enabled: false },
       { label: snap.paused ? '恢复任务和巡检调度' : '暂停任务和巡检调度', click: () => scheduler.pause(!snap.paused) },
       { type: 'separator' },
@@ -647,6 +672,7 @@ app.on('before-quit', event => {
   if (fileEditorDirty && window && !window.isDestroyed() && !confirmDiscardEdits('退出')) return
   quitting=true
   inspectionWatch?.shutdown()
+  serviceWatch?.shutdown()
   inspections?.cancel()
   updates?.dispose()
   serviceStatus?.cancel();runtime?.stop();workbench?.closeAll();for(const controller of connectionChecks)controller.abort()

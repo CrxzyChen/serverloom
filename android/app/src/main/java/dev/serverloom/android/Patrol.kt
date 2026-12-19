@@ -150,7 +150,7 @@ internal object Patrol {
                 plans.filter { it.pausedForChange }.forEach { schedule(context, it, false) }
             }
         }
-        save()
+        ServiceMonitoring.writeInventory(context, next, save)
     }
 
     @Synchronized

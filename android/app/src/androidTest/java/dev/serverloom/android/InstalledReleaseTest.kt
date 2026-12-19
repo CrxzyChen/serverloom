@@ -384,6 +384,9 @@ class InstalledReleaseTest {
                     "services",
                     "followSave",
                     "followRead",
+                    "monitorSave",
+                    "monitorPause",
+                    "monitorRead",
                     "resume",
                     "resumeGroup",
                     "favoriteSave",
@@ -435,6 +438,30 @@ class InstalledReleaseTest {
                 tap("关注 jobs-worker")
                 find("取消关注 jobs-worker")
                 tap("关闭服务状态")
+                return
+            }
+            if (mode in setOf("monitorSave", "monitorPause", "monitorRead")) {
+                tap("关注服务")
+                find("待核对 1")
+                tap("变化记录 jobs-worker edge-01")
+                if (mode == "monitorSave") {
+                    // A Beta.7 follow must not grant permission to check in the background.
+                    tap("开启监控")
+                    find("开启后台监控")
+                    tap("仅记录")
+                    find("监控中 1")
+                    find("异常待确认 1/2")
+                } else if (mode == "monitorPause") {
+                    find("监控中 1")
+                    find("异常待确认 1/2")
+                    tap("暂停监控")
+                    find("继续监控")
+                } else {
+                    find("监控中 0")
+                    find("继续监控")
+                    find("已暂停，保留原监控记录。")
+                }
+                tap("关闭关注服务")
                 return
             }
             if (mode == "followRead") {

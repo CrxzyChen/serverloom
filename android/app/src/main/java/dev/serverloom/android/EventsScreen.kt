@@ -85,6 +85,17 @@ internal fun EventsScreen(vm: LoomModel) {
         IconButton({ vm.navigate(Page.Pair) }) { Icon(Icons.Outlined.PhonelinkSetup, "通知配对") }
     }
     if (a.syncing) LinearProgressIndicator(Modifier.fillMaxWidth())
+    val follows = vm.services.follows
+    if (follows.book.rows.any { it.watch != null }) {
+        TextButton({
+            vm.navigate(Page.Fleet)
+            follows.noticeBatch = if (follows.book.openWatches > 0) "open" else "monitors"
+        }, modifier = Modifier.fillMaxWidth()) {
+            Text("服务监控 · ${follows.book.activeWatches.size} 项启用 · ${follows.book.openWatches} 项未恢复",
+                color = if (follows.book.openWatches > 0) Bad else Accent)
+            Icon(Icons.Outlined.ChevronRight, null)
+        }
+    }
     if (!a.hasPair && local.plans.isEmpty() && local.events.isEmpty()) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             EmptyState(

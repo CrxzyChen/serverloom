@@ -1,7 +1,7 @@
 {
   "name": "serverloom",
   "productName": "NodeTern",
-  "version": "0.11.0-beta.7",
+  "version": "0.11.0-beta.8",
   "description": "AI-assisted desktop server operations with SSH, SFTP and local scheduling",
   "private": true,
   "main": "electron/main.cjs",

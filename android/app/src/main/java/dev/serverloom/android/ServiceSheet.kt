@@ -293,7 +293,7 @@ private fun ServiceLine(row: ServiceRow, value: String?, fresh: Boolean, showId:
 internal fun UnfollowDialog(entry: ServiceFollow, dismiss: () -> Unit, confirm: () -> Unit) {
     AlertDialog(onDismissRequest = dismiss,
         title = { Text("取消关注") },
-        text = { Text("同时清除 " + entry.name + " 的本机变化记录。") },
+        text = { Text("将停止监控并清除 " + entry.name + " 的本机变化和告警记录。") },
         confirmButton = { TextButton(confirm) { Text("确认取消关注") } },
         dismissButton = { TextButton(dismiss) { Text("保留") } })
 }

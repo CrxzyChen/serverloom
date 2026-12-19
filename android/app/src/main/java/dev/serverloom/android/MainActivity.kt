@@ -118,7 +118,7 @@ class MainActivity : FragmentActivity() {
                     }
                 },
             )
-        notifyOpen.value = intent.takeIf { it.action == "dev.serverloom.OPEN_EVENTS" }
+        notifyOpen.value = intent.takeIf { it.action in setOf("dev.serverloom.OPEN_EVENTS", OPEN_SERVICES) }
         setContent {
             MaterialTheme(colorScheme = palette) {
                 Surface(modifier = Modifier.fillMaxSize(), color = CanvasColor) {
@@ -128,7 +128,13 @@ class MainActivity : FragmentActivity() {
                         if (request != null && vm.ready && !vm.locked) {
                             if (vm.files.change != null || vm.files.busy || vm.files.transferPlan != null || vm.writing ||
                                 vm.page == Page.Edit || vm.page == Page.Import || vm.page == Page.Assistant) {
-                                vm.notice = "有新的巡检通知。请先完成当前操作，再打开告警。"
+                                vm.notice = "有新的监控通知。请先完成当前操作，再打开告警。"
+                            } else if (request.action == OPEN_SERVICES) {
+                                val batch = request.getStringExtra("batch").orEmpty()
+                                if (batch.matches(Regex("[a-f0-9-]{36}"))) {
+                                    vm.navigate(Page.Fleet)
+                                    vm.services.follows.noticeBatch = batch
+                                }
                             } else {
                                 vm.alerts.focusNotice(
                                     request.getStringExtra("batch").orEmpty(),
@@ -175,7 +181,7 @@ class MainActivity : FragmentActivity() {
         super.onNewIntent(intent)
         // Keep the original task identity. A notification is a one-shot
         // navigation request, not a new launcher intent to replay on rotation.
-        if (intent.action == "dev.serverloom.OPEN_EVENTS") notifyOpen.value = intent
+        if (intent.action in setOf("dev.serverloom.OPEN_EVENTS", OPEN_SERVICES)) notifyOpen.value = intent
     }
 
     override fun onStart() {

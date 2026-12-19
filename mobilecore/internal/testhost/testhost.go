@@ -40,6 +40,7 @@ type Host struct {
 	Commands     atomic.Int32
 	ServiceReads atomic.Int32
 	dockerReads  atomic.Int32
+	serviceCycle atomic.Int32
 	cycle        atomic.Int32
 	writable     sftp.Handlers
 	query        func([]byte) ([]byte, error)

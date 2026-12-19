@@ -68,6 +68,8 @@ function historicalState(snapshot, at) {
   const data = structuredClone(snapshot)
   data.schemaVersion = currentFormat
   data.scheduler = { paused: true }
+  // A backup never grants unattended access to an old service selection.
+  for (const group of data.serviceFollows || []) group.restored = true
   for (const run of data.runs || []) if (['running','queued','waiting'].includes(run.status)) {
     Object.assign(run, { status: 'interrupted', endedAt: at, error: '从历史备份恢复，结果待核对。任务不会自动执行。' })
   }

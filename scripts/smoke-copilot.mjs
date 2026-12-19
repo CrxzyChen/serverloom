@@ -3,7 +3,9 @@ import {resolve,join} from 'node:path'
 import {mkdir,mkdtemp,writeFile} from 'node:fs/promises'
 import assert from 'node:assert/strict'
 await mkdir('artifacts',{recursive:true});const data=await mkdtemp(resolve('artifacts/copilot-ui-')),file=join(data,'error.log');await writeFile(file,'fixture log 5831')
-const app=await electron.launch({args:['.'],env:{...process.env,SERVERS_TEST_DATA:data,SERVERS_DEV:'0'}})
+// Windows ignores size changes while minimized. Keep the test window
+// hidden so the 150% zoom check always uses the intended compact viewport.
+const app=await electron.launch({args:['.', '--hidden'],env:{...process.env,SERVERS_TEST_DATA:data,SERVERS_DEV:'0'}})
 try{const page=await app.firstWindow(),errors=[];page.setDefaultTimeout(15000);page.on('pageerror',e=>errors.push(e.message));await page.getByRole('heading',{name:'选择服务器，开始工作。'}).waitFor();await page.waitForFunction(()=>document.querySelector('[aria-label="选择工作模式"]')?.disabled===false)
  const catalog=await page.evaluate(()=>window.servers.catalog());assert.ok(catalog.models.length>1)
  const defaultModel = catalog.models.find(model => model.isDefault) || catalog.models[0]
@@ -127,6 +129,23 @@ try{const page=await app.firstWindow(),errors=[];page.setDefaultTimeout(15000);p
  await compactMenu.getByRole('menuitemradio', {name:/^标准权限/}).click()
  await openPermissions('标准权限')
  await page.keyboard.press('Escape')
- await app.evaluate(({BrowserWindow})=>{const w=BrowserWindow.getAllWindows()[0];w.setSize(960,720);w.webContents.setZoomFactor(1.5)});await page.waitForFunction(()=>getComputedStyle(document.querySelector('.quota-summary')).display==='none');assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false);assert.equal(await page.getByLabel('查看套餐余量').locator('.quota-summary').isVisible(),false);if(await page.locator('.asset-panel').isVisible())await page.getByLabel('切换侧边栏',{exact:true}).click();await page.locator('.asset-panel').waitFor({state:'hidden'});await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));await page.waitForFunction(()=>{const r=document.querySelector('.send-button').getBoundingClientRect();return r.bottom<=innerHeight&&r.right<=innerWidth});const zoom=await app.evaluate(async({BrowserWindow})=>(await BrowserWindow.getAllWindows()[0].webContents.capturePage()).toDataURL());await writeFile(join(data, 'copilot-zoom.png'),Buffer.from(zoom.split(',')[1],'base64'))
+ await app.evaluate(({BrowserWindow})=>{
+   const w=BrowserWindow.getAllWindows()[0]
+   w.setContentSize(960,720)
+   w.webContents.setZoomFactor(1.5)
+ })
+ await page.waitForFunction(()=>Math.abs(innerWidth-640)<=1 && Math.abs(innerHeight-480)<=1)
+ await page.waitForFunction(()=>getComputedStyle(document.querySelector('.quota-summary')).display==='none')
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>innerWidth),false)
+ assert.equal(await page.getByLabel('查看套餐余量').locator('.quota-summary').isVisible(),false)
+ if(await page.locator('.asset-panel').isVisible())await page.getByLabel('切换侧边栏',{exact:true}).click()
+ await page.locator('.asset-panel').waitFor({state:'hidden'})
+ await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
+ await page.waitForFunction(()=>{
+   const r=document.querySelector('.send-button').getBoundingClientRect()
+   return r.bottom<=innerHeight&&r.right<=innerWidth
+ })
+ const zoom=await app.evaluate(async({BrowserWindow})=>(await BrowserWindow.getAllWindows()[0].webContents.capturePage()).toDataURL())
+ await writeFile(join(data, 'copilot-zoom.png'),Buffer.from(zoom.split(',')[1],'base64'))
  assert.deepEqual(errors,[]);console.log('PASS blocked send during restore, timeout and retry, rejected draft recovery, model/effort/mode menus, permission persistence and session isolation, attachment select/drop/paste/preview/reload, native event rendering, quota statusbar and compact permission selection')
 }catch(e){const page=await app.firstWindow();console.log((await page.locator('body').innerText()).slice(-5000));await page.screenshot({path:join(data, 'copilot-failure.png')});throw e}finally{await app.close()}

@@ -169,8 +169,39 @@ class ServiceWorkflowTest {
         compose.onNodeWithText("刷新 · 0 台").assertIsNotEnabled()
         compose.onNodeWithText("全部 3").performClick()
         compose.onNodeWithContentDescription("变化记录 jobs-worker edge-01").performClick()
-        compose.onNodeWithText("开始关注 · 异常退出").assertIsDisplayed()
+        compose.onNodeWithText("开始关注 · 异常退出").performScrollTo().assertIsDisplayed()
         snap("following")
+        // Use a real periodic work request. The first failed sample remains
+        // unconfirmed. Foreground refresh and process-local reads cannot open it.
+        fun monitored() = follows.book.rows.single { it.name == "jobs-worker" }.watch
+        if (monitored()?.enabled == true) {
+            compose.onNodeWithText("暂停监控").performScrollTo().performClick()
+            waitFor { !follows.saving && monitored()?.enabled == false }
+        }
+        val enable = if (monitored() == null) "开启监控" else "继续监控"
+        compose.onNodeWithText(enable).performScrollTo().performClick()
+        compose.onNodeWithText("开启后台监控").assertIsDisplayed()
+        snap("monitor-consent")
+        compose.onNodeWithText("取消").performClick()
+        assertTrue(follows.book.activeWatches.isEmpty())
+        compose.onNodeWithText(enable).performScrollTo().performClick()
+        compose.onNodeWithText("仅记录").performClick()
+        waitFor { !follows.saving && monitored()?.enabled == true && (monitored()?.pendingAt ?: 0) > 0 }
+        val prior = monitored()
+        assertFalse(prior!!.notify)
+        assertTrue(prior.events.isEmpty())
+        compose.onNodeWithText("异常待确认 1/2").performScrollTo().assertIsDisplayed()
+        snap("monitor-pending")
+        compose.onNodeWithText("刷新 · 2 台").performClick()
+        waitFor { !follows.running && follows.live.size == 2 }
+        assertEquals(prior, monitored())
+        compose.onNodeWithText("开启通知").performScrollTo().performClick()
+        waitFor { !follows.saving && monitored()?.notify == true }
+        compose.onNodeWithText("暂停监控").performScrollTo().performClick()
+        waitFor { !follows.saving && monitored()?.enabled == false }
+        assertEquals(0L, monitored()!!.pendingAt)
+        assertTrue(ServiceMonitoring.read(vm.app).activeWatches.isEmpty())
+        compose.onNodeWithText("继续监控").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("取消关注").performScrollTo().performClick()
         compose.onNodeWithText("保留").performClick()
         assertEquals(3, follows.book.rows.size)

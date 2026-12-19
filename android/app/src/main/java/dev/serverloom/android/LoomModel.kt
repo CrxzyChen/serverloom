@@ -173,7 +173,10 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
                 ready = true
                 services.follows.load()
                 alerts.refresh()
-                withContext(Dispatchers.IO) { runCatching { Patrol.reconcile(app) } }
+                withContext(Dispatchers.IO) {
+                    runCatching { Patrol.reconcile(app) }
+                    runCatching { ServiceMonitoring.reconcile(app) }
+                }
             } catch (_: Exception) {
                 storageError = "无法解密或读取台账。已停用写入，原文件已保留。"
             }

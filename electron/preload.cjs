@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('servers', {
   readWatchEvents: seq => ipcRenderer.invoke('watch:read', seq),
   incidentTimeline: key => ipcRenderer.invoke('incident:timeline', key),
   serviceStatus: value => ipcRenderer.invoke('service:read', value),
+  watchService: value => ipcRenderer.invoke('service:watch', value),
   followedServices: () => ipcRenderer.invoke('service:followed'),
   refreshFollowed: value => ipcRenderer.invoke('service:refresh-followed', value),
   followService: value => ipcRenderer.invoke('service:follow', value),

@@ -56,7 +56,11 @@ internal fun FleetScreen(vm: LoomModel) {
     val hosts = vm.inventory.hosts
     val groups = hosts.map { it.group }.distinct().sorted()
     compare?.let { snapshots -> FleetReview(vm, snapshots) { compare = null } }
-    if (following) ServiceBoard(vm, now) { following = false }
+    val follows = vm.services.follows
+    LaunchedEffect(follows.noticeBatch) {
+        if (follows.noticeBatch.isNotEmpty()) following = true
+    }
+    if (following) ServiceBoard(vm, now) { following = false; follows.noticeBatch = "" }
     Row(
         Modifier.fillMaxWidth().padding(start = 17.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -215,6 +219,8 @@ internal fun FleetScreen(vm: LoomModel) {
         )
         AssistChip({ following = true }, { Text("关注服务") }, enabled = !vm.groupRunning,
             leadingIcon = { Icon(Icons.Outlined.Dns, null, Modifier.size(17.dp)) })
+        if (follows.book.openWatches > 0) AssistChip({ follows.noticeBatch = "open" },
+            { Text("服务未恢复 ${follows.book.openWatches}", color = Bad) }, enabled = !vm.groupRunning)
         groups.forEach { g ->
             FilterChip(g == vm.group, {
                 if (vm.groupRunning) vm.stopGroup()

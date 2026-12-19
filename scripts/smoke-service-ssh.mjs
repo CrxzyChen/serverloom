@@ -7,10 +7,15 @@ import { mkdir, mkdtemp, readFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
+import { setTimeout as delay } from 'node:timers/promises'
 import { _electron as electron } from 'playwright'
 
-const [build, output = 'artifacts'] = process.argv.slice(2)
+const [build, output = 'artifacts', ...options] = process.argv.slice(2)
 if (!build) throw Error('Expected an unpacked NodeTern executable')
+const from = options.indexOf('--from-beta7')
+const previous = from < 0 ? undefined : options[from + 1]
+if (from >= 0 && (!previous || previous.startsWith('--') || resolve(previous) === resolve(build)))
+  throw Error('Supply the separate trusted Beta.7 executable after --from-beta7')
 const root = fileURLToPath(new URL('..', import.meta.url))
 const { version } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'))
 const env = { ...process.env }
@@ -37,16 +42,16 @@ try {
       .then(([line]) => assert.match(line, /^Loopback fixture ready /)),
     exited.then(() => { throw Error('Loopback fixture did not start') })
   ])
-  const launch = () => electron.launch({
-    executablePath: resolve(build), env,
+  const launch = executable => electron.launch({
+    executablePath: resolve(executable), env,
     args: ['--hidden', '--user-data-dir=' + profile, '--force-device-scale-factor=1']
   })
-  app = await launch()
+  app = await launch(previous || build)
   const installed = await app.evaluate(({ app }) => ({
     data: app.getPath('userData'), version: app.getVersion()
   }))
   assert.equal(resolve(installed.data), profile)
-  assert.equal(installed.version, version)
+  assert.equal(installed.version, previous ? '0.11.0-beta.7' : version)
   const page = await app.firstWindow()
   page.setDefaultTimeout(15_000)
   await page.locator('.brand-logo').waitFor()
@@ -110,13 +115,23 @@ try {
     assert.doesNotMatch(text, /queue@512\.service/)
   })
   assert.doesNotMatch(await readFile(join(profile,'servers.json'),'utf8'), /edge-api|sync-worker|private-fixture/)
+  const selections = await page.evaluate(() => window.servers.followedServices())
+  const history = rows => rows.map(({uid,id,kind,history}) => ({uid,id,kind,history}))
+    .sort((a,b) => a.uid.localeCompare(b.uid))
+  assert.equal(selections.rows.length, 3)
   await app.close()
-  app = await launch()
+  app = await launch(build)
+  assert.deepEqual(await app.evaluate(({ app }) => [app.getPath('userData'), app.getVersion()]), [profile, version])
   const resumed = await app.firstWindow()
   resumed.setDefaultTimeout(20_000)
   await resumed.locator('.ops-home').getByRole('button',{name:'关注服务',exact:true}).click()
   const board = resumed.locator('.service-board')
   await board.getByRole('button',{name:'待核对 3',exact:true}).waitFor()
+  await board.getByRole('button',{name:'监控中 0',exact:true}).waitFor()
+  const restored = await resumed.evaluate(() => window.servers.followedServices())
+  assert.deepEqual(history(restored.rows), history(selections.rows))
+  assert.ok(restored.rows.every(row => !row.watch), 'Following a service must not grant background access')
+  if (previous) console.log('PASS Beta.7 encrypted selections and histories, all monitors remain off after upgrade')
   await board.getByRole('button',{name:'刷新关注 · 2 台',exact:true}).click()
   await board.getByText('已查询 2 台',{exact:true}).waitFor()
   const result = await resumed.evaluate(() => window.servers.followedServices())
@@ -126,6 +141,57 @@ try {
   assert.equal(result.rows.find(r=>r.name==='edge-api').history.some(e=>e.text.includes('→')),true)
   assert.equal(new Set(result.rows.map(r=>r.key)).size,2)
   console.log('PASS', version, 'packaged SSH, encrypted selections after restart, 2-host refresh, permissions, skew, missing Docker and 520 units')
+  if (options.includes('--period')) {
+    // A fresh fixture user returns three failed checks followed by sustained
+    // health. The foreground read below consumes the first failure. No time
+    // jumps or manual ticks. The installed scheduler owns all later checks.
+    const uid = await resumed.evaluate(async()=>{
+      const api=window.servers
+      const previous=(await api.load()).servers.find(s=>s.user==='demo')
+      if(previous.host!=='127.0.0.1') throw Error('Expected local fixture')
+      const host=await api.saveServer({...previous,user:'service-cycle'})
+      const requestId=crypto.randomUUID()
+      const reading=await api.serviceStatus({...host,requestId})
+      const item=reading.docker.items.find(r=>r.name==='edge-api')
+      if(item.health!=='unhealthy') throw Error('Expected simulated failure')
+      const selected=await api.followService({...host,requestId,kind:'docker',serviceId:item.id})
+      const row=selected.rows.find(r=>r.name==='edge-api')
+      if(!row || row.watch) throw Error('A new follow must not inherit monitoring')
+      await api.watchService({...host,uid:row.uid,revision:'',mode:'silent'})
+      return row.uid
+    })
+    const state = () => resumed.evaluate(async uid=>(await window.servers.followedServices())
+      .rows.find(r=>r.uid===uid).watch,uid)
+    const times=[]
+    for(let i=0;i<4;i++){
+      const start=Date.now()
+      const before=times.at(-1) || 0
+      let watch
+      do {
+        if(Date.now()-start>(i?23*60_000:60_000)) throw Error('Periodic check missed')
+        await delay(i?4000:350)
+        watch=await state()
+      } while(watch.checkedAt<=before)
+      times.push(watch.checkedAt)
+      if(i) assert.ok(watch.checkedAt-before>=900)
+      assert.equal(watch.events.length,[0,1,1,2][i])
+      assert.equal(watch.status,i<2?'健康检查失败':'运行正常')
+      assert.equal(!!watch.since,i===1 || i===2)
+      assert.ok(watch.events.every(e=>e.delivery==='muted' && !e.batch))
+      console.log('Background check',i+1,watch.checkedAt,'alerts and recoveries',watch.events.length)
+    }
+    const {events,revision}=await state()
+    assert.equal(events[0].kind,'recovery')
+    assert.equal(events[0].since,events[1].at)
+    await resumed.evaluate(async ({uid,revision})=>{
+      const api=window.servers
+      const host=(await api.load()).servers.find(s=>s.user==='service-cycle')
+      await api.watchService({...host,uid,revision,mode:'pause'})
+    },{uid,revision})
+    assert.equal((await state()).enabled,false)
+    assert.doesNotMatch(await readFile(join(profile,'servers.json'),'utf8'),/edge-api|健康检查失败|服务恢复/)
+    console.log('PASS packaged real service scheduler, hidden window, observed seconds',times.at(-1)-times[0])
+  }
 } finally {
   try { await app?.close() } finally {
     lines.close()

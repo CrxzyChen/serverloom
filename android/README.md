@@ -1,8 +1,8 @@
 # NodeTern 巡燕 · Android 工程
 
-桌面启动名称由系统语言决定。中文显示「巡燕」，其他语言显示「NodeTern」。构建 108 沿用 `dev.serverloom.android` 及原签名库。修改图标请在仓库根目录执行 `npm run brand:render`，参见[图标规范](../docs/brand.md)。
+桌面启动名称由系统语言决定。中文显示「巡燕」，其他语言显示「NodeTern」。构建 109 沿用 `dev.serverloom.android` 及原签名库。修改图标请在仓库根目录执行 `npm run brand:render`，参见[图标规范](../docs/brand.md)。
 
-[Beta.7 候选版指南](../docs/android-beta.7.md)介绍按主机关注、变化记录、Docker 与 systemd 服务状态、运维总览、处理备注、只读复查、版本检查、安装包核对、手机直连、AI 诊断、定时巡检、文件编辑和桌面告警配对。[路线图](../docs/roadmap.md)列出与 Windows 版的能力对照，[初版方案](../docs/android.md)保留立项记录。
+[Beta.8 候选版指南](../docs/android-beta.8.md)介绍按主机关注、后台服务监控、异常与恢复通知、变化记录、Docker 与 systemd 服务状态、运维总览、处理备注、只读复查、版本检查、安装包核对、手机直连、AI 诊断、定时巡检、文件编辑和桌面告警配对。[路线图](../docs/roadmap.md)列出与 Windows 版的能力对照，[初版方案](../docs/android.md)保留立项记录。
 
 ## 项目布局
 
@@ -31,6 +31,10 @@
 ## 运维总览与告警处理
 
 `FleetStatus.kt` 按当前连接版本合并最近检查和各计划的未恢复事件。收藏绑定同一版本。状态计数按主机去重，规则与阈值仍归属各自的计划。`IncidentHandling.kt` 按计划、目标、规则、来源及触发标识关联事件。旧数据沿用原来源和触发时间。处理记录保存在设备的加密巡检台账中。后台计划负责确认恢复，手动复查只取一次采集器状态，不改变计划计数。
+
+`ServiceMonitoring.kt` 以独立的 WorkManager 唯一周期任务检查已启用的关注项，周期约 15 分钟，要求网络已连接。主机按最早检查时间排序，最多并发三台。同一连接本轮只读查询已选来源。任务参数中不保存身份、主机或服务。连接或授权变化时取消旧任务，提交前核对连接与监控版本。前台保存关注列表时，保留最新的后台状态。
+
+`ServiceWatch.kt` 和桌面版共用 [判定样本](app/src/test/resources/service-watch.json)。旧星标默认关闭监控。每项独立选择通知或仅记录，按同一连接和批次发送数量摘要，不参与电脑转发告警的合并。详见[监控规则](../docs/beta.8.md)。
 
 ## 手动更新
 
@@ -64,8 +68,8 @@ $work = node scripts/build-space.mjs plan android
 $work = node scripts/build-space.mjs plan android
 & ./scripts/build-android.ps1 -WorkDir $work -Sign
 $cert = '196dfedc447d2b6c3749683e9b3ff096242f1cfb0bcf7f5eaa21ebabe9c5f0ac'
-& ./scripts/check-android.ps1 -Apk "$work/packages/NodeTern-Android-0.1.0-beta.7.apk" -ExpectedCertificate $cert -ExpectedVersion 0.1.0-beta.7 -ExpectedVersionCode 108 -RequireCertBasename
-& ./scripts/check-android.ps1 -Apk "$work/packages/NodeTern-Android-0.1.0-beta.7-arm64.apk" -ExpectedCertificate $cert -ExpectedVersion 0.1.0-beta.7 -ExpectedVersionCode 108 -RequireCertBasename -Arm64Only
+& ./scripts/check-android.ps1 -Apk "$work/packages/NodeTern-Android-0.1.0-beta.8.apk" -ExpectedCertificate $cert -ExpectedVersion 0.1.0-beta.8 -ExpectedVersionCode 109 -RequireCertBasename
+& ./scripts/check-android.ps1 -Apk "$work/packages/NodeTern-Android-0.1.0-beta.8-arm64.apk" -ExpectedCertificate $cert -ExpectedVersion 0.1.0-beta.8 -ExpectedVersionCode 109 -RequireCertBasename -Arm64Only
 & ./scripts/package-android.ps1 -Packages "$work/packages" -OutputDirectory "$work/delivery" -ExpectedCertificate $cert
 ```
 
@@ -126,9 +130,10 @@ $runner = 'dev.serverloom.android.debug.test/androidx.test.runner.AndroidJUnitRu
 & $adb -s $serial shell am instrument -w -e class 'dev.serverloom.android.CodexCoreTest,dev.serverloom.android.AssistantWorkflowTest' -e loomFixture yes $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.FileWorkflowTest -e loomFixture yes $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.ServiceWorkflowTest -e loomFixture yes $runner
+& $adb -s $serial shell am instrument -w -e class dev.serverloom.android.ServiceNotificationTest -e loomFixture yes $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.PatrolWorkflowTest -e loomFixture yes $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.PatrolWorkflowTest -e loomHistory yes $runner
-& $adb -s $serial install "$work/packages/NodeTern-Android-0.1.0-beta.7.apk"
+& $adb -s $serial install "$work/packages/NodeTern-Android-0.1.0-beta.8.apk"
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease fresh $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease brand $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease assistant $runner
@@ -136,21 +141,23 @@ $runner = 'dev.serverloom.android.debug.test/androidx.test.runner.AndroidJUnitRu
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease services $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease draftSave $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease favoriteSave $runner
-& $adb -s $serial install -r "$work/packages/NodeTern-Android-0.1.0-beta.7.apk"
+& $adb -s $serial install -r "$work/packages/NodeTern-Android-0.1.0-beta.8.apk"
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease draftRead $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease favoriteRead $runner
 ```
 
-4. 分组检查每次输出末尾的 `OK` 和实际执行的用例。仪器测试需显式开关，漏掉参数时可能跳过。Core 测试使用真实原生进程、回环模型服务和虚构的测试凭据。`assistant` 验证成品的 Core 版本和登录入口。`direct` 通过系统选择器打开刚生成的测试包，检查签名版真实入口。`resume` 仅用于同一合成台账与同一模拟服务的后续回归。升级测试用独立空模拟器，先安装同签名 Beta.6，运行 `seed` 生成本地测试身份，再用 `adb install -r` 覆盖安装并运行 `upgrade`。
-5. `draftSave` 在签名版编辑区加密保存一段合成文本。`favoriteSave` 收藏测试主机，并在收藏范围内核对磁盘读数。上面的命令会在同版本重装后用 `draftRead` 和 `favoriteRead` 核对两项记录。跨版本测试在另一台空模拟器先安装原签名 Beta.6 构建 107，运行 `direct`、`draftSave`、`favoriteSave`，再用 `adb install -r` 覆盖到构建 108。运行 `draftRead` 在新进程中恢复并核对正文，运行 `favoriteRead` 核对收藏，运行 `resume` 检查原连接，再用 `services` 从详情打开容器与系统服务列表。全程使用回环样本。升级后仍只有测试身份时，可用 `afterUpgrade` 导入样本，按分组回归。已有这组样本时可运行 `resumeGroup`，跳过导入。两台从未授权的 API 37 专用模拟器完成 `direct` 后，分别以 `deny`、`lan` 运行局域网拒绝和允许用例，两者均测试拒绝系统通知。
+4. 分组检查每次输出末尾的 `OK` 和实际执行的用例。仪器测试需显式开关，漏掉参数时可能跳过。Core 测试使用真实原生进程、回环模型服务和虚构的测试凭据。`assistant` 验证成品的 Core 版本和登录入口。`direct` 通过系统选择器打开刚生成的测试包，检查签名版真实入口。`resume` 仅用于同一合成台账与同一模拟服务的后续回归。升级测试用独立空模拟器，先安装同签名 Beta.7，运行 `seed` 生成本地测试身份，再用 `adb install -r` 覆盖安装并运行 `upgrade`。
+5. `draftSave` 在签名版编辑区加密保存一段合成文本。`favoriteSave` 收藏测试主机，并在收藏范围内核对磁盘读数。上面的命令会在同版本重装后用 `draftRead` 和 `favoriteRead` 核对两项记录。跨版本测试在另一台空模拟器先安装原签名 Beta.7 构建 108，运行 `direct`、`draftSave`、`favoriteSave`、`followSave`，再用 `adb install -r` 覆盖到构建 109。运行 `draftRead` 在新进程中恢复并核对正文，运行 `favoriteRead` 核对收藏，运行 `resume` 检查原连接，再用 `services` 从详情打开容器与系统服务列表。全程使用回环样本。升级后仍只有测试身份时，可用 `afterUpgrade` 导入样本，按分组回归。已有这组样本时可运行 `resumeGroup`，跳过导入。两台从未授权的 API 37 专用模拟器完成 `direct` 后，分别以 `deny`、`lan` 运行局域网拒绝和允许用例，两者均测试拒绝系统通知。
 
-在 Beta.7 签名包里，可先运行 `followSave` 为测试容器加星，再对隔离模拟器中的签名包结束进程，运行 `followRead` 核对旧状态、手动刷新与历史条目。`ServiceWorkflowTest` 另会核对跨主机、同名服务、停止查询与确认取消。
+升级后按顺序分别运行 `followRead`、`monitorSave`、`monitorPause`、`monitorRead`。两次测试间只在专用模拟器对 `dev.serverloom.android` 执行 `am force-stop`。检查星标和旧读数、升级后默认关闭监控、仅记录模式下首次异常待确认、重启后启用与暂停状态。全新签名版先用 `direct` 导入，再用 `followSave` 新增星标。
 
-6. 在已运行 `UpdateWorkflowTest` 的空白模拟器中验证签名版的系统选择器。下例的 `$prior` 为原签名 Beta.6 通用 APK 的绝对路径。若要实测升级前的文件核对，在 API 29 上先安装旧版。将下例的通用 APK 推送到 `sameApk.apk` 后，先运行以下检查，再安装新版。测试从模拟器中查询旧版的公开身份，使用本地发布样本核对新版 APK、无摘要和错误摘要三个分支。
+`ServiceWorkflowTest` 验证跨主机关注、手动查询、启停确认、仅记录和异常对照。随后运行 `ServiceNotificationTest`，用两台测试主机上同名的 systemd 服务预置第一次异常，再查询确认，核对系统通知内容、点击后的批次、过期前台保存和写入失败的处理。两个测试需要调试包的合成主机列表。
+
+6. 在已运行 `UpdateWorkflowTest` 的空白模拟器中验证签名版的系统选择器。下例的 `$prior` 为原签名 Beta.7 通用 APK 的绝对路径。若要实测升级前的文件核对，在 API 29 上先安装旧版。将下例的通用 APK 推送到 `sameApk.apk` 后，先运行以下检查，再安装新版。测试从模拟器中查询旧版的公开身份，使用本地发布样本核对新版 APK、无摘要和错误摘要三个分支。
 
 ```powershell
 $files = '/sdcard/Android/data/dev.serverloom.android.debug/files'
-$apk = "$work/packages/NodeTern-Android-0.1.0-beta.7.apk"
+$apk = "$work/packages/NodeTern-Android-0.1.0-beta.8.apk"
 & $adb -s $serial push $apk "$files/sameApk.apk"
 $sha = (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash.ToLowerInvariant()
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.SignedUpdateTest -e loomCandidateSHA256 $sha $runner
@@ -160,8 +167,8 @@ $sha = (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash.ToLowerInvariant(
 
 ```powershell
 $files = '/sdcard/Android/data/dev.serverloom.android.debug/files'
-& $adb -s $serial push "$work/packages/NodeTern-Android-0.1.0-beta.7.apk" "$files/sameApk.apk"
-& $adb -s $serial push "$work/packages/NodeTern-Android-0.1.0-beta.7-arm64.apk" "$files/armApk.apk"
+& $adb -s $serial push "$work/packages/NodeTern-Android-0.1.0-beta.8.apk" "$files/sameApk.apk"
+& $adb -s $serial push "$work/packages/NodeTern-Android-0.1.0-beta.8-arm64.apk" "$files/armApk.apk"
 & $adb -s $serial push $prior "$files/oldApk.apk"
 foreach ($mode in 'sameApk','oldApk','armApk','debugApk') {
     & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease $mode $runner
@@ -170,7 +177,19 @@ foreach ($mode in 'sameApk','oldApk','armApk','debugApk') {
 
 7. 测试完在前两个窗口用 Ctrl+C 结束本次服务，逐个移除专用模拟器的 `tcp:34227` 和 `tcp:34228` 反向端口映射。请勿在真实设备安装这些调试测试包。
 
-### 真实后台周期
+### 服务监控的真实后台周期
+
+使用一台未导入台账的专用模拟器。按上文第 1 步准备一份刚启动的回环服务和与之匹配的 `isolated.servers`，按第 3 步安装调试和仪器测试 APK。只需映射 34227，不使用转发器。确认 `$serial` 对应专用模拟器后执行以下命令。
+
+```powershell
+& $adb -s $serial emu avd name
+& $adb -s $serial reverse tcp:34227 tcp:34227
+& $adb -s $serial shell am instrument -w -r -e class dev.serverloom.android.ServicePeriodTest -e loomServicePeriod yes $runner
+```
+
+任务通过专用合成账号 `service-cycle` 连续读到三次异常、两次正常。约一小时内等待五次 WorkManager 回调，检查累计事件数依次为 0、1、1、1、2，以及通知内容、对应异常时间和任务唯一性。测试进程保持运行，不强制调度或修改时钟。重新验证需用新建样本服务和另一台空白模拟器。
+
+### 资源巡检的真实后台周期
 
 使用另一台空白测试模拟器和新的样本服务。先在独立窗口启动以下回环进程，保持运行。样本文件必须位于仪器测试的 assets 目录。
 
