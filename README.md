@@ -4,19 +4,21 @@
 
 **Manage servers, work over SSH and SFTP, and investigate alerts on Windows and Android.**
 
-[Download Beta.9 for Windows and Android / 下载 Windows 和 Android 公测版](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.9)
+[Download Android Beta.10 / 安卓下载](https://github.com/CrxzyChen/serverloom/releases/tag/v0.1.0-beta.10) · [Download Windows Beta.9 / 电脑下载](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.9)
 
-**Beta.9 prerelease / 预发布版** · Windows `0.11.0-beta.9` and Android `0.1.0-beta.9` (110) show service monitoring gaps, separate the latest attempt from the latest valid reading, and let you track an incident, silence notifications during maintenance or review a batch before enabling it. [服务监控与验收说明](docs/beta.9.md) · [Android 操作指南](docs/android-beta.9.md) · [构建空间](docs/build-space.md).
+**Android Beta.10 · 构建 111**　点 **助手 → 使用 ChatGPT 登录**，在同一台手机的浏览器中完成授权，切回巡燕后自动确认账号。保留 API Key 登录。[图文指南](docs/android-beta.10.md#用浏览器登录-chatgpt)
+
+Both platforms support service monitoring, incident tracking and maintenance windows. [服务监控与验收说明](docs/beta.9.md) · [构建空间](docs/build-space.md).
 
 NodeTern was previously called ServerLoom. The new name starts with Windows x64 `0.11.0-beta.2` and Android `0.1.0-beta.2` build 103. Both keep the existing application identities, saved connections and pairing formats. See the [logo and upgrade guide / 品牌与升级说明](docs/brand.md).
 
 > The Windows Beta is unsigned. Start with a non-production server. Remote commands run with the permissions of your SSH account. NodeTern is an independent project and has no affiliation with OpenAI.
 
-**Android 0.1.0-beta.9** supports Android 10+ on arm64 and x86-64. It runs Codex Core 0.177.4 on the phone, with online inference, scoped server diagnostics and individual approval for SSH commands. You can schedule checks on the phone, follow logs, edit remote text with a backup and use multiple SSH sessions while the PC is off. Windows alert forwarding is optional. See the [Android guide / 安卓试用说明](docs/android-beta.9.md), [desktop feature comparison](docs/roadmap.md) and [build and test instructions](android/README.md).
+**Android 0.1.0-beta.10** supports Android 10+ on arm64 and x86-64. Sign in to ChatGPT in your phone’s browser and return to NodeTern, or use an API key. It runs Codex Core 0.177.4 on the phone, with online inference, scoped server diagnostics and individual approval for SSH commands. You can schedule checks on the phone, follow logs, edit remote text with a backup and use multiple SSH sessions while the PC is off. Windows alert forwarding is optional. See the [Android guide / 安卓试用说明](docs/android-beta.10.md), [desktop feature comparison](docs/roadmap.md) and [build and test instructions](android/README.md).
 
 ## Windows download
 
-Download the installer for in-app updates or choose a portable ZIP from [Releases](https://github.com/CrxzyChen/serverloom/releases). Extract the **entire archive** and open `NodeTern.exe`. The previous [ServerLoom 0.11.0-beta.1 release](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.1) uses `ServerLoom.exe`. Its [release notes](docs/beta.1.md) describe that build.
+Download the installer for in-app updates or choose a portable ZIP from [Windows Beta.9](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.9). Extract the **entire archive** and open `NodeTern.exe`. The previous [ServerLoom 0.11.0-beta.1 release](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.1) uses `ServerLoom.exe`. Its [release notes](docs/beta.1.md) describe that build.
 
 The development build bundles the public [Codex 0.177.4](https://github.com/openai/codex/releases/tag/rust-v0.177.4) runtime. Sign in with your own supported account. Model access and usage limits depend on that account. The bundle contains no accounts, credentials, API keys or server connections.
 

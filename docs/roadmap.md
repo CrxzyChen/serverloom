@@ -2,9 +2,9 @@
 
 2026 年 12 月 19 日 · Windows x64 桌面端、Android 与 Linux 采集器
 
-**[Beta.9 预发布版](beta.9.md)展示服务监控是否按时取得有效读数。** 电脑与手机都支持中断记录、告警处理进度、维护静默、监控历史和批量管理。已开启的 Beta.8 监控保留原设置，普通星标仍需明确授权。[从 GitHub 下载 Beta.9](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.9)。
+[Android Beta.10 预发布版](android-beta.10.md)改用手机浏览器登录 ChatGPT。授权完成后切回巡燕，助手自动核对账号。[下载 Android Beta.10](https://github.com/CrxzyChen/serverloom/releases/tag/v0.1.0-beta.10)。Windows 继续使用 Beta.9。
 
-[Android Beta.10 本地候选版](android-beta.10.md)改用手机浏览器登录 ChatGPT。授权完成后切回巡燕，助手自动核对账号。公开的 Beta.9 安装包保持原有登录方式。
+**[Beta.9 预发布版](beta.9.md)展示服务监控是否按时取得有效读数。** 电脑与手机都支持中断记录、告警处理进度、维护静默、监控历史和批量管理。已开启的 Beta.8 监控保留原设置，普通星标仍需明确授权。[从 GitHub 下载 Beta.9](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.9)。
 
 Windows 可信签名只考虑免费方案。现有 EXE 可评估 [SignPath Foundation 的开源计划](https://signpath.org/terms)，待有足够的公开使用记录后再考虑申请。期间继续无签名的 Windows 预发布测试，保留[正式版签名检查](updates.md#windows-code-signing)。Android 继续使用原签名。
 
@@ -14,7 +14,11 @@ Windows 可信签名只考虑免费方案。现有 EXE 可评估 [SignPath Found
 
 ## 开发进度
 
-### 当前预发布版 · Windows 0.11.0-beta.9 与 Android 0.1.0-beta.9 构建 110
+### Beta.10 · Android 0.1.0-beta.10 构建 111
+
+[网页登录指南](android-beta.10.md#用浏览器登录-chatgpt)介绍如何在同一部手机上完成授权、重新打开登录页面和取消请求。两种架构的 APK 均沿用原证书，可从 Beta.9 覆盖升级。
+
+### Beta.9 · Windows 0.11.0-beta.9 与 Android 0.1.0-beta.9 构建 110
 
 [服务监控与中断](beta.9.md) · [Android 指南](android-beta.9.md) · [构建和空间管理](build-space.md)
 

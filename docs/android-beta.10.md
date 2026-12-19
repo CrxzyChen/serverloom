@@ -1,6 +1,6 @@
 # NodeTern 巡燕 · Android 0.1.0-beta.10
 
-**Android Beta.10 本地候选版 · 构建 111**　助手现已支持[在手机浏览器登录 ChatGPT](#用浏览器登录-chatgpt)。可在 **运维总览 → 关注服务** 查看监控中断，跟进未恢复告警，按主机设置维护静默，或批量管理 Docker 和 systemd 监控。手机能访问目标服务器时，可以独立巡检，查看告警和趋势，询问 Codex，再通过 SSH 或文件管理器处理问题。电脑可以关机。AI 推理需要联网，只有转发 Windows 告警时需要电脑保持在线。
+**[下载 Android Beta.10 预发布版](https://github.com/CrxzyChen/serverloom/releases/tag/v0.1.0-beta.10) · 构建 111**　助手现已支持[在手机浏览器登录 ChatGPT](#用浏览器登录-chatgpt)。可在 **运维总览 → 关注服务** 查看监控中断，跟进未恢复告警，按主机设置维护静默，或批量管理 Docker 和 systemd 监控。手机能访问目标服务器时，可以独立巡检，查看告警和趋势，询问 Codex，再通过 SSH 或文件管理器处理问题。电脑可以关机。AI 推理需要联网，只有转发 Windows 告警时需要电脑保持在线。
 
 | 只读诊断后的回答 | 核对主机与命令 |
 | --- | --- |
@@ -22,11 +22,10 @@
 
 | 文件 | 适用场景 |
 | --- | --- |
-| `NodeTern-Android-0.1.0-beta.10-arm64.apk` | 约 119 MiB，适合处理器架构为 ARM64 的手机 |
-| `NodeTern-Android-0.1.0-beta.10.apk` | 约 242 MiB，同时包含 ARM64 和 x86_64。架构不确定、使用 x86_64 模拟器或看到「请安装通用版」时选此包 |
-| `NodeTern-Android-0.1.0-beta.10-kit.zip` | 通用 APK、可选 Windows x64 告警转发器、本文、配图、许可证、第三方声明与校验清单。ARM64 专用包单独提供 |
+| [`NodeTern-Android-0.1.0-beta.10-arm64.apk`](https://github.com/CrxzyChen/serverloom/releases/download/v0.1.0-beta.10/NodeTern-Android-0.1.0-beta.10-arm64.apk) | 约 119 MiB，适合处理器架构为 ARM64 的手机 |
+| [`NodeTern-Android-0.1.0-beta.10.apk`](https://github.com/CrxzyChen/serverloom/releases/download/v0.1.0-beta.10/NodeTern-Android-0.1.0-beta.10.apk) | 约 242 MiB，同时包含 ARM64 和 x86_64。架构不确定、使用 x86_64 模拟器或看到「请安装通用版」时选此包 |
 
-1. 从可信来源取得文件。单独下载的 APK 和 ZIP 各有同名 `.sha256`，完整套件解压后还可核对包内的 `SHA256SUMS.txt`。Windows 可在文件所在目录运行 `Get-FileHash -Algorithm SHA256 .\NodeTern-Android-0.1.0-beta.10-arm64.apk`。
+1. 从可信来源取得文件。两个 APK 各有同名 `.sha256`，也可以查看 [SHA-256 清单](https://github.com/CrxzyChen/serverloom/releases/download/v0.1.0-beta.10/SHA256SUMS-Android.txt)。Windows 可在文件所在目录运行 `Get-FileHash -Algorithm SHA256 .\NodeTern-Android-0.1.0-beta.10-arm64.apk`。
 2. 在手机上打开 APK，按系统提示完成安装。包名 `dev.serverloom.android`，请从同签名旧版直接覆盖升级。两个架构版本使用同一签名。若遇到签名冲突，保留旧应用并核对来源。
 3. 打开 **设置** 核对版本，开启系统安全锁屏。Android 17 连接内网主机时按需选择 **允许访问局域网**。确认手机能通过 Wi-Fi、移动网络或 VPN 到达目标地址。打开通知权限才能收到系统提醒。
 
@@ -240,7 +239,7 @@
 
 1. 在 Windows 的 **多服务器巡检 → 定时巡检** 启用计划和通知。手机与桌面使用相同主机、端口、用户名和已核对的主机指纹。
 2. 在手机 **告警 → 配对桌面通知** 配置可信的 HTTPS ntfy 服务和可选令牌，或使用已有的 UnifiedPush 分发器。仅用 UnifiedPush 时没有 ntfy 历史补读。选择主机，设置独立配对口令，至少 12 个字符且不超过 256 字节。
-3. 通过安全渠道把加密的 `.slpair` 文件传到自己的电脑，口令另行传递，15 分钟内使用。在套件目录执行下列命令。核对接收服务、数量及手机完整设备核对码，再输入末六位。重新配对会替换原手机。
+3. 通过安全渠道把加密的 `.slpair` 文件传到自己的电脑，口令另行传递，15 分钟内使用。从 [Windows Beta.9](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.9) 下载 `NodeTern-Relay.exe`，在转发器所在目录执行下列命令。核对接收服务、数量及手机完整设备核对码，再输入末六位。重新配对会替换原手机。
 
 ```powershell
 .\NodeTern-Relay.exe -pair .\NodeTern.slpair
@@ -251,4 +250,4 @@
 
 ## 已知限制
 
-本包供本地验收。Windows 桌面端和转发器未做 Windows 代码签名。在线账户、外部推送、不同厂商的省电策略和长期后台表现仍需在授权环境验证。请保留其他管理及告警方式。手机暂不提供采集器部署升级、完整 PC 备份或自动安装应用更新。
+本版已在 Android 10 和 17 的 x86_64 模拟器上验证从 Beta.9 覆盖升级，以及浏览器登录的取消、回调和重试。Windows 桌面端和转发器未做 Windows 代码签名。真实账号授权、ARM64 真机登录、外部推送、不同厂商的省电策略和长期后台表现仍需在授权环境验证。请保留其他管理及告警方式。手机暂不提供采集器部署升级、完整 PC 备份或自动安装应用更新。

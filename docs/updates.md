@@ -14,13 +14,15 @@ NodeTern keeps the Windows application ID `dev.serverloom.desktop`, user profile
 - The desktop and pinned public Codex runtime are updated together. Authentication, SSH credentials, attachments, conversations and task data remain in the application user-data directory.
 - GitHub publication must be completed before real update discovery can succeed. No GitHub access token is shipped in the client.
 
+Android Beta.10 uses the tag `v0.1.0-beta.10` and ships two APKs. The Windows installer checks the newest eligible tag in GitHub’s Atom feed for `beta.yml`. The manifest attached to this Android release keeps the Windows version, tag, filename, size and SHA-512 on [Windows Beta.9](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.9). Portable clients skip the Android release.
+
 ## Download and review
 
 Installed builds respect the updater's system and rollout eligibility decision as well as the selected channel. The client accepts one full x64 installer. The legacy and current YAML fields must agree on the filename and SHA-512 digest. A download starts only after a click. **取消下载** cancels the active transfer or verification and keeps the offer for a new attempt. **稍后再说** dismisses the ready state and allows a channel change. Already cached bytes remain under the updater's normal management. No update runs on ordinary quit.
 
 The client hashes the downloaded installer and checks its size, then repeats those checks after the queue and backup are prepared. A changed or missing file stops the handoff, releases the scheduler and requires a new check. The next check creates a fresh updater instance so a cached file is revalidated. A new unsaved edit during final preparation also stops the handoff. The caller must confirm again after saving. File integrity and Windows publisher identity are separate checks.
 
-Android uses the same public release index only on request. The APK filename supplies the Android version independently of the desktop tag. See the [Android guide](android-beta.9.md) for channel selection, local file review and manual installation.
+Android uses the same public release index only on request. The APK filename supplies the Android version independently of the desktop tag. See the [Android guide](android-beta.10.md) for channel selection, local file review and manual installation.
 
 ## Task coordination
 
