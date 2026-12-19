@@ -4,15 +4,15 @@
 
 **Manage servers, work over SSH and SFTP, and investigate alerts on Windows and Android.**
 
-[Download Beta.2 for Windows and Android / 下载 Windows 和 Android 公测版](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.2)
+[Download Beta.9 for Windows and Android / 下载 Windows 和 Android 公测版](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.9)
 
-**Local candidate / 本地候选版** · Windows `0.11.0-beta.9` and Android `0.1.0-beta.9` (110) show service monitoring gaps, separate the latest attempt from the latest valid reading, and let you track an incident, silence notifications during maintenance or review a batch before enabling it. [服务监控与验收说明](docs/beta.9.md) · [Android 操作指南](docs/android-beta.9.md) · [构建空间](docs/build-space.md). Public downloads still point to Beta.2.
+**Beta.9 prerelease / 预发布版** · Windows `0.11.0-beta.9` and Android `0.1.0-beta.9` (110) show service monitoring gaps, separate the latest attempt from the latest valid reading, and let you track an incident, silence notifications during maintenance or review a batch before enabling it. [服务监控与验收说明](docs/beta.9.md) · [Android 操作指南](docs/android-beta.9.md) · [构建空间](docs/build-space.md).
 
 NodeTern was previously called ServerLoom. The new name starts with Windows x64 `0.11.0-beta.2` and Android `0.1.0-beta.2` build 103. Both keep the existing application identities, saved connections and pairing formats. See the [logo and upgrade guide / 品牌与升级说明](docs/brand.md).
 
 > The Windows Beta is unsigned. Start with a non-production server. Remote commands run with the permissions of your SSH account. NodeTern is an independent project and has no affiliation with OpenAI.
 
-**Android 0.1.0-beta.2** supports Android 10+ on arm64 and x86-64. It runs Codex Core 0.177.4 on the phone, with online inference, scoped server diagnostics and individual approval for SSH commands. You can schedule checks on the phone, follow logs, edit remote text with a backup and use multiple SSH sessions while the PC is off. Windows alert forwarding is optional. See the [Android guide / 安卓试用说明](docs/android-beta.2.md), [desktop feature comparison](docs/roadmap.md) and [build and test instructions](android/README.md).
+**Android 0.1.0-beta.9** supports Android 10+ on arm64 and x86-64. It runs Codex Core 0.177.4 on the phone, with online inference, scoped server diagnostics and individual approval for SSH commands. You can schedule checks on the phone, follow logs, edit remote text with a backup and use multiple SSH sessions while the PC is off. Windows alert forwarding is optional. See the [Android guide / 安卓试用说明](docs/android-beta.9.md), [desktop feature comparison](docs/roadmap.md) and [build and test instructions](android/README.md).
 
 ## Windows download
 

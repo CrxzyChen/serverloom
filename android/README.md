@@ -2,7 +2,7 @@
 
 桌面启动名称由系统语言决定。中文显示「巡燕」，其他语言显示「NodeTern」。构建 110 沿用 `dev.serverloom.android` 及原签名库。修改图标请在仓库根目录执行 `npm run brand:render`，参见[图标规范](../docs/brand.md)。
 
-[Beta.9 候选版指南](../docs/android-beta.9.md)介绍监控中断、后台诊断、维护静默、批量管理、按主机关注、后台服务监控、异常与恢复通知、变化记录、Docker 与 systemd 服务状态、运维总览、处理备注、只读复查、版本检查、安装包核对、手机直连、AI 诊断、定时巡检、文件编辑和桌面告警配对。[路线图](../docs/roadmap.md)列出与 Windows 版的能力对照，[初版方案](../docs/android.md)保留立项记录。
+[Beta.9 预发布版指南](../docs/android-beta.9.md)介绍监控中断、后台诊断、维护静默、批量管理、按主机关注、后台服务监控、异常与恢复通知、变化记录、Docker 与 systemd 服务状态、运维总览、处理备注、只读复查、版本检查、安装包核对、手机直连、AI 诊断、定时巡检、文件编辑和桌面告警配对。[路线图](../docs/roadmap.md)列出与 Windows 版的能力对照，[初版方案](../docs/android.md)保留立项记录。
 
 ## 项目布局
 

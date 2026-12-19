@@ -20,7 +20,7 @@ Installed builds respect the updater's system and rollout eligibility decision a
 
 The client hashes the downloaded installer and checks its size, then repeats those checks after the queue and backup are prepared. A changed or missing file stops the handoff, releases the scheduler and requires a new check. The next check creates a fresh updater instance so a cached file is revalidated. A new unsaved edit during final preparation also stops the handoff. The caller must confirm again after saving. File integrity and Windows publisher identity are separate checks.
 
-Android uses the same public release index only on request. The APK filename supplies the Android version independently of the desktop tag. See the [Android guide](android-beta.7.md) for channel selection, local file review and manual installation.
+Android uses the same public release index only on request. The APK filename supplies the Android version independently of the desktop tag. See the [Android guide](android-beta.9.md) for channel selection, local file review and manual installation.
 
 ## Task coordination
 

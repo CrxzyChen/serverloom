@@ -2,17 +2,17 @@
 
 2026 年 12 月 19 日 · Windows x64 桌面端、Android 与 Linux 采集器
 
-**[Beta.9 本地候选版](beta.9.md)展示服务监控是否按时取得有效读数。** 电脑与手机都支持中断记录、告警处理进度、维护静默、监控历史和批量管理。已开启的 Beta.8 监控保留原设置，普通星标仍需明确授权。公开下载仍指向 Beta.2。
+**[Beta.9 预发布版](beta.9.md)展示服务监控是否按时取得有效读数。** 电脑与手机都支持中断记录、告警处理进度、维护静默、监控历史和批量管理。已开启的 Beta.8 监控保留原设置，普通星标仍需明确授权。[从 GitHub 下载 Beta.9](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.9)。
 
 Windows 可信签名只考虑免费方案。现有 EXE 可评估 [SignPath Foundation 的开源计划](https://signpath.org/terms)，待有足够的公开使用记录后再考虑申请。期间继续无签名的 Windows 预发布测试，保留[正式版签名检查](updates.md#windows-code-signing)。Android 继续使用原签名。
 
 下一轮建议以不同 Linux 发行版、账号权限和手机省电策略下的实测为主。优先核对长时间休眠后首次补跑、网络切换和主机维护结束后的读数与提醒。继续保留只读查询与人工确认。
 
-安装版覆盖升级、中断恢复、实际更新通道与手机休眠期间的后台巡检仍需在相应环境验证。当前候选版仅供本地试用。
+安装版覆盖升级、中断恢复、实际更新通道与手机休眠期间的后台巡检仍需在相应环境验证。建议先在非生产环境试用预发布版。
 
 ## 开发进度
 
-### 当前候选版 · Windows 0.11.0-beta.9 与 Android 0.1.0-beta.9 构建 110
+### 当前预发布版 · Windows 0.11.0-beta.9 与 Android 0.1.0-beta.9 构建 110
 
 [服务监控与中断](beta.9.md) · [Android 指南](android-beta.9.md) · [构建和空间管理](build-space.md)
 
@@ -68,7 +68,7 @@ Windows 可信签名只考虑免费方案。现有 EXE 可评估 [SignPath Found
 
 ### Beta.4 · Windows 0.11.0-beta.4 与 Android 0.1.0-beta.4 构建 105
 
-[更新与安装核对](beta.4.md)记录 Beta.4 的本地验收范围。[Android 操作指南](android-beta.4.md)说明如何选择架构、核对 APK 与手动覆盖升级。公开下载仍指向 Beta.2。
+[更新与安装核对](beta.4.md)记录 Beta.4 的本地验收范围。[Android 操作指南](android-beta.4.md)说明如何选择架构、核对 APK 与手动覆盖升级。当时的公开下载指向 Beta.2。
 
 | 使用场景 | 当前能力 | 后续验证 |
 | --- | --- | --- |
