@@ -1,5 +1,6 @@
 package dev.serverloom.android
 
+import android.content.Context
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,6 +23,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.*
 
 @Composable
@@ -63,11 +65,20 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
             }
         }
     LaunchedEffect(ai) { ai.open() }
+    LaunchedEffect(ai.connected) { if (!ai.connected) account = false }
+    val context = LocalContext.current
+    val login = ai.login
+    // The account panel can appear both inline and in a sheet. Launch only from the screen.
+    LifecycleResumeEffect(login) {
+        if (login != null) ai.launchLogin(login) { openLoginPage(context, it) }
+        onPauseOrDispose {}
+    }
     Top(
         "Codex 助手",
         "Core ${BuildConfig.CODEX_VERSION} · " +
             when {
                 ai.connected && ai.account != null -> "已登录"
+                login != null -> "等待网页登录"
                 ai.connected -> "已就绪"
                 ai.busy -> "启动中"
                 else -> "未连接"
@@ -180,7 +191,7 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
             if (ai.tokens > 0) item { Note("本轮约 ${ai.tokens} tokens") }
         }
     }
-    if (ai.message.isNotBlank()) {
+    if (!account && ai.message.isNotBlank()) {
         Row(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -248,7 +259,10 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
     if (history) AssistantHistory(vm) { history = false }
     if (account)
         AssistantSheet("账号和额度", { account = false }) {
-            Column(Modifier.verticalScroll(rememberScrollState())) { AccountPanel(vm) }
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                AccountPanel(vm)
+                if (ai.message.isNotBlank()) Note(ai.message, Warning)
+            }
         }
     if (confirmNew)
         Confirm("放弃未发送的草稿？", "开启空白对话不会移除已保存的历史。", "新建对话", { confirmNew = false }) {
@@ -336,14 +350,16 @@ private fun MessageBubble(text: String, user: Boolean, streaming: Boolean = fals
     }
 }
 
+private fun openLoginPage(context: Context, url: String) {
+    context.startActivity(Intent(Intent.ACTION_VIEW, url.toUri()).addCategory(Intent.CATEGORY_BROWSABLE))
+}
+
 @Composable
 private fun AccountPanel(vm: LoomModel) {
     val ai = vm.assistant
     val current = ai.account
     val login = ai.login
     val context = LocalContext.current
-    var useKey by remember { mutableStateOf(false) }
-    var secret by remember { mutableStateOf("") }
     PanelBox {
         when {
             current != null -> {
@@ -358,46 +374,33 @@ private fun AccountPanel(vm: LoomModel) {
                 TextButton(ai::logout, enabled = !ai.busy) { Text("退出账号", color = Bad) }
             }
             login != null -> {
-                Label("等待授权", Warning)
-                Section("在官方页面输入设备码")
-                Note("仅在你本人发起的登录页面输入。请勿发送给其他人，设备码 15 分钟内有效。")
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        login.code,
-                        Modifier.weight(1f),
-                        color = Accent,
-                        fontFamily = Mono,
-                        fontSize = 24.sp,
-                    )
-                    IconButton({ copyText(context, login.code) }) {
-                        Icon(Icons.Outlined.ContentCopy, "复制设备码")
-                    }
-                }
-                Button(
-                    {
-                        runCatching {
-                            context.startActivity(
-                                Intent(Intent.ACTION_VIEW, login.url.toUri())
-                                    .addCategory(Intent.CATEGORY_BROWSABLE)
-                            )
-                        }
-                            .onFailure { ai.message = "未找到浏览器，请手动打开官方页面" }
-                    },
+                Label("等待浏览器授权", Warning)
+                Section("在这台手机上完成登录")
+                Note("请在浏览器的 OpenAI 页面完成授权，然后返回巡燕。应用会自动确认登录，等待时间最多 5 分钟。")
+                OutlinedButton(
+                    { ai.launchLogin(login, reopen = true) { openLoginPage(context, it) } },
                     Modifier.fillMaxWidth(),
+                    enabled = !ai.busy,
                 ) {
-                    Text("打开登录页面")
+                    Text("重新打开登录页")
                 }
-                SelectionContainer { Note(login.url) }
-                Row {
-                    TextButton(ai::cancelLogin, enabled = !ai.busy) { Text("取消登录") }
-                    TextButton(ai::refresh, enabled = !ai.busy) { Text("检查登录状态") }
-                }
+                TextButton({ ai.cancelLogin() }, enabled = !ai.busy) { Text("取消登录") }
             }
             else -> {
+                var useKey by remember { mutableStateOf(false) }
+                var secret by remember { mutableStateOf("") }
                 Symbol(Icons.Outlined.AutoAwesome)
                 Section("登录 Codex")
-                Note("手机可独立连接模型服务。使用 ChatGPT 设备码登录，或使用按 API 账户计费的密钥。")
-                Button(ai::deviceLogin, Modifier.fillMaxWidth(), enabled = !ai.busy) {
+                Note("使用浏览器登录 ChatGPT，或使用按 API 账户计费的密钥。")
+                Button(
+                    {
+                        secret = ""
+                        useKey = false
+                        ai.browserLogin()
+                    },
+                    Modifier.fillMaxWidth(),
+                    enabled = !ai.busy,
+                ) {
                     Text("使用 ChatGPT 登录")
                 }
                 if (!useKey)
@@ -429,6 +432,6 @@ private fun AccountPanel(vm: LoomModel) {
             }
         }
         HorizontalDivider(color = Hair)
-        Note("登录仅保留在内存中。锁屏或进入后台 1 分钟会结束会话，设备授权期间可切换到浏览器。对话历史在本机加密保存。")
+        Note("登录仅保留在内存中。锁屏会取消登录。除等待网页授权外，应用进入后台 1 分钟后会结束会话。对话历史在本机加密保存。")
     }
 }

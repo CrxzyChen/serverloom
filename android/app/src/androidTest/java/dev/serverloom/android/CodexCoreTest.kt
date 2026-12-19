@@ -19,22 +19,6 @@ class CodexCoreTest {
     @Test
     fun isolatedCredentialsAndProtocol() {
         Assume.assumeTrue(BuildConfig.DEBUG && Build.MODEL.contains("sdk", ignoreCase = true))
-        val code =
-            obj(
-                "type" to "chatgptDeviceCode",
-                "verificationUrl" to "https://auth.openai.com/codex/device",
-                "loginId" to "mock-id",
-                "userCode" to "QATEST-1234",
-            )
-        assertEquals("mock-id", CoreLogin.read(code).id)
-        for (bad in
-            listOf(
-                "https://auth.openai.com.example.invalid/codex/device",
-                "https://auth.openai.com/codex/device?next=x",
-            )) {
-            code.put("verificationUrl", bad)
-            assertTrue(runCatching { CoreLogin.read(code) }.isFailure)
-        }
         val scope = CoreScope(listOf(Binding("local", "rev")), Access.Confirm)
         val target = obj("id" to "S1", "command" to "uptime")
         assertEquals("uptime", ApprovedAction.read(scope, "servers_exec", target).body)

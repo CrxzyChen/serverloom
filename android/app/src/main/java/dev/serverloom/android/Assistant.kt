@@ -1,5 +1,6 @@
 package dev.serverloom.android
 
+import android.os.SystemClock
 import androidx.compose.runtime.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
@@ -13,6 +14,7 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
     private var core: CodexRuntime? = null
     private var operation: Job? = null
     private var watcher: Job? = null
+    private var loginTimer: Job? = null
     private var running: Job? = null
     private var round: AssistantTurn? = null
     private var restored = false
@@ -76,8 +78,14 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         get() = chat.targets.targets.any { it.find(vm.inventory.hosts) == null }
 
     fun open(debugConfig: String = "") {
-        if (vm.locked || !vm.ready || busy || (connected && restored && catalog != null)) return
-        action("启动 Codex") {
+        if (vm.locked || !vm.ready || busy) return
+        val request = login
+        if (request?.expired(SystemClock.elapsedRealtime()) == true) return expireLogin()
+        val approved = request?.approved == true
+        if (approved && !vm.interactive) return
+        if (!approved && connected && restored && catalog != null) return
+        if (approved) clearLogin()
+        action(if (approved) "正在确认网页登录" else "启动 Codex") {
             if (!restored) {
                 book = storage.withLock {
                     withContext(Dispatchers.IO) { AssistantBook.read(vault.load()) }
@@ -91,7 +99,7 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
                 connected = true
                 watcher = scope.launch { observe(runtime) }
             }
-            refreshAccount(checkNotNull(core))
+            if (request == null || approved) refreshAccount(checkNotNull(core), approved)
             loadModels()
         }
     }
@@ -114,6 +122,7 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
                     busy = false
                     phase = ""
                     operation = null
+                    resumeLogin()
                 }
             }
         }
@@ -126,12 +135,18 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
                 val p = event.optJSONObject("params") ?: JSONObject()
                 when (event.optString("method")) {
                     "account/login/completed" -> {
-                        val request = login
-                        if (request != null && request.id == p.optString("loginId")) {
-                            login = null
-                            if (p.optBoolean("success")) {
-                                if (!vm.locked) refresh()
-                            } else message = "设备登录未完成或已取消，可重新登录"
+                        val request = login ?: continue
+                        if (request.expired(SystemClock.elapsedRealtime())) {
+                            expireLogin()
+                            return
+                        }
+                        when (request.complete(p)) {
+                            true -> resumeLogin()
+                            false -> {
+                                clearLogin()
+                                message = "网页登录未完成或已取消，可重新登录"
+                            }
+                            null -> Unit
                         }
                     }
                     "account/rateLimits/updated" ->
@@ -149,20 +164,20 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
             if (core === runtime) {
                 round?.disconnect()
                 stop()
-                core = null
-                connected = false
-                account = null
-                catalog = null
-                login = null
-                quota = ""
+                disconnect()
                 if (!vm.locked) message = "Codex 已停止，请重新连接"
             }
         }
     }
 
-    private suspend fun refreshAccount(runtime: CodexRuntime) {
+    private suspend fun refreshAccount(runtime: CodexRuntime, afterWebLogin: Boolean = false) {
         val result = runtime.request("account/read", obj("refreshToken" to false))
-        val current = accountLabel(result.optJSONObject("account"))
+        val user = result.optJSONObject("account")
+        if (afterWebLogin && user?.opt("type") != "chatgpt") {
+            disconnect()
+            error("暂时无法确认 ChatGPT 账号，请重新连接后再试")
+        }
+        val current = accountLabel(user)
         account =
             if (
                 BuildConfig.DEBUG &&
@@ -171,7 +186,6 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
             )
                 "本地测试"
             else current
-        if (account != null) login = null
     }
 
     private suspend fun loadModels() {
@@ -194,31 +208,80 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
                 }
         }
 
-    fun deviceLogin() =
-        action("申请设备码") {
+    private fun clearLogin() {
+        login = null
+        loginTimer?.cancel()
+        loginTimer = null
+    }
+
+    private fun disconnect() {
+        clearLogin()
+        watcher?.cancel()
+        watcher = null
+        core?.close()
+        core = null
+        connected = false
+        account = null
+        catalog = null
+        quota = ""
+    }
+
+    fun browserLogin() {
+        if (!vm.interactive || account != null || login != null) return
+        action("正在准备网页登录") {
             val runtime = checkNotNull(core)
-            check(account == null && login == null)
-            val result = runtime.request("account/login/start", obj("type" to "chatgptDeviceCode"))
             try {
-                login = CoreLogin.read(result)
+                val result = runtime.request("account/login/start", obj("type" to "chatgpt"))
+                val pending = CoreLogin.read(result, SystemClock.elapsedRealtime())
+                login = pending
+                loginTimer = scope.launch {
+                    delay(CoreLogin.TIMEOUT_MS)
+                    if (login === pending) expireLogin()
+                }
             } catch (e: Exception) {
-                runtime.close()
+                // A failed start may have left Core waiting on a callback we cannot use.
+                if (core === runtime) disconnect()
                 throw e
             }
         }
+    }
 
-    fun cancelLogin() =
-        action("取消设备登录") {
+    private fun expireLogin() {
+        disconnect()
+        message = "网页登录已超时，请重新连接后再试"
+    }
+
+    fun launchLogin(pending: CoreLogin, reopen: Boolean = false, launch: (String) -> Unit) {
+        if (login !== pending || !vm.interactive || vm.page != Page.Assistant) return
+        if (pending.expired(SystemClock.elapsedRealtime())) return expireLogin()
+        val url = pending.takeUrl(reopen) ?: return
+        try {
+            launch(url)
+        } catch (_: RuntimeException) {
+            cancelLogin("无法打开登录页，请检查默认浏览器后重试")
+        }
+    }
+
+    // A callback may arrive while the browser is still on top or while the vault is
+    // locked. Only refresh the account once this app is active and unlocked again.
+    private fun resumeLogin() {
+        if (login?.approved == true && vm.interactive) open()
+    }
+
+    fun cancelLogin(failure: String = "") =
+        action("取消网页登录") {
             val id = login?.id ?: return@action
-            login = null
+            clearLogin()
             val runtime = checkNotNull(core)
             try {
-                runtime.request("account/login/cancel", obj("loginId" to id))
-                refreshAccount(runtime)
+                val result = runtime.request("account/login/cancel", obj("loginId" to id), 5_000)
+                // A completion racing with cancel must not leave an authenticated Core.
+                if (result.opt("status") != "canceled") disconnect()
             } catch (e: Exception) {
-                runtime.close()
+                if (core === runtime) disconnect()
                 throw e
             }
+            message = failure
         }
 
     fun apiLogin(value: String) =
@@ -244,15 +307,8 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
             try {
                 runtime.request("account/logout", timeout = 10_000)
             } finally {
-                account = null
-                login = null
-                quota = ""
                 clearChat()
-                core = null
-                connected = false
-                catalog = null
-                watcher?.cancel()
-                runtime.close()
+                if (core === runtime) disconnect()
             }
         }
 
@@ -471,12 +527,13 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         }
     }
 
-    fun lock(keepDeviceFlow: Boolean = false) {
+    fun lock(keepBrowserLogin: Boolean = false) {
         generation++
         running?.cancel()
         pending?.response?.cancel()
         pending = null
         operation?.cancel()
+        operation = null
         round = null
         running = null
         busy = false
@@ -490,12 +547,6 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         account = null
         catalog = null
         quota = ""
-        if (!keepDeviceFlow || login == null) {
-            watcher?.cancel()
-            core?.close()
-            core = null
-            login = null
-            connected = false
-        }
+        if (!keepBrowserLogin || login == null) disconnect()
     }
 }

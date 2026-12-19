@@ -75,23 +75,6 @@ internal suspend fun CodexRuntime.catalog(): CoreCatalog {
     return CoreCatalog(rows.distinctBy { it.id }, "plan" in modes)
 }
 
-internal data class CoreLogin(val id: String, val code: String, val url: String) {
-    companion object {
-        fun read(value: JSONObject): CoreLogin {
-            val url = value.getString("verificationUrl")
-            val code = value.getString("userCode")
-            check(
-                value.getString("type") == "chatgptDeviceCode" &&
-                    url == "https://auth.openai.com/codex/device" &&
-                    code.matches(Regex("[A-Za-z0-9-]{4,32}"))
-            ) {
-                "设备登录信息异常，已停止"
-            }
-            return CoreLogin(value.getString("loginId"), code, url)
-        }
-    }
-}
-
 internal fun accountLabel(account: JSONObject?): String? =
     when (account?.optString("type")) {
         "apiKey" -> "OpenAI API Key"

@@ -218,24 +218,27 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
         background?.cancel()
         background = viewModelScope.launch {
             delay(60_000)
-            lock(keepDeviceFlow = true)
+            lock(keepBrowserLogin = true)
         }
     }
 
     fun resume() {
         isForeground = true
         background?.cancel()
-        if (ready && !locked) alerts.refresh()
+        if (ready && !locked) {
+            if (assistant.connected && (page == Page.Assistant || assistant.login != null)) assistant.open()
+            alerts.refresh()
+        }
     }
 
-    fun lock() = lock(keepDeviceFlow = false)
+    fun lock() = lock(keepBrowserLogin = false)
 
-    private fun lock(keepDeviceFlow: Boolean) {
+    private fun lock(keepBrowserLogin: Boolean) {
         services.close()
         services.follows.pause()
         updates.close()
         alerts.cancelProbe()
-        assistant.lock(keepDeviceFlow)
+        assistant.lock(keepBrowserLogin)
         if (writing) {
             lockPending = true
             return
@@ -250,7 +253,7 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
         passwords.values.forEach { it.fill(' ') }
         passwords.clear()
         targetId = null
-        page = Page.Fleet
+        if (page != Page.Assistant || assistant.login == null) page = Page.Fleet
         statuses.clear()
         error = ""
         notice = ""

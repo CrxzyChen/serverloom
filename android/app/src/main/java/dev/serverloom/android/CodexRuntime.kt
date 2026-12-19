@@ -341,7 +341,7 @@ internal fun coreFailure(error: JSONObject?): String {
             "登录已失效或密钥不可用，请重新登录"
         "429" in reason || "usagelimit" in reason || "quota" in reason -> "请求过多或额度已用完，请稍后重试"
         "403" in reason || "forbidden" in reason -> "服务拒绝访问，请检查账号权限与网络"
-        "device" in reason && "login" in reason -> "设备登录未完成，请检查网络和账号的设备码登录设置"
+        "login server" in reason || "callback" in reason -> "无法启动网页登录，请稍后重试"
         "contextwindow" in reason -> "对话已达上下文上限，请新建对话"
         "network" in reason ||
             "connect" in reason ||
