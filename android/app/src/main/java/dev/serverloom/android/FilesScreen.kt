@@ -41,7 +41,18 @@ internal fun FilesScreen(vm: LoomModel) {
     var download by remember { mutableStateOf<Entry?>(null) }
     val pick =
         rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument(), manager::picked)
+    val multiple = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
+        manager.batchPicked(it, false)
+    }
+    val tree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
+        manager.batchPicked(listOfNotNull(it), true)
+    }
+    val transfer = Transfers.status
+    val canBatch = !busy && manager.host?.unattended == true && transfer?.active != true
+    var batchMenu by remember { mutableStateOf(false) }
     var rename by remember { mutableStateOf<Entry?>(null) }
+    var recycle by remember { mutableStateOf<Pair<Folder,Entry>?>(null) }
+    var records by remember { mutableStateOf(false) }
     Top(preview?.file?.name ?: "文件", manager.host?.name.orEmpty() + " · SFTP", vm::back) {
         if (!busy) {
             if (preview == null) {
@@ -64,7 +75,13 @@ internal fun FilesScreen(vm: LoomModel) {
                     Icon(Icons.Outlined.Close, "关闭文件管理器")
                 }
             } else IconButton({ download = preview.file }) { Icon(Icons.Outlined.Download, "下载文件") }
-        } else TextButton({ manager.cancel() }) { Text(if (manager.following) "停止跟随" else "取消") }
+        } else TextButton({ manager.cancel() }) {
+            Text(when {
+                manager.following -> "停止跟随"
+                progress != null -> "停止传输"
+                else -> "取消"
+            })
+        }
     }
     if (busy && progress == null && !manager.following)
         LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -98,6 +115,18 @@ internal fun FilesScreen(vm: LoomModel) {
             Modifier.padding(14.dp),
         )
     }
+    if (transfer != null && transfer.target == manager.host?.binding()) {
+        LaunchedEffect(transfer.id, transfer.active) {
+            if (!transfer.active) manager.reloadReceipts(transfer.target)
+        }
+        BatchProgress(transfer)
+    }
+    if (manager.receipts.isNotEmpty() && !records)
+        TextButton({ records = true }, enabled = !busy, modifier = Modifier.padding(horizontal = 8.dp)) {
+            Icon(Icons.Outlined.History, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("核对与回收 · ${manager.receipts.size} 项")
+        }
     if (folder != null && preview == null) {
         Row(
             Modifier.fillMaxWidth().background(Panel).padding(start = 5.dp, end = 12.dp),
@@ -142,6 +171,23 @@ internal fun FilesScreen(vm: LoomModel) {
                 }
                 OutlinedButton({ manager.begin(FileAction.Create) }, enabled = !busy) {
                     Text("新建文本")
+                }
+                Box {
+                    OutlinedButton({ batchMenu = true }, enabled = !busy) { Text("批量传输") }
+                    DropdownMenu(batchMenu, { batchMenu = false }) {
+                        if (!canBatch)
+                            DropdownMenuItem({ Text(if (transfer?.active == true) "已有批次在传输" else "需免交互解锁的密钥") }, {}, enabled = false)
+                        DropdownMenuItem({ Text("上传多个文件") }, {
+                            batchMenu = false
+                            manager.beginBatch()
+                            multiple.launch(arrayOf("*/*"))
+                        }, enabled = canBatch)
+                        DropdownMenuItem({ Text("上传文件夹") }, {
+                            batchMenu = false
+                            manager.beginBatch()
+                            tree.launch(null)
+                        }, enabled = canBatch)
+                    }
                 }
             }
         if (inSearch)
@@ -249,6 +295,20 @@ internal fun FilesScreen(vm: LoomModel) {
                                             manager.begin(FileAction.Rename, f)
                                         },
                                     )
+                                    DropdownMenuItem(
+                                        { Text(if (isDir) "下载文件夹" else "后台下载") },
+                                        {
+                                            rename = null
+                                            manager.beginBatch(f)
+                                            tree.launch(null)
+                                        },
+                                        enabled = canBatch,
+                                    )
+                                    if (isFile && !f.name.startsWith(".serverloom-"))
+                                        DropdownMenuItem(
+                                            { Text("移入回收站", color = Warning) },
+                                            { rename = null; recycle = folder to f },
+                                        )
                                 }
                             }
                         if (isDir) Icon(Icons.Outlined.ChevronRight, null, tint = Muted)
@@ -352,6 +412,16 @@ internal fun FilesScreen(vm: LoomModel) {
             OutlinedButton({ manager.list(".") }) { Text("重试") }
         }
     diagnosis?.let { DraftReview(vm, it, "远端文本") { diagnosis = null } }
+    if (records) FileRecoveryScreen(manager) { records = false }
+    manager.transferPlan?.let { BatchReview(manager, it) }
+    recycle?.let { (dir, entry) ->
+        Confirm("移入回收站？",
+            "${manager.host?.name}\n${entry.path(dir.path)}\n将文件改名为同目录隐藏文件，原路径会立即失效。仍占用空间，可从「核对与回收」恢复。",
+            "确认移入", { recycle = null }) {
+            recycle = null
+            manager.recycle(entry, dir)
+        }
+    }
     if (!busy) manager.change?.let { edit -> ChangeDialog(manager, edit) }
     if (pathDialog)
         AlertDialog(
@@ -381,7 +451,7 @@ internal fun FilesScreen(vm: LoomModel) {
     download?.let { file ->
         Confirm(
             "下载到手机？",
-            "目标主机 ${manager.host?.name}\n${file.path(folder?.path.orEmpty())}\n${file.size.sizeLabel()} · 请选择新文件，下载时请保持应用在前台。",
+            "目标主机 ${manager.host?.name}\n${file.path(folder?.path.orEmpty())}\n${file.size.sizeLabel()} · 请选择新文件，下载时请保持应用在前台。中断后可在「核对与回收」中选择原文档继续下载。",
             "选择保存位置",
             { download = null },
         ) {

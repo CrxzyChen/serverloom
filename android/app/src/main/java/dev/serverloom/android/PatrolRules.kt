@@ -7,6 +7,29 @@ internal val patrolIntervals = listOf(15, 30, 60, 120, 360, 720, 1440)
 
 internal data class HealthObservation(val failed: Boolean, val stamp: Long)
 
+// Legacy "last" includes manual checks. Keep it for old installations but
+// never infer a successful background run from it.
+internal data class PatrolTiming(
+    val since: Long = 0,
+    val automatic: Long = 0,
+    val manual: Long = 0,
+    val failures: Int = 0,
+    val retryAt: Long = 0,
+    val successful: Long = 0,
+) {
+    fun json() = obj(
+        "since" to since, "automatic" to automatic, "manual" to manual,
+        "failures" to failures, "retryAt" to retryAt, "successful" to successful,
+    )
+
+    companion object {
+        fun read(o: JSONObject?) = if (o == null) PatrolTiming() else PatrolTiming(
+            o.optLong("since"), o.optLong("automatic"), o.optLong("manual"),
+            o.optInt("failures"), o.optLong("retryAt"), o.optLong("successful"),
+        )
+    }
+}
+
 internal val Host.unattended
     get() = missing == null && !encrypted
 
@@ -21,7 +44,20 @@ internal data class PatrolPlan(
     val pausedForChange: Boolean = false,
     val last: Long = 0,
     val observations: Map<String, HostProgress> = emptyMap(),
+    val timing: PatrolTiming = PatrolTiming(),
 ) {
+    fun warning(now: Long): String? {
+        val ref = timing.automatic.takeIf { it > 0 } ?: timing.since
+        return when {
+            !enabled -> null
+            ref > now + 5 -> "请核对本机时间"
+            timing.retryAt > 0 -> "后台执行中断，等待系统重试"
+            ref > 0 && now - ref > minutes * 120L + 10 -> "后台检查已延迟超过两个周期，请检查网络和省电设置"
+            timing.failures > 0 -> "上轮后台检查有 ${timing.failures} 台未取得有效状态"
+            else -> null
+        }
+    }
+
     val open
         get() = observations.values.sumOf { host -> host.rules.values.count { it.since > 0 } }
 
@@ -43,6 +79,7 @@ internal data class PatrolPlan(
             "enabled" to enabled,
             "pausedForChange" to pausedForChange,
             "last" to last,
+            "timing" to timing.json(),
             "observations" to
                 JSONObject().apply {
                     observations.forEach { (id, value) -> put(id, value.json()) }
@@ -77,6 +114,7 @@ internal data class PatrolPlan(
                     observations.keys().asSequence().associateWith {
                         HostProgress.read(observations.getJSONObject(it))
                     },
+                    PatrolTiming.read(o.optJSONObject("timing")),
                 )
             require(result.minutes in patrolIntervals && result.targets.size in 1..32)
             return result
@@ -90,6 +128,10 @@ internal data class RuleProgress(
     val stamp: Long = 0,
     val countedAt: Long = 0,
     val source: String = "",
+    val opening: String = "",
+    val trigger: Double? = null,
+    val trail: List<ReadingPoint> = emptyList(),
+    val trailSource: String = "",
 ) {
     fun json() =
         obj(
@@ -98,6 +140,10 @@ internal data class RuleProgress(
             "stamp" to stamp,
             "countedAt" to countedAt,
             "source" to source,
+            "opening" to opening,
+            "trigger" to trigger,
+            "trail" to JSONArray(trail.map { it.json() }),
+            "trailSource" to trailSource,
         )
 
     companion object {
@@ -108,6 +154,10 @@ internal data class RuleProgress(
                 o.getLong("stamp"),
                 o.getLong("countedAt"),
                 o.getString("source"),
+                o.optString("opening"),
+                o.number("trigger"),
+                o.optJSONArray("trail").mapObjects(ReadingPoint::read),
+                o.optString("trailSource"),
             )
     }
 }
@@ -116,11 +166,17 @@ internal data class HostProgress(
     val at: Long,
     val state: String,
     val rules: Map<String, RuleProgress>,
+    val goodSample: Long = 0,
+    val automaticState: String = "",
+    val summary: Status? = null,
 ) {
     fun json() =
         obj(
             "at" to at,
             "state" to state,
+            "goodSample" to goodSample,
+            "automaticState" to automaticState,
+            "summary" to summary?.summaryJson(),
             "rules" to JSONObject().apply { rules.forEach { (k, v) -> put(k, v.json()) } },
         )
 
@@ -133,6 +189,9 @@ internal data class HostProgress(
                 checks.keys().asSequence().associateWith {
                     RuleProgress.read(checks.getJSONObject(it))
                 },
+                o.optLong("goodSample"),
+                o.optString("automaticState"),
+                o.optJSONObject("summary")?.let(Status::read),
             )
         }
     }
@@ -154,13 +213,23 @@ internal fun Incident.json() =
         "read" to read,
         "plan" to plan,
         "planName" to planName,
+        "origin" to origin,
+        "batch" to batch,
+        "delivery" to delivery,
+        "deliveryAt" to deliveryAt,
+        "opening" to opening,
+        "samples" to JSONArray(samples.map { it.json() }),
     )
 
 internal data class PatrolResult(val plan: PatrolPlan, val events: List<Incident>)
 
 // Mirror the desktop sample watermark, hysteresis and incident identity.
 // Missing evidence breaks a streak, but cannot close an open incident.
-internal fun PatrolPlan.observe(rows: Map<String, Status>, now: Long): PatrolResult {
+internal fun PatrolPlan.observe(
+    rows: Map<String, Status>,
+    now: Long,
+    automatic: Boolean = false,
+): PatrolResult {
     require(enabled)
     val emitted = mutableListOf<Incident>()
     val updates = targets.associate { target ->
@@ -211,6 +280,13 @@ internal fun PatrolPlan.observe(rows: Map<String, Status>, now: Long): PatrolRes
                     failed = check.failed
                 }
             }
+            if (value != null && value.isFinite() && stamp > rule.stamp) {
+                val prior = if (rule.trailSource == source) rule.trail else emptyList()
+                rule = rule.copy(
+                    trailSource = source,
+                    trail = (prior + ReadingPoint(stamp, value)).takeLast(if (abnormal) 5 else 3),
+                )
+            }
             if (stamp > 0 && stamp < rule.stamp) failed = null
             val repeated = stamp > 0 && stamp == rule.stamp
             val tooSoon = stamp == 0L && rule.count > 0 && now - rule.countedAt < 60
@@ -224,9 +300,11 @@ internal fun PatrolPlan.observe(rows: Map<String, Status>, now: Long): PatrolRes
                     )
                 if (count >= (if (key == "query" && !abnormal) 3 else 2)) {
                     val since = if (abnormal) rule.since else now
+                    val keyId = "mobile-" + newId()
+                    val opening = if (abnormal) rule.opening else keyId
                     emitted +=
                         Incident(
-                            "mobile-" + newId(),
+                            keyId,
                             target.id,
                             target.revision,
                             key,
@@ -240,20 +318,38 @@ internal fun PatrolPlan.observe(rows: Map<String, Status>, now: Long): PatrolRes
                             false,
                             id,
                             name,
+                            opening = opening,
+                            samples = rule.trail,
                         )
                     rule =
                         rule.copy(
                             count = 0,
                             since = if (abnormal) 0 else now,
                             source = if (abnormal) "" else source,
+                            opening = if (abnormal) "" else opening,
+                            trigger = if (abnormal) null else value,
                         )
                 }
             } else if (failed == null || failed == abnormal) rule = rule.copy(count = 0)
             if (rule != RuleProgress()) next[key] = rule
         }
-        target.id to HostProgress(now, state, next)
+        val valid = state == "ok" && h.sample > 0 && h.sample <= now + 5 &&
+            now - h.sample <= maxOf(30L, h.interval * 3)
+        target.id to HostProgress(
+            now, state, next,
+            if (valid) h.sample else previous?.goodSample ?: 0,
+            if (automatic) state else previous?.automaticState.orEmpty(),
+            if (state == h.state && !h.cached) h.patrolSummary() else Status("unknown", "", now),
+        )
     }
-    return PatrolResult(copy(last = now, observations = updates), emitted)
+    val failures = updates.values.count { it.state !in setOf("ok", "fault", "stale") }
+    val nextTiming = if (automatic) timing.copy(
+        automatic = now,
+        failures = failures,
+        retryAt = 0,
+        successful = if (failures == 0) now else timing.successful,
+    ) else timing.copy(manual = now)
+    return PatrolResult(copy(last = now, observations = updates, timing = nextTiming), emitted)
 }
 
 internal data class Mute(val target: Binding, val rule: String, val until: Long) {
@@ -267,12 +363,18 @@ internal data class PatrolBook(
     val plans: List<PatrolPlan> = emptyList(),
     val events: List<Incident> = emptyList(),
     val mutes: List<Mute> = emptyList(),
+    val actions: List<Handling> = emptyList(),
+    val favorites: Set<Binding> = emptySet(),
+    val activity: List<HostActivity> = emptyList(),
 ) {
     fun json() =
         obj(
             "schema" to 1,
             "plans" to JSONArray(plans.map { it.json() }),
             "events" to JSONArray(events.map { it.json() }),
+            "actions" to JSONArray(actions.map { it.json() }),
+            "favorites" to JSONArray(favorites.map { obj("id" to it.id, "revision" to it.revision) }),
+            "activity" to JSONArray(activity.map { it.json() }),
             "mutes" to
                 JSONArray(
                     mutes.map {
@@ -300,6 +402,11 @@ internal data class PatrolBook(
                         it.getLong("until"),
                     )
                 },
+                o.optJSONArray("actions").mapObjects(Handling::read),
+                o.optJSONArray("favorites").mapObjects {
+                    Binding(it.getString("id"), it.getString("revision"))
+                }.toSet(),
+                o.optJSONArray("activity").mapObjects(HostActivity::read),
             )
         }
     }

@@ -3,6 +3,22 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  mobilecore:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: mobilecore/go.mod
+          cache-dependency-path: mobilecore/go.sum
+      - name: Build the collector for phone interoperability tests
+        run: go -C collector build -trimpath -o "$RUNNER_TEMP/serverloom-collector" .
+      - run: go test -race ./...
+        env:
+          LOOM_TEST_COLLECTOR: ${{ runner.temp }}/serverloom-collector
+        working-directory: mobilecore
+      - run: go vet ./...
+        working-directory: mobilecore
   collector:
     runs-on: ubuntu-latest
     steps:
@@ -21,6 +37,12 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: mobilecore/go.mod
+          cache-dependency-path: mobilecore/go.sum
+      - run: go test ./cmd/relay
+        working-directory: mobilecore
       - uses: actions/setup-node@v4
         with:
           node-version: 22

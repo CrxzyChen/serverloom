@@ -86,7 +86,7 @@ func (s *State) update(l Ledger, now int64, desktop bool, trust trustCheck) {
 	s.Open = 0
 	late := false
 	for _, a := range allowed {
-		if a.plan.NextAt < now-120 || a.plan.LastAt > now+60 {
+		if a.plan.overdue(now) {
 			late = true
 		}
 		for rule, incident := range a.target.Rules {

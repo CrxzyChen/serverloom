@@ -23,23 +23,26 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/CrxzyChen/serverloom/mobilecore/internal/serviceview"
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 )
 
 type Host struct {
 	net.Listener
-	Key      []byte
-	Pin      string
-	port     int
-	hostKey  ssh.PublicKey
-	Login    atomic.Int32
-	Checks   atomic.Int32
-	Shells   atomic.Int32
-	Commands atomic.Int32
-	cycle    atomic.Int32
-	writable sftp.Handlers
-	query    func([]byte) ([]byte, error)
+	Key          []byte
+	Pin          string
+	port         int
+	hostKey      ssh.PublicKey
+	Login        atomic.Int32
+	Checks       atomic.Int32
+	Shells       atomic.Int32
+	Commands     atomic.Int32
+	ServiceReads atomic.Int32
+	dockerReads  atomic.Int32
+	cycle        atomic.Int32
+	writable     sftp.Handlers
+	query        func([]byte) ([]byte, error)
 }
 
 func Start(port int) (*Host, error) {
@@ -147,9 +150,14 @@ func (h *Host) handle(user string, c ssh.Channel, reqs <-chan *ssh.Request) {
 			_ = r.Reply(true, nil)
 			f := files{fs: fixtureFiles()}
 			handlers := sftp.Handlers{FileGet: f, FileList: f, FilePut: f, FileCmd: f}
-			if user == "editor" {
+			if user == "editor" || user == "disk-full" || user == "no-backup" {
 				handlers = h.writable
 				handlers.FileList = ownerList{handlers.FileList}
+				handlers.FileGet = retainedDownloads{handlers.FileGet}
+				handlers.FilePut = retainedUploads{handlers.FilePut, user == "disk-full"}
+				if user == "no-backup" {
+					handlers.FileCmd = noBackup{handlers.FileCmd}
+				}
 			} else if user == "ignores-mode" {
 				handlers = h.writable
 			}
@@ -170,6 +178,11 @@ func (h *Host) handle(user string, c ssh.Channel, reqs <-chan *ssh.Request) {
 			} else if arg.Value == "fixture-over" {
 				h.Commands.Add(1)
 				io.WriteString(c, strings.Repeat("x", 26000))
+			} else if arg.Value == serviceview.Docker() || arg.Value == serviceview.Systemd() {
+				h.ServiceReads.Add(1)
+				code := h.serviceStatus(user, arg.Value == serviceview.Docker(), c)
+				_, _ = c.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{code}))
+				return
 			} else if strings.HasPrefix(arg.Value, "if [ -x /usr/local/lib/serverloom-collector/collector ];") {
 				if user == "missing" {
 					io.WriteString(c, "absent")
@@ -287,6 +300,54 @@ func (l list) ListAt(dest []os.FileInfo, off int64) (int, error) {
 // the editor account emulate a private umask. Keep the unmodified behavior
 // for the separate ignores-mode account to exercise the permission check.
 type ownerList struct{ sftp.FileLister }
+
+// A cancelled read should not damage an otherwise unchanged remote file.
+type retainedDownloads struct{ sftp.FileReader }
+
+func (d retainedDownloads) Fileread(r *sftp.Request) (io.ReaderAt, error) {
+	reader, err := d.FileReader.Fileread(r)
+	if err != nil {
+		return nil, err
+	}
+	return struct{ io.ReaderAt }{reader}, nil
+}
+
+// InMemHandler poisons the entire file on a lost connection. Model an ordinary
+// filesystem where interrupted writes leave the acknowledged prefix readable.
+type retainedUploads struct {
+	sftp.FileWriter
+	full bool
+}
+
+func (u retainedUploads) Filewrite(r *sftp.Request) (io.WriterAt, error) {
+	w, err := u.FileWriter.Filewrite(r)
+	if err != nil {
+		return nil, err
+	}
+	return stagedWriter{w, u.full}, nil
+}
+
+type stagedWriter struct {
+	io.WriterAt
+	full bool
+}
+
+func (w stagedWriter) WriteAt(b []byte, off int64) (int, error) {
+	if w.full {
+		return 0, errors.New("no space left on device")
+	}
+	return w.WriterAt.WriteAt(b, off)
+}
+
+type noBackup struct{ sftp.FileCmder }
+
+func (c noBackup) Filecmd(r *sftp.Request) error {
+	if r.Method == "Link" {
+		return os.ErrPermission
+	}
+	return c.FileCmder.Filecmd(r)
+}
+
 type ownerRows struct{ sftp.ListerAt }
 type ownerInfo struct{ os.FileInfo }
 

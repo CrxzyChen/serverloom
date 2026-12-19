@@ -14,7 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
 
-internal fun fleetDraft(readings: List<Status>, limits: List<Metric>, at: Long): String {
+internal fun fleetDraft(readings: List<FleetEvidence>, at: Long): String {
     require(readings.size in 1..8)
     return buildString {
         appendLine("请对照以下巡检快照，按风险排序，区分已确认异常、过期读数和缺测。逐台列出证据和下一步核查建议。")
@@ -22,25 +22,25 @@ internal fun fleetDraft(readings: List<Status>, limits: List<Metric>, at: Long):
         readings.forEachIndexed { i, row ->
             appendLine()
             appendLine("S${i+1}")
-            appendLine(diagnostic(row, limits, at))
+            appendLine(diagnostic(row.status, row.limits, at, row.patrol))
         }
     }
         .trim()
 }
 
 @Composable
-internal fun FleetReview(vm: LoomModel, rows: List<Pair<Host, Status>>, close: () -> Unit) {
-    var ids by remember { mutableStateOf(rows.take(8).map { it.first.id }.toSet()) }
+internal fun FleetReview(vm: LoomModel, rows: List<FleetEvidence>, close: () -> Unit) {
+    var ids by remember { mutableStateOf(rows.take(8).map { it.host.id }.toSet()) }
     var preview by remember { mutableStateOf(false) }
     var readLive by remember { mutableStateOf(false) }
-    val chosen = rows.filter { it.first.id in ids }
-    val hosts = chosen.map { it.first }
+    val chosen = rows.filter { it.host.id in ids }
+    val hosts = chosen.map { it.host }
     val available = hosts.all { vm.available(it) && vm.current(it) }
     val instant = remember(preview) { nowSeconds() }
     val draft =
         remember(ids, instant) {
             if (chosen.isEmpty()) ""
-            else fleetDraft(chosen.map { it.second }, vm.inventory.metrics, instant)
+            else fleetDraft(chosen, instant)
         }
     AssistantSheet(
         if (preview) "核对巡检摘要" else "对比巡检结果",
@@ -49,7 +49,7 @@ internal fun FleetReview(vm: LoomModel, rows: List<Pair<Host, Status>>, close: (
         if (!preview) {
             Note("已选 ${chosen.size} / 8 台 · 当前筛选有 ${rows.size} 台可对照。按异常优先预选。")
             LazyColumn(Modifier.weight(1f, fill = false)) {
-                items(rows, key = { it.first.id }) { (h, result) ->
+                items(rows, key = { it.host.id }) { (h, result, limits, patrol) ->
                     val on = h.id in ids
                     val enabled = on || ids.size < 8
                     Row(
@@ -66,7 +66,7 @@ internal fun FleetReview(vm: LoomModel, rows: List<Pair<Host, Status>>, close: (
                         Column(Modifier.weight(1f)) {
                             Text((if (on) "S${hosts.indexOf(h)+1} · " else "") + h.name)
                             Note(
-                                result.label(vm.inventory.metrics, instant) +
+                                (if (patrol) "巡检 · " else "手动 · ") + result.label(limits, instant) +
                                     " · " +
                                     result.at.moment(true)
                             )
@@ -113,7 +113,38 @@ internal fun FleetReview(vm: LoomModel, rows: List<Pair<Host, Status>>, close: (
     }
 }
 
-internal fun incidentDraft(event: Incident): String = buildString {
+private val logKeywords = listOf(
+    "内存不足" to "out of memory|oom[_ -]?kill|内存不足",
+    "空间不足" to "no space left|disk full|空间不足",
+    "权限不足" to "permission denied|access denied|权限不足|拒绝访问",
+    "连接中断" to "connection (?:reset|refused)|broken pipe|连接中断|连接被拒绝",
+    "超时" to "time(?:d[ -]?)?out|超时",
+    "服务重启" to "restart(?:ed|ing)?|服务重启",
+).map { (label, rule) -> label to Regex(rule, RegexOption.IGNORE_CASE) }
+
+internal fun localLogCounts(text: String): String {
+    if (text.isBlank()) return ""
+    val lines = text.take(4096).lines()
+    val summary = logKeywords.mapNotNull { (label, rule) ->
+        val count = lines.count(rule::containsMatchIn)
+        if (count > 0) "$label $count 行" else null
+    }
+    return "本机选取的日志共 ${lines.size} 行 · " +
+        summary.joinToString(" · ").ifEmpty { "未匹配内置关键词" }
+}
+
+internal fun relatedIncidents(event: Incident, history: List<Incident>): List<Incident> {
+    if (event.hostId.isEmpty() || event.revision.isEmpty() || event.at <= 0) return emptyList()
+    return history.filter {
+        it.key != event.key && it.hostId == event.hostId && it.revision == event.revision &&
+            it.plan == event.plan && it.rule in rules && it.at > 0 &&
+            (event.plan.isNotEmpty() || ("/" in event.key && "/" in it.key &&
+                it.key.substringBefore('/') == event.key.substringBefore('/'))) &&
+            kotlin.math.abs(it.at - event.at) <= 1800
+    }.sortedBy { kotlin.math.abs(it.at - event.at) }.take(6).sortedBy { it.at }
+}
+
+internal fun incidentDraft(event: Incident, history: List<Incident>? = null, log: String = ""): String = buildString {
     appendLine("请复盘这条巡检事件，说明已知事实、可能原因和需要补查的指标。")
     appendLine("规则  " + (rules[event.rule] ?: "其他"))
     appendLine("触发时间  " + event.since.moment(true))
@@ -122,13 +153,29 @@ internal fun incidentDraft(event: Incident): String = buildString {
         appendLine((if (event.recovery) "恢复读数  " else "告警读数  ") + m.display(event.value))
         appendLine("告警阈值  " + m.display(event.high) + "  恢复阈值  " + m.display(event.clear))
     }
-    append("以上为历史记录，不能代表当前状态。")
+    if (history != null) {
+        val nearby = relatedIncidents(event, history)
+        appendLine(if (nearby.isEmpty()) "前后 30 分钟无其他符合条件的留存事件"
+            else "前后 30 分钟内同一连接和来源的相关事件（最多 6 条）")
+        for (row in nearby) {
+            append(row.at.moment(true) + " · " + rules[row.rule])
+            append(if (row.recovery) "恢复" else "触发")
+            val metric = row.metric()
+            if (metric != null && row.value?.isFinite() == true) append(" · " + metric.display(row.value))
+            appendLine()
+        }
+    }
+    if (log.isNotBlank()) {
+        appendLine(localLogCounts(log))
+        appendLine("关键词只表示命中行数，同一行可重复计类，时间和因果关系未经核实。")
+    }
+    append("以上为历史记录，不能代表当前状态。请区分事实与推测，并建议如何用只读检查验证恢复。")
 }
 
 // Accept numerical readings and predefined labels only. Do not export remote
 // descriptions, volume names, interface labels or user-entered identifiers.
-internal fun diagnostic(status: Status, limits: List<Metric>, now: Long): String = buildString {
-    appendLine("NodeTern · 手动巡检摘要")
+internal fun diagnostic(status: Status, limits: List<Metric>, now: Long, patrol: Boolean = false): String = buildString {
+    appendLine(if (patrol) "NodeTern · 巡检计划摘要" else "NodeTern · 手动巡检摘要")
     val safe = defaults.map { m ->
         limits
             .firstOrNull { it.id == m.id && it.validate() }
@@ -151,10 +198,12 @@ internal fun diagnostic(status: Status, limits: List<Metric>, now: Long): String
                 value >= m.high -> "达到阈值"
                 else -> ""
             }
-        appendLine(m.label + "  " + m.display(value) + "   本机阈值 " + m.display(m.high) + "  " + mark)
+        val label = if (patrol) "   计划阈值 " else "   本机阈值 "
+        appendLine(m.label + "  " + m.display(value) + label + m.display(m.high) + "  " + mark)
     }
     appendLine()
-    append("单次手动检查不会触发或解除桌面告警。请结合历史和最新读数分析可能原因。")
+    append(if (patrol) "这是手机巡检计划的采样。请结合告警记录、历史和最新读数分析可能原因。"
+        else "单次手动检查不会触发或解除桌面告警。请结合历史和最新读数分析可能原因。")
 }
 
 @Composable

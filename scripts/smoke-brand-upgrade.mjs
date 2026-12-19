@@ -32,12 +32,19 @@ async function run(executable, check) {
   }
 }
 
-let previousId
+let previousId, previousPlan
 await run(oldPath, async (page, app, installed) => {
-  assert.equal((await page.locator('.brand strong').innerText()).toLowerCase(), 'serverloom')
-  previousId = await page.evaluate(async () => {
+  assert.match((await page.locator('.brand strong').innerText()).toLowerCase(), /^(serverloom|nodetern)$/)
+  ;[previousId, previousPlan] = await page.evaluate(async () => {
+    await window.servers.stop()
+    await window.servers.updateSettings({ channel: 'stable', autoCheck: false })
     await window.servers.saveServer({ name: '北区测试节点', host: 'north.example.invalid', user: 'demo', authType: 'sshAgent' })
-    return (await window.servers.load()).servers[0]?.id
+    const { id, connectionVersion } = (await window.servers.load()).servers[0]
+    const planId = await window.servers.saveWatch({ name: '升级验证', intervalMinutes: 30, desktop: false,
+      targets: [{ id, connectionVersion }] })
+    const plan = (await window.servers.watchSnapshot()).plans.find(row => row.id === planId)
+    await window.servers.enableWatch({ id: plan.id, revision: plan.revision, enabled: false })
+    return [id, planId]
   })
   assert.ok(previousId)
   console.log('Saved synthetic server in isolated profile with ' + installed.version)
@@ -54,6 +61,18 @@ await run(newPath, async (page, app, installed) => {
   assert.equal(servers.length, 1)
   assert.equal(servers[0].id, previousId)
   assert.equal(servers[0].name, '北区测试节点')
+  const { watch, settings } = await page.evaluate(async () => ({
+    watch: await window.servers.watchSnapshot(), settings: await window.servers.updateSnapshot()
+  }))
+  assert.equal(watch.plans.length, 1)
+  assert.equal(watch.plans[0].id, previousPlan)
+  assert.equal(watch.plans[0].enabled, false)
+  assert.equal(watch.plans[0].targets[0].id, previousId)
+  assert.equal(watch.plans[0].targets[0].connectionVersion, servers[0].connectionVersion)
+  assert.equal(watch.plans[0].lastAt || 0, 0)
+  assert.equal(watch.running.length, 0)
+  assert.equal(settings.channel, 'stable')
+  assert.equal(settings.autoCheck, false)
   for (const width of [1360, 880]) {
     await app.evaluate(({ BrowserWindow }, size) => {
       const w = BrowserWindow.getAllWindows()[0]
@@ -62,6 +81,12 @@ await run(newPath, async (page, app, installed) => {
       w.webContents.setZoomFactor(1)
     }, width)
     await page.waitForFunction(size => window.innerWidth === size, width)
+    await page.getByRole('button',{name:'运维首页',exact:true}).click()
+    const home=page.locator('.ops-home')
+    await home.getByText('计划已暂停',{exact:true}).waitFor()
+    assert.equal(await home.locator('.host-row').count(),1)
+    assert.equal(await home.locator('.host-row').first().getAttribute('data-bucket'),'review')
+    assert.equal(await home.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true)
     assert.equal(await page.locator('.brand .brand-cn').isVisible(), true)
     const geometry = await page.locator('.app-header').evaluate(el => {
       const box = selector => el.querySelector(selector).getBoundingClientRect()

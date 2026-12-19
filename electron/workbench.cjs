@@ -7,7 +7,7 @@ const { join, posix } = require('node:path')
 const { homedir } = require('node:os')
 const { randomUUID, createHash } = require('node:crypto')
 const { isUtf8 } = require('node:buffer')
-const { validateServer, connectionVersion, checkConnectionVersion } = require('./store.cjs')
+const { validateServer, connectionVersion, checkConnectionVersion, pinTarget } = require('./store.cjs')
 const { validateKeyPath, checkRevocation } = require('./ssh.cjs')
 const exec = promisify(execFile)
 function trustedKeys(output) {
@@ -170,6 +170,7 @@ class Workbench {
     if (!stored) throw new Error('服务器不存在')
     if (expectedVersion !== undefined) checkConnectionVersion(stored, expectedVersion)
     const server = validateServer(stored)
+    server.authorizationId = stored.authorizationId || ''
     if (server.configStatus !== 'configured') throw new Error('请先补全服务器连接配置')
     const host = server.host.replace(/^\[|\]$/g, '')
     const target = server.port === 22 ? host : `[${host}]:${server.port}`
@@ -212,7 +213,7 @@ class Workbench {
         session.sftp.on('close', () => this.close(id))
       }
       if (!quiet) {
-        try { await this.store.record({ kind: 'connection', title: kind === 'ssh' ? '打开 SSH 终端' : '打开文件管理器', detail: `${server.name} · ${server.user}@${host}:${server.port}` }) }
+        try { await this.store.record({ kind: 'connection', activity:kind==='ssh'?'terminal':'files', targets:[pinTarget(stored)], title: kind === 'ssh' ? '打开 SSH 终端' : '打开文件管理器', detail: `${server.name} · ${server.user}@${host}:${server.port}` }) }
         catch (error) { this.emit({ method: 'runtime/storageError', params: { message: error.message } }) }
       }
       await this.verifyTarget(id)
@@ -321,7 +322,7 @@ class Workbench {
     return entryOf(posix.basename(target), await call(sftp, 'lstat', target))
   }
   async audit(title, server, target) {
-    try { await this.store.record({ kind: 'command', title, detail: server.name + ' · ' + target }) }
+    try { await this.store.record({ kind: 'command', activity:'file', targets:[pinTarget(server)], title, detail: server.name + ' · ' + target }) }
     catch (error) {
       this.emit({ method: 'runtime/storageError', params: { message: error.message } })
       return '操作已完成，但记录未保存'
@@ -391,7 +392,7 @@ class Workbench {
         async () => { await this.verifyTarget(id); await checkParent(sftp,actual) },
         backup===true ? bytes=>backupText(this,id,actual,bytes) : null, trace)
       this.invalidateFiles(id)
-      await this.store.record({ kind: 'command', title: '编辑文件', detail: `${server.name} · ${target}` })
+      await this.store.record({ kind: 'command', activity:'file', targets:[pinTarget(server)], title: '编辑文件', detail: `${server.name} · ${target}` })
         .catch(error => this.emit({ method: 'runtime/storageError', params: { message: error.message } }))
       return saved
     } catch(error) {

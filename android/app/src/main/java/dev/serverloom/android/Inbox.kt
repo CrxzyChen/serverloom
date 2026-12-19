@@ -52,6 +52,12 @@ internal data class Incident(
     val read: Boolean,
     val plan: String = "",
     val planName: String = "",
+    val origin: String = "",
+    val batch: String = "",
+    val delivery: String = "",
+    val deliveryAt: Long = 0,
+    val opening: String = "",
+    val samples: List<ReadingPoint> = emptyList(),
 ) {
     fun match(hosts: List<Host>) = hosts.find { it.id == hostId && it.revision == revision }
 
@@ -79,6 +85,12 @@ internal data class Incident(
                 o.optBoolean("read"),
                 if (o.has("seq")) "" else o.optString("plan"),
                 if (o.has("seq")) "" else o.optString("planName"),
+                o.optString("origin"),
+                o.optString("batch"),
+                o.optString("delivery"),
+                o.optLong("deliveryAt"),
+                if (o.has("seq")) "" else o.optString("opening"),
+                if (o.has("seq")) emptyList() else o.optJSONArray("samples").mapObjects(ReadingPoint::read),
             )
     }
 }
@@ -102,6 +114,8 @@ internal fun mergeInbox(state: JSONObject, messages: List<JSONObject>): List<Inc
             val key = epoch + "/" + e.getLong("seq")
             if (key in known || e.getLong("at") < boundary || e.optString("rule") !in rules)
                 continue
+            // Receipt fields are local only, never trust fields from a sender.
+            listOf("origin", "batch", "delivery", "deliveryAt", "read").forEach { e.remove(it) }
             known[key] = e.put("key", key)
         }
     }
@@ -189,23 +203,45 @@ internal object Inbox {
         synchronized(this) {
             val state = read(ctx)
             if (state.optJSONObject("pair")?.optString("id") != pair.getString("id")) return
-            val added = mergeInbox(state, selected)
+            val batch = newId()
+            val added = mergeInbox(state, selected).map {
+                it.copy(origin = "relay", batch = batch, delivery = "pending")
+            }
+            fun receipts(changes: Map<String, Incident>) {
+                state.optJSONArray("events").mapObjects { row ->
+                    changes[row.optString("key")]?.let {
+                        row.put("origin", "relay").put("batch", it.batch)
+                            .put("delivery", it.delivery).put("deliveryAt", it.deliveryAt)
+                    }
+                    row
+                }
+            }
+            receipts(added.associateBy { it.key })
             file(ctx).save(state)
             revision.value++
-            if (added.isNotEmpty()) notify(ctx, added)
+            if (added.isNotEmpty()) {
+                val result = AlertDelivery.submit(ctx, added)
+                receipts(result)
+                runCatching { file(ctx).save(state); revision.value++ }
+            }
         }
     }
 
-    fun notify(ctx: Context, added: List<Incident>, local: Boolean = false) {
+    fun notify(ctx: Context, added: List<Incident>): String {
+        val local = added.first().plan.isNotEmpty()
+        if (!notificationsAllowed(ctx)) return "blocked"
         if (
             Build.VERSION.SDK_INT >= 33 &&
                 ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) !=
                     PackageManager.PERMISSION_GRANTED
         )
-            return
+            return "blocked"
         val launch =
             Intent(ctx, MainActivity::class.java)
                 .setAction("dev.serverloom.OPEN_EVENTS")
+                .setIdentifier(added.first().batch)
+                .putExtra("batch", added.first().batch)
+                .putExtra("count", added.size)
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val action =
             PendingIntent.getActivity(
@@ -226,6 +262,7 @@ internal object Inbox {
                 .build()
         ctx.getSystemService(NotificationManager::class.java)
             .notify(if (local) 1049 else notificationId, n)
+        return "posted"
     }
 
     // No host data or SSH key is needed for background catch-up.

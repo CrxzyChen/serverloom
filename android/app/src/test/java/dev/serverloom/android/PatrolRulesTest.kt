@@ -42,6 +42,53 @@ class PatrolRulesTest {
     private fun PatrolPlan.step(s: Status) = observe(mapOf(binding.id to s), s.at)
 
     @Test
+    fun manualChecksDoNotHideMissedBackgroundWork() {
+        fun PatrolPlan.tick(s: Status, automatic: Boolean) =
+            observe(mapOf(binding.id to s), s.at, automatic).plan
+        val legacy = plan.copy(last = 1000).json().apply { remove("timing") }
+        assertEquals(0L, PatrolPlan.read(legacy).timing.automatic)
+        val first = plan.tick(ok(2000), true)
+        val second = first.tick(ok(4000), false)
+        assertTrue(second.warning(4000)!!.contains("延迟"))
+        assertEquals(4000L, second.timing.manual)
+        assertEquals(2000L, second.timing.automatic)
+        assertEquals(2000L, second.timing.successful)
+        val timeout = second.tick(Status("timeout", "", at = 4100), true)
+        assertEquals(4000L, timeout.observations[binding.id]!!.goodSample)
+        assertEquals(1, timeout.timing.failures)
+        assertEquals(2000L, timeout.timing.successful)
+        val manual = timeout.tick(ok(4200), false)
+        assertTrue(manual.warning(4200)!!.contains("未取得"))
+        assertEquals("timeout", manual.observations[binding.id]!!.automaticState)
+        val recovered = manual.tick(ok(5100), true)
+        assertNull(recovered.warning(5100))
+        assertEquals(recovered, PatrolPlan.read(JSONObject(recovered.json().toString())))
+    }
+
+    @Test
+    fun onlyOneMatchingCrossSourceNoticeIsSuppressedWithinTwoMinutes() {
+        val event = plan.step(ok(1000)).plan.step(ok(1900)).events.single()
+        val relay = event.copy(key = "remote", plan = "", planName = "")
+        val notices = RecentNotices(null, 1901)
+        notices.posted(event)
+        val state = notices.json()
+        assertFalse(state.toString().contains("sample"))
+        assertFalse(RecentNotices(state, 2022).consumeOther(relay))
+        val next = RecentNotices(state, 1950)
+        assertFalse(next.consumeOther(event))
+        assertFalse(next.consumeOther(relay.copy(revision = "edited")))
+        assertFalse(next.consumeOther(relay.copy(source = "/another")))
+        assertFalse(next.consumeOther(relay.copy(value = 99.0)))
+        assertFalse(next.consumeOther(relay.copy(high = 88.0)))
+        assertFalse(next.consumeOther(relay.copy(recovery = true)))
+        assertTrue(next.consumeOther(relay.copy(at = 1940)))
+        assertFalse(next.consumeOther(relay))
+        next.posted(event)
+        next.posted(event.copy(recovery = true))
+        assertFalse(next.consumeOther(relay))
+    }
+
+    @Test
     fun alertHysteresisMissingSourceAndRecovery() {
         var result = plan.step(ok(2000))
         assertTrue(result.events.isEmpty())

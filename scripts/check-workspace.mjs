@@ -12,7 +12,7 @@ for (const name of [
 ]) delete env[name]
 const fixtures = [
   'electron', 'updates', 'recovery', 'file-drafts', 'file-review', 'host-trust', 'connection-targets', 'file-workflow', 'file-actions', 'file-center', 'file-editor',
-  'inspection', 'inspection-watch', 'resource-alerts', 'monitor',
+  'inspection', 'inspection-watch', 'resource-alerts', 'operations', 'services', 'monitor',
   'copilot', 'scheduler-approvals', 'markdown'
 ]
 for (const name of fixtures) {
@@ -21,4 +21,6 @@ for (const name of fixtures) {
     env, windowsHide: true, stdio: 'inherit'
   })
 }
-console.log('\nPassed ' + fixtures.length + ' isolated desktop workflows.')
+console.log('\nChecking real updater transport on loopback')
+execFileSync(process.execPath, ['scripts/check-updater-transport.mjs'], { env, windowsHide: true, stdio: 'inherit' })
+console.log('\nPassed ' + (fixtures.length + 1) + ' isolated desktop workflows.')

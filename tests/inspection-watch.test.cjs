@@ -5,7 +5,7 @@ const { resolve } = require('node:path')
 const { Store, forRenderer } = require('../electron/store.cjs')
 const { Inspections } = require('../electron/inspection.cjs')
 const { InspectionWatch } = require('../electron/inspection-watch.cjs')
-const { recordObservation, watchStatus, breakStreaks } = require('../electron/inspection-alerts.mjs')
+const { recordObservation, watchStatus, breakStreaks, backgroundHealth } = require('../electron/inspection-alerts.mjs')
 
 const base = 1797249600
 const network = { available: true }
@@ -162,6 +162,56 @@ async function fixture(count = 5, options = {}) {
   await f.start()
   return f
 }
+test('scheduled health is independent of manual attempts, recent failures and old snapshots', async () => {
+  const f = await fixture(1)
+  await f.watch.save(f.input())
+  assert.equal(backgroundHealth(f.plan(), base), 'waiting')
+  f.read = () => ({ installed: true, status: ok(f.now) })
+  await f.tick(0)
+  assert.equal(f.plan().lastScheduledAt, base)
+  assert.equal(f.plan().targets[0].lastGoodSample, base)
+  assert.equal(backgroundHealth(f.plan(), base - 90), 'clock')
+  f.read = () => { throw new Error('timeout') }
+  await f.tick(135, f.plan())
+  assert.equal(f.plan().lastManualAt, base + 135)
+  assert.equal(f.plan().lastScheduledAt, base)
+  assert.equal(f.plan().targets[0].lastGoodSample, base)
+  assert.equal(backgroundHealth(f.plan(), f.now), 'late')
+  await f.start()
+  assert.equal(backgroundHealth(f.plan(), f.now), 'late')
+  await f.tick()
+  assert.equal(f.plan().scheduledFailures, 1)
+  assert.equal(backgroundHealth(f.plan(), f.now), 'recent')
+  assert.equal(backgroundHealth({enabled: true, lastAt: f.now}, f.now), 'waiting')
+  await f.watch.enable({...f.plan(), enabled: false})
+  assert.equal(backgroundHealth(f.plan(), f.now), 'paused')
+  await f.watch.enable({...f.plan(), enabled: true})
+  assert.equal(backgroundHealth(f.plan(), f.now), 'waiting')
+})
+
+test('delivery receipts bind to a single batch, omit private data, never replay or mark later notices failed', async () => {
+  const f = await fixture(2)
+  await f.watch.save(f.input())
+  let fail
+  f.delivery = (_, failed) => { fail = failed }
+  await f.tick(0)
+  await f.tick()
+  const first = f.snap().events[0].batch
+  assert.ok(first && f.snap().events.every(e => e.batch === first && e.delivery === 'posted' && e.origin === 'scheduled'))
+  f.delivery = null
+  f.read = () => ({ installed: true, status: ok(f.now) })
+  await f.tick()
+  await f.tick(30, f.plan())
+  fail()
+  await f.store.queue
+  assert.equal(f.snap().notificationFailed, false)
+  assert.equal(f.snap().events.length, 4)
+  assert.ok(f.snap().events.every(e => e.batch === first ? e.delivery === 'failed' : e.delivery === 'posted' && e.origin === 'manual'))
+  await f.start()
+  assert.equal(f.notifications.length, 2)
+  assert.equal(f.snap().events.filter(e => e.delivery === 'failed').length, 2)
+})
+
 test('opt-in plans run independently, respect shared capacity and do not replace manual diagnostics', async () => {
   const f = await fixture(8)
   await f.watch.tick()
@@ -806,11 +856,36 @@ test('read-only event diagnosis keeps historical thresholds and bounded same-dev
   const recovered=await d.incident(f.snap().sequence)
   assert.match(recovered.text,/恢复读数 85%/)
   assert.match(recovered.text,/触发读数 93%/)
+  const linked=await d.incident(f.snap().sequence,{related:true,counts:[2,0,1,0,0,1,0]})
+  assert.match(linked.text,/前后 30 分钟内/)
+  assert.match(linked.text,/空间不足 1 行/)
+  assert.doesNotMatch(linked.text,/private|node-|invalid|\/data|eth0|sshAgent/)
+  await assert.rejects(d.incident(seq,{counts:[1,'private',0,0,0,0,0]}),/日志计数无效/)
   for(let n=0;n<7;n++) await f.tick()
+  await assert.rejects(d.enqueue(linked.token,{}),/过期/)
   assert.equal(f.snap().events[1].samples.length,5)
   assert.equal(f.snap().events[0].samples.length,7)
   const server=(await f.store.read()).servers[0]
   await f.store.update(data=>{data.servers[0].authorizationId='new'})
   assert.ok(server.id)
   await assert.rejects(d.incident(seq),/已变更/)
+})
+
+test('incident context is optional, bounded and bound to one authorized connection', async () => {
+  const {incidentEvidence}=require('../electron/watch-incidents.cjs')
+  const {logCounts,countSummary}=await import('../electron/incident-context.mjs')
+  const row={seq:1,serverId:'private-name',authorizationId:'private-auth',connectionVersion:'private-version',
+    planId:'private-plan',rule:'disk',kind:'alert',at:10000,since:10000,value:95,high:90,clear:80}
+  const nearby={...row,seq:2,rule:'cpu',at:8200,value:76,source:'private-device'}
+  const excluded=[{at:8199},{serverId:'other'},{authorizationId:'other'},{connectionVersion:'old'},{planId:'other'}]
+  const counts=logCounts('private-session timeout timeout\r\nNo space left on /private')
+  assert.equal(logCounts('  '),null)
+  assert.equal(countSummary(counts),'本机选取的日志共 2 行 · 空间不足 1 行 · 超时 1 行')
+  assert.throws(()=>countSummary([1,0,0,0,2,0,0]),/无效/)
+  const text=incidentEvidence(row,[row,nearby,...excluded.map(patch=>({...nearby,...patch,value:23}))],counts)
+  assert.match(text,/76%/)
+  assert.doesNotMatch(text,/private|23%|timeout/)
+  assert.doesNotMatch(incidentEvidence(row),/76%|日志/)
+  const events=Array.from({length:9},(_,i)=>({...nearby,seq:i+2,at:10000+i}))
+  assert.equal(incidentEvidence(row,events).split('76%').length-1,6)
 })

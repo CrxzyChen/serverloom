@@ -7,7 +7,7 @@ const version='0.11.0-alpha.12'
 const semver=require('semver')
 const owner='CrxzyChen',repo='serverloom',root='https://github.com/'+owner+'/'+repo+'/releases'
 const beta='0.11.0-beta.1',stable='0.11.0',later='0.12.0-alpha.1'
-const release=(v)=>({tag_name:'v'+v,prerelease:!!semver.prerelease(v),draft:false,body:'fixture'})
+const {manifest,release}=require('./update-fixtures.cjs')
 async function check(current,channel,versions,expected,installed){
  const updater=Object.assign(new EventEmitter(),{currentVersion:semver.parse(current)})
  const history=[]
@@ -22,11 +22,11 @@ async function check(current,channel,versions,expected,installed){
    if(!download)throw new Error('unexpected fake request')
    const [,v,name]=download
    if(name!=='latest'&&name!==semver.prerelease(v)?.[0])throw new Error('no alias in test feed')
-   return 'version: '+v+'\nfiles:\n  - url: fixture.exe\n    sha512: fixture\n'
+   return JSON.stringify(manifest(v))
  }}
  const provider=new GitHubProvider({owner,repo,provider:'github'},updater,{executor,platform:'win32'})
- updater.checkForUpdates=async()=>({updateInfo:await provider.getLatestVersion()})
- const u=new Updates({version:current,installed,updater,store:{read:async()=>({updates:{channel}})},fetch:async()=>({ok:true,json:async()=>versions.map(release)}),emit:()=>{}})
+ updater.checkForUpdates=async()=>({isUpdateAvailable:true,updateInfo:await provider.getLatestVersion()})
+ const u=new Updates({version:current,installed,updater,store:{read:async()=>({updates:{channel}})},fetch:async()=>Response.json(versions.map(v=>release(v))),emit:()=>{}})
  await u.init()
  const res=await u.check();u.dispose()
  const found=res.available?.version||res.phase

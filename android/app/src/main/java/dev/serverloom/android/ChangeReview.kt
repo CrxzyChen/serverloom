@@ -65,24 +65,40 @@ private fun String.characterAt(offset: Int): String =
 internal fun ChangeReview(edit: FileChange) {
     val replace = edit.kind == FileAction.Edit
     val diff = remember(edit) { if (replace) firstDifference(edit.before, edit.content) else null }
+    val changes = remember(edit) {
+        if (replace) lineChanges(edit.before, edit.content) else emptyList()
+    }
+    var selected by remember(edit) { mutableIntStateOf(0) }
+    val change = changes.getOrNull(selected)
     if (diff != null) {
         Note(
             "首处差异 · 第 ${diff.line} 行，第 ${diff.column} 列 · ${edit.before.characterAt(diff.offset)} → ${edit.content.characterAt(diff.offset)}",
             Accent,
         )
-        ReviewSide(edit.before, "原文", diff.offset, false)
+        if (changes.size > 1) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                TextButton({ selected-- }, enabled = selected > 0) { Text("上一处") }
+                Note("变更 ${selected + 1} / ${changes.size}")
+                TextButton({ selected++ }, enabled = selected < changes.lastIndex) { Text("下一处") }
+            }
+        }
+        if (change?.grouped == true) Note("变更范围较大，已合并标记。请逐页核对完整内容。", Warning)
+        ReviewSide(edit.before, "原文", change?.old, false, diff.offset.takeIf { selected == 0 })
     }
-    ReviewSide(edit.content, "写入内容 · ${edit.bytes.sizeLabel()}", diff?.offset, true)
+    ReviewSide(edit.content, "写入内容 · ${edit.bytes.sizeLabel()}", change?.new, true,
+        diff?.offset?.takeIf { selected == 0 })
 }
 
 @Composable
-private fun ReviewSide(body: String, label: String, offset: Int?, updated: Boolean) {
+private fun ReviewSide(body: String, label: String, span: ChangedLines?, updated: Boolean, focus: Int?) {
+    val offset = focus ?: span?.start
     val starts = remember(body) { reviewOffsets(body) }
     val first = remember(starts, offset) { starts.indexOfLast { it <= (offset ?: 0) } }
-    var page by remember(body, first) { mutableIntStateOf(first) }
+    var page by remember(body, span) { mutableIntStateOf(first) }
     val color = if (updated) Accent else Warning
+    val title = if (span == null) label else "$label · " + span.label()
     Text(
-        if (starts.size == 1) label else "$label · ${page+1} / ${starts.size} 页",
+        if (starts.size == 1) title else "$title · ${page+1} / ${starts.size} 页",
         color = color,
         fontSize = 13.sp,
     )
@@ -93,29 +109,25 @@ private fun ReviewSide(body: String, label: String, offset: Int?, updated: Boole
         ) {
             TextButton({ page-- }, enabled = page > 0) { Text("上一页") }
             if (offset != null)
-                TextButton({ page = first }, enabled = page != first) { Text("首处差异") }
+                TextButton({ page = first }, enabled = page != first) { Text("回到变更") }
             TextButton({ page++ }, enabled = page + 1 < starts.size) { Text("下一页") }
         }
     }
     val start = starts[page]
     val end = starts.getOrNull(page + 1) ?: body.length
     val content =
-        remember(body, start, end, offset, color) {
+        remember(body, start, end, span, color) {
             buildAnnotatedString {
                 append(body.substring(start, end).ifEmpty { "〔空文件〕" })
-                if (offset != null && offset in start until end) {
-                    val e =
-                        body.indexOf('\n', offset).let {
-                            if (it < 0) end else (it + 1).coerceAtMost(end)
-                        }
+                if (span != null && span.start < span.end && span.start < end && start < span.end) {
                     addStyle(
                         SpanStyle(
                             color = color,
                             background = color.copy(alpha = .15f),
                             fontWeight = FontWeight.Bold,
                         ),
-                        offset - start,
-                        e - start,
+                        maxOf(start, span.start) - start,
+                        minOf(end, span.end) - start,
                     )
                 }
             }

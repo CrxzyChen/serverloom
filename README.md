@@ -6,6 +6,8 @@
 
 [Download Beta.2 for Windows and Android / 下载 Windows 和 Android 公测版](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.2)
 
+**Local candidate / 本地候选版** · Windows `0.11.0-beta.6` and Android `0.1.0-beta.6` (107) can check Docker containers and systemd services over SSH. Filter failures, compare consecutive readings and add a timestamped result to an incident note. [服务状态与告警排查](docs/beta.6.md) · [Android 操作指南](docs/android-beta.6.md) · [Beta.5 总览与告警处理](docs/beta.5.md). Public downloads still point to Beta.2.
+
 NodeTern was previously called ServerLoom. The new name starts with Windows x64 `0.11.0-beta.2` and Android `0.1.0-beta.2` build 103. Both keep the existing application identities, saved connections and pairing formats. See the [logo and upgrade guide / 品牌与升级说明](docs/brand.md).
 
 > The Windows Beta is unsigned. Start with a non-production server. Remote commands run with the permissions of your SSH account. NodeTern is an independent project and has no affiliation with OpenAI.
@@ -21,7 +23,7 @@ The development build bundles the public [Codex 0.177.4](https://github.com/open
 ## Features
 
 - Persistent network monitoring: modular Linux collector, server-local SQLite history, existing-SSH queries, installation/maintenance and historical Copilot analysis. Closing the PC does not stop remote collection. [Architecture, scope and development](docs/collector.md).
-- In-app updates: Stable, Beta and Alpha channels, download progress, restart coordination and preserved queued tasks. [Update behavior and publishing](docs/updates.md).
+- Stable, Beta and Alpha update channels, cancelable installer downloads, SHA-256 verification for portable downloads, restart coordination and preserved queued tasks. [Update behavior and publishing](docs/updates.md).
 - [Encrypted local snapshots and recovery](docs/workspace.md#备份与故障恢复), optional protected file drafts, target-bound approvals and a searchable tool activity history. New chats default to per-operation approval. A historical restore suspends scheduling and interrupts unfinished work.
 - Server inventory, groups, direct SSH/SFTP/bandwidth tabs and encrypted connection export/import.
 - **多服务器巡检** checks a group on demand, ranks collector errors and stale samples, and lets you retry failed checks. The group check needs no Codex sign-in.
@@ -88,6 +90,7 @@ npm run notices
 npm run privacy:check
 npm run dist
 npm run release:check
+npm run release:rehearse
 ```
 
 Live integration scripts under `scripts/` are opt-in. They may use your account quota or connect to a server; read the script and provide explicit test inputs. CI runs unit tests/build/privacy checks; the release workflow also builds distributable assets and creates a draft for tagged versions. SSH tests use `TEST_SSH_HOST`, `TEST_SSH_USER`, `TEST_SSH_KEY` or explicit CLI arguments; they never contain a real endpoint.

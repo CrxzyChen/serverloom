@@ -1,7 +1,7 @@
 package dev.serverloom.android
 
 import android.Manifest
-import android.app.NotificationManager
+import android.content.pm.PackageManager
 import android.content.Intent
 import android.os.Build
 import android.provider.Settings
@@ -23,6 +23,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import kotlinx.coroutines.delay
+
+@Composable
+internal fun patrolClock(): Long {
+    var now by remember { mutableLongStateOf(nowSeconds()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(15000)
+            now = nowSeconds()
+        }
+    }
+    return now
+}
 
 private fun periodLabel(n: Int) =
     when {
@@ -35,17 +48,18 @@ private fun periodLabel(n: Int) =
 internal fun PatrolScreen(vm: LoomModel) {
     val a = vm.alerts
     val book = a.local
+    val now = patrolClock()
     var editing by remember { mutableStateOf<PatrolPlan?>(null) }
     var removing by remember { mutableStateOf<PatrolPlan?>(null) }
     var creating by remember { mutableStateOf(false) }
     var allowed by remember { mutableStateOf(false) }
     val permission =
         rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-            allowed = it
+            allowed = it && notificationsAllowed(vm.app)
         }
     val context = LocalContext.current
     LifecycleResumeEffect(Unit) {
-        allowed = vm.app.getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+        allowed = notificationsAllowed(vm.app)
         a.refresh()
         onPauseOrDispose {}
     }
@@ -53,7 +67,7 @@ internal fun PatrolScreen(vm: LoomModel) {
         creating = true
         editing = PatrolPlan(limits = vm.inventory.metrics)
     }
-    Top("手机定时巡检", "${book.plans.count { it.enabled }} / ${book.plans.size} 项运行", vm::back) {
+    Top("手机定时巡检", "${book.plans.count { it.enabled }} / ${book.plans.size} 项已启用", vm::back) {
         IconButton({ create() }, enabled = book.plans.size < 16 && !a.syncing) {
             Icon(Icons.Outlined.Add, "新建计划", tint = Accent)
         }
@@ -80,12 +94,14 @@ internal fun PatrolScreen(vm: LoomModel) {
                 if (!allowed) {
                     Note("通知未开启。应用内仍会记录告警和恢复。", Warning)
                     OutlinedButton({
-                        if (Build.VERSION.SDK_INT >= 33)
+                        if (Build.VERSION.SDK_INT >= 33 && context.checkSelfPermission(
+                            Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
                             permission.launch(Manifest.permission.POST_NOTIFICATIONS)
                         else
                             context.startActivity(
-                                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
                                     .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                                    .putExtra(Settings.EXTRA_CHANNEL_ID, ALERT_CHANNEL)
                             )
                     }) {
                         Text("允许巡检通知")
@@ -115,13 +131,12 @@ internal fun PatrolScreen(vm: LoomModel) {
                 }
                 Note("${p.targets.size} 台 · ${periodLabel(p.minutes)} · ${p.open} 项未恢复")
                 if (p.pausedForChange) Note("连接已更改，请重新核对并授权。", Warning)
-                if (p.last > 0) {
-                    Note(
-                        "上次检查  ${p.last.moment(true)}",
-                        if (p.enabled && nowSeconds() - p.last > p.minutes * 120 + 10) Warning
-                        else Muted,
-                    )
-                } else Note("尚无检查结果")
+                if (p.timing.automatic > 0) Note("后台检查  ${p.timing.automatic.moment(true)}")
+                else if (p.enabled) Note("等待首次后台检查")
+                if (p.timing.manual > 0) Note("手动检查  ${p.timing.manual.moment(true)}")
+                if (p.last > 0 && p.timing.manual == 0L && p.timing.automatic == 0L)
+                    Note("先前检查  ${p.last.moment(true)} · 来源未记录")
+                p.warning(maxOf(now, nowSeconds()))?.let { Note(it, Warning) }
                 if (a.reviewing == p.id) LinearProgressIndicator(Modifier.fillMaxWidth())
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
@@ -151,6 +166,8 @@ internal fun PatrolScreen(vm: LoomModel) {
                 }
                 if (expanded) {
                     HorizontalDivider(color = Hair)
+                    if (p.timing.successful > 0)
+                        Note("后台取得全部主机状态  ${p.timing.successful.moment(true)}")
                     p.targets.forEach { target ->
                         val status = p.observations[target.id]
                         Note(
@@ -161,6 +178,10 @@ internal fun PatrolScreen(vm: LoomModel) {
                                     Status(status.state, "").labelForPlan() +
                                         " · ${status.rules.values.count{it.since>0}} 项未恢复"
                         )
+                        if (status != null && status.automaticState.isNotEmpty() && p.timing.automatic > 0)
+                            Note("上轮后台 · " + Status(status.automaticState, "").labelForPlan())
+                        if (status != null && status.goodSample > 0)
+                            Note("最近正常采样  ${status.goodSample.moment(true)}")
                     }
                     Note("告警 / 恢复")
                     p.limits.forEach { m ->
@@ -189,7 +210,7 @@ internal fun PatrolScreen(vm: LoomModel) {
                 }
             }
         item {
-            Note("持续 2 次异常触发告警，连接查询连续失败 3 次告警，连续 2 次达到恢复条件后通知。重复采样不计数。手机与桌面各自判断，监控同一台主机可能收到两份通知。")
+            Note("持续 2 次异常触发告警，连接查询连续失败 3 次告警，连续 2 次达到恢复条件后通知。重复采样不计数。手机与桌面独立判断，2 分钟内匹配的跨端提醒会合并，两条记录都保留。")
         }
     }
     editing?.let { plan -> PatrolEditor(vm, plan, creating) { editing = null } }

@@ -1,7 +1,7 @@
 {
   "name": "serverloom",
   "productName": "NodeTern",
-  "version": "0.11.0-beta.2",
+  "version": "0.11.0-beta.6",
   "description": "AI-assisted desktop server operations with SSH, SFTP and local scheduling",
   "private": true,
   "main": "electron/main.cjs",
@@ -24,7 +24,8 @@
     "privacy:check": "node scripts/privacy-check.mjs",
     "notices": "node scripts/third-party-notices.mjs",
     "dist": "npm run build && node scripts/build-release.mjs",
-    "release:check": "node scripts/check-release.mjs"
+    "release:check": "node scripts/check-release.mjs",
+    "release:rehearse": "node scripts/check-updater-transport.mjs --packaged"
   },
   "dependencies": {
     "@xterm/addon-fit": "0.11.0",
@@ -41,6 +42,7 @@
     "@vitejs/plugin-vue": "^5.2.0",
     "electron": "44.3.0",
     "electron-builder": "^26.0.0",
+    "js-yaml": "4.3.2",
     "playwright": "^1.55.0",
     "vite": "^6.0.0"
   },
@@ -55,6 +57,7 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
+      "mobilecore/internal/serviceview/commands.json",
       "package.json",
       "resources/branding/**/*",
       "LICENSE",

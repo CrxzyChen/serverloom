@@ -55,6 +55,11 @@ internal fun ChangeDialog(manager: RemoteFiles, edit: FileChange) {
             Section(manager.host?.name.orEmpty())
             Note(manager.host?.address.orEmpty())
             if (manager.message.isNotBlank()) Note(manager.message, Warning)
+            manager.pendingWrite?.let { row ->
+                Note("上次写入尚未核实。请先核对，避免重复操作。", Warning)
+                OutlinedButton({ manager.inspectReceipt(row) }) { Text("只读核对上次写入") }
+                manager.reviewed?.takeIf { it.first == row }?.let { ReceiptStatus(row, it.second) }
+            }
             if (review) {
                 Label(edit.kind.title, if (replace) Warning else Accent)
                 if (edit.kind == FileAction.Rename) Note("原路径\n" + edit.original!!.path(edit.dir))
@@ -195,7 +200,7 @@ internal fun ChangeDialog(manager: RemoteFiles, edit: FileChange) {
             Spacer(Modifier.weight(1f))
             Button(
                 { if (review) manager.commit(edit) else review = true },
-                enabled = problem == null,
+                    enabled = problem == null && manager.canSubmit,
             ) {
                 Text(if (!review) "核对变更" else if (replace) "备份并替换" else "确认" + edit.kind.title)
             }

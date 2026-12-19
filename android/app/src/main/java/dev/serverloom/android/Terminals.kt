@@ -87,6 +87,7 @@ internal class TerminalSession(
                 link.io { openTerminal(initialColumns, initialRows) }
                 state = "已连接"
                 connected = true
+                vm.alerts.activity(host, "terminal")
                 coroutineScope {
                     val writer = launch {
                         for (bytes in inputs) {

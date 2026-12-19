@@ -36,6 +36,7 @@ internal fun Exception.present(): String =
     }
 
 internal class LoomModel(val app: Application) : AndroidViewModel(app) {
+    val updates = AndroidUpdates(app, viewModelScope)
     val vault = Vault(app, "inventory")
     private val snapshots = Vault(app, "snapshots")
     private val cacheAccess = Mutex()
@@ -53,6 +54,7 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
             Vault(app, "notifications").exists ||
             Vault(app, "assistant").exists ||
             Vault(app, FILE_DRAFTS).exists ||
+            Vault(app, JOURNAL).exists ||
             Vault(app, "patrol").exists
 
     var locked by mutableStateOf(privateData() && secured())
@@ -69,6 +71,7 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
 
     var group by mutableStateOf<String?>(null)
     var search by mutableStateOf("")
+    var favoritesOnly by mutableStateOf(false)
     var error by mutableStateOf("")
     var notice by mutableStateOf("")
     var writing by mutableStateOf(false)
@@ -123,6 +126,7 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
     val files = RemoteFiles(this, viewModelScope)
     val shell = Terminals(this, viewModelScope)
     val alerts = Alerts(this, viewModelScope)
+    val services = ServiceMonitor(this, viewModelScope)
     val assistant = Assistant(this, viewModelScope)
     val visibleHosts
         get() =
@@ -196,7 +200,9 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
     }
 
     fun pause() {
+        services.close()
         isForeground = false
+        alerts.cancelProbe()
         assistant.stop()
         files.drafts.flush()
         if (files.changing || files.following) files.cancel()
@@ -219,6 +225,9 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
     fun lock() = lock(keepDeviceFlow = false)
 
     private fun lock(keepDeviceFlow: Boolean) {
+        services.close()
+        updates.close()
+        alerts.cancelProbe()
         assistant.lock(keepDeviceFlow)
         if (writing) {
             lockPending = true
@@ -239,6 +248,7 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
         error = ""
         notice = ""
         search = ""
+        favoritesOnly = false
         group = null
         alerts.hide()
         if (secured() && privateData()) {
@@ -249,15 +259,19 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
     }
 
     fun navigate(next: Page, host: Host? = null) {
+        services.close()
+        if (next != Page.Events) alerts.focusNotice()
         if (page == Page.Assistant && next != Page.Assistant) assistant.stop()
         if (page != next) notice = ""
         if (page == Page.Files && next != Page.Files) files.close()
         if (page == Page.Import && next != Page.Import) clearImport()
+        if (page == Page.Updates && next != Page.Updates) updates.close()
         if (page == Page.Overview && next != Page.Overview) resetHistory()
         if (next == Page.Edit || host != null) targetId = host?.id
         if (next in listOf(Page.Fleet, Page.Events, Page.Sessions, Page.Settings, Page.Assistant))
             targetId = null
         page = next
+        if (next == Page.Updates) updates.restore()
         if (next == Page.Events || next == Page.Patrol) alerts.refresh()
     }
 
@@ -268,7 +282,7 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
             Page.Edit ->
                 if (target == null) navigate(Page.Fleet) else navigate(Page.Overview, target)
             Page.Pair -> navigate(Page.Events)
-            Page.Export -> navigate(Page.Settings)
+            Page.Export, Page.Updates -> navigate(Page.Settings)
             Page.Patrol -> navigate(Page.Events)
             else -> navigate(Page.Fleet)
         }
@@ -310,6 +324,8 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
                         next.hosts.none { it.id == old.id && it.revision == old.revision }
                     }
                 if (invalidated.isNotEmpty()) {
+                    services.close()
+                    alerts.cancelProbe()
                     stopGroup()
                     assistant.changed(invalidated)
                     invalidated.forEach { old ->
@@ -501,8 +517,33 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
         groupRunning = false
     }
 
+    suspend fun readStatus(h: Host): Status =
+        when {
+            !available(h) ->
+                Status("unconfigured", h.missing ?: "需先解锁私钥")
+            else ->
+                try {
+                    withTimeout(10_000) {
+                        val link = connect(h)
+                        try {
+                            Status.read(
+                                JSONObject(link.io { status() })
+                            )
+                        } finally {
+                            link.close()
+                        }
+                    }
+                } catch (_: TimeoutCancellationException) {
+                    Status("timeout", "10 秒内未获得响应，未确认主机状态")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Status("failed", e.present())
+                }
+        }
+
     fun inspect(hosts: List<Host>) {
-        if (groupRunning || hosts.isEmpty() || !isForeground) return
+        if (groupRunning || alerts.probing != null || hosts.isEmpty() || !isForeground) return
         groupRunning = true
         val batch = hosts.toList()
         checking.addAll(batch.map { it.id })
@@ -513,30 +554,7 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
                     batch.forEach { h ->
                         launch {
                             pool.withPermit {
-                                val result =
-                                    when {
-                                        !available(h) ->
-                                            Status("unconfigured", h.missing ?: "需先解锁私钥")
-                                        else ->
-                                            try {
-                                                withTimeout(10_000) {
-                                                    val link = connect(h)
-                                                    try {
-                                                        Status.read(
-                                                            JSONObject(link.io { status() })
-                                                        )
-                                                    } finally {
-                                                        link.close()
-                                                    }
-                                                }
-                                            } catch (_: TimeoutCancellationException) {
-                                                Status("timeout", "10 秒内未获得响应，未确认主机状态")
-                                            } catch (e: CancellationException) {
-                                                throw e
-                                            } catch (e: Exception) {
-                                                Status("failed", e.present())
-                                            }
-                                    }
+                                val result = readStatus(h)
                                 ensureActive()
                                 if (current(h)) statuses[h.id] = result.fallback(statuses[h.id])
                                 checking.remove(h.id)
@@ -601,6 +619,7 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        services.close()
         assistant.lock()
         shell.closeAll()
         files.close()

@@ -6,13 +6,10 @@ import SupportReport from './components/SupportReport.vue'
 import BackupCenter from './components/BackupCenter.vue'
 import UpdateSettings from './components/UpdateSettings.vue'
 import { Download } from 'lucide-vue-next'
-import SchedulerPane from './components/SchedulerPane.vue'
-import { Clock, Bell, AlarmClock } from 'lucide-vue-next'
+import { Clock, Bell, AlarmClock, LayoutDashboard } from 'lucide-vue-next'
 import FilesPane from './components/FilesPane.vue'
 import TransferCenter from './components/TransferCenter.vue'
-import MonitorPane from './components/MonitorPane.vue'
 import InspectionPane from './components/InspectionPane.vue'
-import InspectionWatchPane from './components/InspectionWatchPane.vue'
 import DiagnosticReview from './components/DiagnosticReview.vue'
 import ServerSidebar from './components/ServerSidebar.vue'
 import MigrationDialog from './components/MigrationDialog.vue'
@@ -26,11 +23,17 @@ import { Minus, Copy, MessageSquare, FolderOpen, PanelRight, Maximize2, Minimize
 import MarkdownMessage from './components/MarkdownMessage.vue'
 import { Server, Plus, Search, ArrowUp, Square, Activity, Settings2, Terminal, ChevronRight, ShieldCheck, CircleHelp, PanelLeft, X, Cpu, History, ArrowRight, RefreshCw } from 'lucide-vue-next'
 const TerminalPane = defineAsyncComponent(() => import('./components/TerminalPane.vue'))
+const SchedulerPane = defineAsyncComponent(() => import('./components/SchedulerPane.vue'))
+const MonitorPane = defineAsyncComponent(() => import('./components/MonitorPane.vue'))
+const OperationsHome = defineAsyncComponent(() => import('./components/OperationsHome.vue'))
+const InspectionWatchPane = defineAsyncComponent(() => import('./components/InspectionWatchPane.vue'))
 const transferCenter=ref(null)
 const updateState=ref({version:'',phase:'idle',channel:'alpha',autoCheck:true})
-const updateLabel=computed(()=>({checking:'检查更新中',available:'发现新版本',downloading:`下载更新 ${updateState.value.progress}%`,ready:'更新已就绪',waiting:'等待完成后更新',installing:'正在安装更新',error:'更新失败',current:'已是最新版本',idle:'软件更新'}[updateState.value.phase]))
+const updateLabel=computed(()=>({saving:'保存更新设置',checking:'检查更新中',picking:'选择更新文件',verifying:`核对文件 ${updateState.value.progress}%`,available:'发现新版本',downloading:`下载更新 ${updateState.value.progress}%`,canceling:'正在取消下载',ready:'更新已就绪',confirming:'请确认更新',waiting:'等待完成后更新',resuming:'恢复任务调度',installing:'正在安装更新',error:'更新失败',current:'当前通道暂无更新',idle:'软件更新'}[updateState.value.phase]))
 async function showUpdates(){selectNav('settings');await nextTick();document.getElementById('software-updates')?.scrollIntoView()}
-async function updateAction(name,value){try{const result=await api[name](value);if(result?.phase)updateState.value=result}catch(e){error.value=e.message}}
+// Updates arrive in order through updates/changed. A late IPC return (such as
+// a cancel acknowledgment) must never overwrite a newer download state.
+async function updateAction(name,value){try{await api[name](value)}catch(e){error.value=e.message}}
 const scheduleState=ref({tasks:[],runs:[],paused:false,current:null}), desktop=ref({loginStartup:false,startHidden:false})
 const watchState = ref({ serial: -1, stats: {}, plans: [], events: [], running: [] })
 const thresholdsByConnection = computed(() => new Map(watchState.value.plans.flatMap(plan => plan.enabled && plan.thresholds
@@ -123,7 +126,7 @@ const statusText = computed(() => ({ stopped: '未启动', starting: '正在启�
 const prompts = [ { title: '查看硬件状态', text: '查看这台服务器当前的 CPU、内存、磁盘和系统负载，并分析异常。', icon: Cpu }, { title: '制定巡检计划', text: '为这台服务器制定一份日常巡检计划。', icon: Activity }, { title: '分析故障日志', text: '我想排查服务故障，请告诉我需要提供哪些日志。', icon: Terminal } ]
 let unsubscribe, previousFocus
 async function perform(fn) { error.value = ''; busy.value = true; try { return await fn() } catch (e) { error.value = e.message } finally { busy.value = false } }
-let loadRequest = 0
+let loadRequest = 0, initialLoad = true
 async function load() {
   if (!api) return
   const request = ++loadRequest
@@ -131,6 +134,11 @@ async function load() {
   updateApprovals(data.approvalSnapshot)
   if (request !== loadRequest) return
   servers.value = data.servers
+  if (initialLoad && data.servers.length && compactWorkspace.value && !activeTab.value && page.value === 'workspace') {
+    sidebar.value = false
+    copilot.value = false
+  }
+  initialLoad = false
   setWatchState(data.inspectionWatch)
   groups.value = data.groups || []
   history.value = data.history
@@ -297,6 +305,8 @@ let saveTimer
 watch([sessions, messages, conversationId, input, copilotWidth, sidebarWidth], () => { clearTimeout(saveTimer); saveTimer = setTimeout(saveWorkspace, 250) }, { deep: true })
 let lastOverview
 function reveal(tab) { activeTab.value = tab.id; selected.value = tab.server?.id || ''; page.value = 'workspace'; expanded.value = false; if (compactWorkspace.value) { copilot.value = false; sidebar.value = false } }
+const homeActive = computed(() => page.value === 'workspace' && !activeTab.value && !expanded.value && (!compactWorkspace.value || !copilot.value))
+function openHome() { nav.value = 'servers'; reveal({id:''}) }
 function openOverview(server) { if (!server) return; let tab = tabs.value.find(t => t.kind === 'overview' && t.server.id === server.id); if (!tab) { tab = { id: crypto.randomUUID(), kind: 'overview', server, title: '概览' }; tabs.value.push(tab); lastOverview = { id: tab.id, at: Date.now(), serverId: server.id } }; reveal(tab) }
 const serversById = computed(() => new Map(servers.value.map(server => [server.id, server])))
 function staleTab(tab) {
@@ -314,13 +324,13 @@ watch(serversById, current => {
     else if (current.has(tab.server.id)) tab.server = { ...tab.server, name: current.get(tab.server.id).name }
   }
 }, {flush:'sync'})
-function openWatch({ groupId, history = false } = {}) {
+function openWatch({ groupId, history = false, notification } = {}) {
   let tab = tabs.value.find(t => t.kind === 'watch')
   if (!tab) {
     tabs.value.push({ id: crypto.randomUUID(), kind: 'watch', title: '定时巡检' })
     tab = tabs.value.at(-1)
   }
-  tab.scope = { groupId, history }
+  tab.scope = { groupId, history, notification }
   reveal(tab)
 }
 function openInspection(groupId, start) {
@@ -409,8 +419,9 @@ async function ask(value) {
 function selectNav(value) { nav.value = value; sidebar.value = !compactWorkspace.value || ['servers', 'scheduler'].includes(value); if (compactWorkspace.value && ['history', 'settings', 'scheduler'].includes(value)) copilot.value = false; if (value === 'history' || value === 'settings') { page.value = value; perform(load) } else page.value = 'workspace' }
 function measure() {
   compactWorkspace.value = compactLayout.matches
-  // In compact mode Copilot hides the workspace, including its active modal.
-  if (compactWorkspace.value && document.querySelector('.center-workspace dialog[open]')) {
+  // Keep the workspace mounted for its local and teleported dialogs. A width
+  // change must not discard an incident draft or its in-flight service query.
+  if (compactWorkspace.value && document.querySelector('.center-workspace dialog[open], dialog.incident[open], dialog.service-dialog[open]')) {
     copilot.value = false
     sidebar.value = false
   }
@@ -433,7 +444,9 @@ function keyResize(event, target) { if (['ArrowLeft', 'ArrowRight'].includes(eve
 <div @dragover.prevent @drop="dropPackage" class="desktop-shell" :class="{ 'copilot-expanded': expanded, 'copilot-open': copilot, 'window-inactive': !windowInfo.focused, 'window-maximized': windowInfo.maximized }" :style="{ '--sidebar-width': sidebarWidth + 'px', '--copilot-width': copilotWidth + 'px' }">
   <header class="app-header"><div class="brand"><img class="brand-logo" :src="logo" alt="" draggable="false" /><strong>NodeTern</strong><span class="brand-cn" lang="zh-CN">巡燕</span></div><div class="header-caption">服务器运维工作空间</div><div class="header-actions"><button v-if="watchLabel" class="watch-indicator" :class="{issue:watchState.stats.open || watchState.error}" :aria-label="'巡检提醒，'+watchLabel" :title="watchLabel" @click="openWatch({history:!!watchState.stats.unread})"><Bell :size="16"/>{{ watchState.stats.unread || watchState.stats.open || watchState.stats.invalid || '' }}</button><button aria-label="切换侧边栏" :aria-pressed="sidebar" @click="sidebar = !sidebar"><PanelLeft :size="17" /></button><button aria-label="切换 Copilot 面板" :aria-pressed="copilot" @click="copilot = !copilot; expanded = false"><PanelRight :size="17" /></button><span class="runtime-indicator"><span class="status-dot" :class="state" />{{ statusText }}</span></div><div class="window-controls" role="group" aria-label="窗口控制"><button aria-label="最小化窗口" title="最小化" @click="controlWindow('minimize')"><Minus :size="15" /></button><button :aria-label="windowInfo.maximized || windowInfo.fullscreen ? '还原窗口' : '最大化窗口'" :title="windowInfo.maximized || windowInfo.fullscreen ? '还原窗口' : '最大化'" @click="controlWindow('toggleMaximize')"><Copy v-if="windowInfo.maximized || windowInfo.fullscreen" :size="13" /><Square v-else :size="12" /></button><button class="window-close" aria-label="关闭窗口" title="关闭" @click="controlWindow('close')"><X :size="16" /></button></div></header>
   <div class="desktop-body">
-    <nav class="activity-rail" aria-label="主导航"><button :class="{ active: nav === 'servers' }" aria-label="运维工作台" @click="selectNav('servers')"><Server :size="21" /><span>服务器</span></button><button :class="{ active: nav === 'history' }" aria-label="操作记录" @click="selectNav('history')"><History :size="21" /><span>记录</span></button><button :class="{active:nav==='scheduler'}" aria-label="定时任务" @click="selectNav('scheduler')"><Clock :size="21"/><span>Scheduler</span></button><div class="rail-spacer" /><button aria-label="打开 Copilot" :class="{ active: copilot }" @click="copilot = !copilot; expanded = false"><MessageSquare :size="21" /><span>Copilot</span></button><button aria-label="运行时设置" :class="{ active: nav === 'settings' }" @click="selectNav('settings')"><Settings2 :size="21" /><span>设置</span></button></nav>
+    <nav class="activity-rail" aria-label="主导航">
+      <button v-if="servers.length" :class="{ active: nav === 'servers' && homeActive && (!compactWorkspace || !sidebar) }" aria-label="运维首页" @click="openHome"><LayoutDashboard :size="21"/><span>总览</span></button>
+      <button :class="{ active: nav === 'servers' && (!servers.length || !homeActive || (compactWorkspace && sidebar)) }" aria-label="运维工作台" @click="selectNav('servers')"><Server :size="21" /><span>服务器</span></button><button :class="{ active: nav === 'history' }" aria-label="操作记录" @click="selectNav('history')"><History :size="21" /><span>记录</span></button><button :class="{active:nav==='scheduler'}" aria-label="定时任务" @click="selectNav('scheduler')"><Clock :size="21"/><span>Scheduler</span></button><div class="rail-spacer" /><button aria-label="打开 Copilot" :class="{ active: copilot }" @click="copilot = !copilot; expanded = false"><MessageSquare :size="21" /><span>Copilot</span></button><button aria-label="运行时设置" :class="{ active: nav === 'settings' }" @click="selectNav('settings')"><Settings2 :size="21" /><span>设置</span></button></nav>
     <aside v-show="sidebar && !expanded" class="asset-panel">
       <div class="panel-heading"><strong>{{ { scheduler:'Scheduler', servers: '服务器', tools: '工具', history: '操作记录', settings: '运行时' }[nav] }}</strong><button aria-label="收起功能侧栏" @click="sidebar = false"><PanelLeft :size="15" /></button></div>
       <ServerSidebar v-if="nav === 'servers'" :servers="servers" :groups="groups" :selected="selected" @select="openOverview" @terminal="openTerminal" @new-terminal="newTerminal" @inspect="openInspection" @open="openTool" @edit="openEditor" @chat="server => newChat(server.id)" @migrate="ids => migration.openExport(ids)" @import="migration.openImport()" @changed="perform(load)" @error="error = $event" />
@@ -461,8 +474,10 @@ function keyResize(event, target) { if (['ArrowLeft', 'ArrowRight'].includes(eve
     </aside>
     <div v-if="sidebar && !expanded" class="splitter asset-splitter" role="separator" aria-label="调整功能侧栏宽度" aria-orientation="vertical" :aria-valuenow="sidebarWidth" tabindex="0" @pointerdown="beginDrag($event, 'sidebar')" @keydown="keyResize($event, 'sidebar')" />
     <main class="center-workspace" v-show="!expanded">
-      <div class="tab-strip" role="tablist" aria-label="工具标签页"><div v-for="tab in tabs" :key="tab.id" class="tab-item" :class="{ active: activeTab === tab.id && page === 'workspace' }"><button role="tab" :aria-selected="activeTab === tab.id && page === 'workspace'" @click="reveal(tab)">{{ tab.title }}{{ tab.server ? ' · '+tab.server.name : '' }}{{ staleTab(tab) ? '（旧连接）' : '' }}{{ dirtyFiles.has(tab.id) ? ' *' : '' }}</button><button :aria-label="'关闭 ' + tab.title + (tab.server ? ' · '+tab.server.name : '')" @click="closeTab(tab.id)"><X :size="13" /></button></div></div>
-      <div v-show="page === 'workspace'" class="workspace-stack"><section v-show="!activeTab" class="workspace-home"><div class="eyebrow">SERVER WORKSPACE</div><h1>选择服务器，开始工作。</h1><p>单击打开概览，双击进入 SSH；右键直接打开文件和监控。</p><div class="home-secondary"><button @click="openEditor()">添加服务器</button><button @click="migration.openImport()">导入连接包</button></div></section>
+      <div v-show="tabs.length || !servers.length || page!=='workspace'" class="tab-strip" role="tablist" aria-label="工具标签页"><div v-for="tab in tabs" :key="tab.id" class="tab-item" :class="{ active: activeTab === tab.id && page === 'workspace' }"><button role="tab" :aria-selected="activeTab === tab.id && page === 'workspace'" @click="reveal(tab)">{{ tab.title }}{{ tab.server ? ' · '+tab.server.name : '' }}{{ staleTab(tab) ? '（旧连接）' : '' }}{{ dirtyFiles.has(tab.id) ? ' *' : '' }}</button><button :aria-label="'关闭 ' + tab.title + (tab.server ? ' · '+tab.server.name : '')" @click="closeTab(tab.id)"><X :size="13" /></button></div></div>
+      <div v-show="page === 'workspace'" class="workspace-stack">
+        <OperationsHome v-if="servers.length" v-show="!activeTab" :active="homeActive" :servers="servers" :groups="groups" :snapshot="watchState" @open="openTool" @inspect="openInspection" @watch="openWatch"/>
+        <section v-else v-show="!activeTab" class="workspace-home"><div class="eyebrow">SERVER WORKSPACE</div><h1>选择服务器，开始工作。</h1><p>单击打开概览，双击进入 SSH；右键直接打开文件和监控。</p><div class="home-secondary"><button @click="openEditor()">添加服务器</button><button @click="migration.openImport()">导入连接包</button></div></section>
       <template v-for="tab in tabs" :key="tab.id"><SchedulerPane v-if="tab.kind === 'schedule'" v-show="activeTab === tab.id" :task-id="tab.taskId" :snapshot="scheduleState" :servers="servers" :sessions="sessions" :models="cp.models" @changed="refreshSchedules" @open="openSchedule" @conversation="openRun"/><InspectionPane v-else-if="tab.kind === 'inspection'" :thresholds="thresholdsByConnection" v-show="activeTab === tab.id" :scope="tab.scope" :servers="servers" :groups="groups" :active="page === 'workspace' && activeTab === tab.id && !expanded && (!compactWorkspace || !copilot)" @overview="openOverview" @open="openTool" @watch="groupId => openWatch({groupId})"/>
         <InspectionWatchPane v-else-if="tab.kind === 'watch'" v-show="activeTab === tab.id" :scope="tab.scope" :snapshot="watchState" :servers="servers" :groups="groups" @open="openTool"/>
         <ServerOverview v-else-if="tab.kind === 'overview'" v-show="activeTab === tab.id" :server="servers.find(s => s.id === tab.server.id) || tab.server" :testing="testing" @open="openTool" @edit="openEditor" @test="checkConnection" @chat="server => newChat(server.id)" @migrate="server => migration.openExport([server.id])" /><div v-else-if="tab.kind !== 'files' && staleTab(tab)" v-show="activeTab === tab.id" class="pane-error" role="alert">服务器连接配置已变化，旧工具已停用。请核对目标后从服务器列表重新打开。</div><TerminalPane v-else-if="tab.kind === 'ssh'" :initial-directory="tab.path" @new-terminal="newTerminal" v-show="activeTab === tab.id" :server="tab.server" :active="page === 'workspace' && activeTab === tab.id && !expanded && (!compactWorkspace || !copilot)" /><FilesPane v-else-if="tab.kind === 'files'" v-show="activeTab === tab.id" :ref="pane => registerFilePane(tab.id, pane)" :server="tab.server" :initial-path="tab.path" :path-request="tab.pathRequest" :active="page==='workspace' && activeTab===tab.id && !expanded && (!compactWorkspace || !copilot)" :stale="staleTab(tab)" @dirty="setFileDirty(tab.id, $event)" @operation="setFileOperation(tab.id, $event)" @terminal="newTerminal" @new-files="newFiles" @transfers="transferCenter?.open()" @ask="ask" /><MonitorPane v-else :event-focus="tab.eventFocus" @clear-event="tab.eventFocus=null;tab.title=toolKinds.find(t=>t.kind==='bandwidth').title" :thresholds="thresholdsByConnection.get(tab.server.connectionVersion)" v-show="activeTab === tab.id" :server="tab.server" :active="page === 'workspace' && activeTab === tab.id && !expanded && (!compactWorkspace || !copilot)" @ask="ask" /></template></div>

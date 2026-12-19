@@ -1,8 +1,8 @@
 # NodeTern 巡燕 · Android 工程
 
-桌面启动名称由系统语言决定。中文显示「巡燕」，其他语言显示「NodeTern」。构建 103 沿用 `dev.serverloom.android` 及原签名库。修改图标请在仓库根目录执行 `npm run brand:render`，参见[图标规范](../docs/brand.md)。
+桌面启动名称由系统语言决定。中文显示「巡燕」，其他语言显示「NodeTern」。构建 107 沿用 `dev.serverloom.android` 及原签名库。修改图标请在仓库根目录执行 `npm run brand:render`，参见[图标规范](../docs/brand.md)。
 
-[Beta.2 试用指南](../docs/android-beta.2.md)介绍手机直连、AI 诊断、定时巡检、文件编辑和桌面告警配对。[路线图](../docs/roadmap.md)列出与 Windows 版的能力对照，[初版方案](../docs/android.md)保留立项记录。
+[Beta.6 候选版指南](../docs/android-beta.6.md)介绍 Docker 与 systemd 服务状态、运维总览、处理备注、只读复查、版本检查、安装包核对、手机直连、AI 诊断、定时巡检、文件编辑和桌面告警配对。[路线图](../docs/roadmap.md)列出与 Windows 版的能力对照，[初版方案](../docs/android.md)保留立项记录。
 
 ## 项目布局
 
@@ -23,6 +23,20 @@
 终端仅允许加载包内的 HTML、JS 和 CSS。构建时从锁定的 npm 依赖生成兼容 Android 10 的 xterm 资产。WebView 通过指定来源的 WebMessagePort 传递输入、选区、尺寸和写入确认。页面完成握手后才建立 SSH，重建页面只回放输出缓冲区。文件管理器不请求全盘访问权限。
 
 编辑器默认不持久化内容。用户为本次编辑勾选加密草稿后，使用单独的 `file-drafts` 密钥和原子台账，最多 32 份、正文总量 2 MiB。恢复时检查连接标识、连接版本、路径、远端版本和原文 SHA-256。冲突只可载入为新文件。存储层串行处理写入和移除，避免延迟保存的草稿在移除后重新出现。
+
+构建 104 将写入核对、下载进度和回收记录保存在单独加密的 `file-receipts` 台账中。记录只绑定原连接版本。下载记录保存文档标识的摘要，不保留授权 URI，续传须重新选择文档。确认批量清单后，由应用内私有的 `dataSync` 前台服务顺序执行。后台传输仅适用于免交互的连接，进程重启不会自动恢复清单。调试版的 `TestTreeProvider` 只访问隔离测试目录，发布包不包含此组件。
+
+手机巡检和桌面转发各自保存事件，使用独立的短期提醒记录合并相同的跨来源通知。历史记录缺少来源时不会被当作成功的后台检查。通知点击定位原批次。用户正在编辑、导入、使用助手或传输文件时，应用会提示稍后查看，保留当前操作。
+
+## 运维总览与告警处理
+
+`FleetStatus.kt` 按当前连接版本合并最近检查和各计划的未恢复事件。收藏绑定同一版本。状态计数按主机去重，规则与阈值仍归属各自的计划。`IncidentHandling.kt` 按计划、目标、规则、来源及触发标识关联事件。旧数据沿用原来源和触发时间。处理记录保存在设备的加密巡检台账中。后台计划负责确认恢复，手动复查只取一次采集器状态，不改变计划计数。
+
+## 手动更新
+
+`AndroidUpdates.kt` 管理检查和取消。通道偏好保存在应用内，不与服务器、连接包或 Windows 同步。`ReleaseIndex.kt` 读取 [GitHub Releases API](https://docs.github.com/en/rest/releases/releases#list-releases) 返回的公开列表，限制为最近 100 项、最多 4 MiB。按 APK 文件名排序和筛选，验证精确仓库、标签、名称与下载地址。只保留所选文件的公开信息，最多 24 小时。切换通道、版本或架构后作废。
+
+`ApkReview.kt` 对系统文件选择器返回的内容流作一次有界复制，读取副本时核对系统返回的包名、当前签名集合、版本与原生库架构。文件上限为 384 MiB。证书取自 [SigningInfo.getApkContentsSigners](https://developer.android.com/reference/android/content/pm/SigningInfo#getApkContentsSigners())。为兼容 [Android 10 的归档解析器](https://github.com/aosp-mirror/platform_frameworks_base/blob/android-10.0.0_r1/core/java/android/content/pm/PackageManager.java#L5134-L5155)，请求证书信息时同时设置旧标志，仅比较当前签名集合。应用不接管系统安装，不持久化所选 URI 或本地核对结果。
 
 ## Windows 本地构建
 
@@ -48,14 +62,14 @@ $work = Join-Path $env:LOCALAPPDATA ('NodeTernBuilds/qa-' + (Get-Date -Format 'y
 $work = Join-Path $env:LOCALAPPDATA ('NodeTernBuilds/signed-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
 & ./scripts/build-android.ps1 -WorkDir $work -Sign
 $cert = '196dfedc447d2b6c3749683e9b3ff096242f1cfb0bcf7f5eaa21ebabe9c5f0ac'
-& ./scripts/check-android.ps1 -Apk "$work/packages/NodeTern-Android-0.1.0-beta.2.apk" -ExpectedCertificate $cert
-& ./scripts/check-android.ps1 -Apk "$work/packages/NodeTern-Android-0.1.0-beta.2-arm64.apk" -ExpectedCertificate $cert -Arm64Only
+& ./scripts/check-android.ps1 -Apk "$work/packages/NodeTern-Android-0.1.0-beta.6.apk" -ExpectedCertificate $cert -ExpectedVersion 0.1.0-beta.6 -ExpectedVersionCode 107 -RequireCertBasename
+& ./scripts/check-android.ps1 -Apk "$work/packages/NodeTern-Android-0.1.0-beta.6-arm64.apk" -ExpectedCertificate $cert -ExpectedVersion 0.1.0-beta.6 -ExpectedVersionCode 107 -RequireCertBasename -Arm64Only
 & ./scripts/package-android.ps1 -Packages "$work/packages" -OutputDirectory "$work/delivery" -ExpectedCertificate $cert
 ```
 
 - 创建**全新应用身份**时才使用 `-Sign -InitializeSigning`。当前发布线复用原身份并递增 `versionCode`。Windows 包和 Android 包分别发布。
 - 签名库位于 `%LOCALAPPDATA%\ServerLoomSigning\Android`。`serverloom-android.p12` 的随机口令用当前 Windows 账户的 DPAPI 保护，存放在 `password.dpapi`。两个文件单独复制到另一台电脑并不能保证恢复。请在原账户可用时做好能独立恢复的离线加密备份并演练。签名身份不得加入仓库、交付 ZIP、云同步目录或日志。
-- 检查脚本校验 APK v3 签名、启动入口、包名、目标 SDK、敏感权限、终端资源和原生库架构，同时检查 ZIP 对齐及 ELF 的每个加载段。保留该次构建的 `android/app/build/outputs/mapping/release/mapping.txt`，便于在本地还原崩溃栈。
+- 检查脚本分别校验 APK v1、v2 和 v3 的同一签名身份、构建号、启动入口、包名、目标 SDK、敏感权限、终端资源和原生库架构，同时检查 ZIP 对齐及 ELF 的每个加载段。保留该次构建的 `android/app/build/outputs/mapping/release/mapping.txt`，便于在本地还原崩溃栈。
 - 通用 APK 包含 arm64-v8a 和 x86_64，另有同签名 ARM64 专用包。x86_64 上用通用包测试。系统提供 ARM 转译时，Go 的处理器特征查询可能超出转译层支持范围。专用包会提示覆盖安装通用包，后台入口也在加载原生库前检查。
 
 ## 可重复的隔离测试
@@ -104,24 +118,52 @@ $adb = Join-Path $env:ANDROID_HOME 'platform-tools/adb.exe'
 & $adb -s $serial install -t "$work/android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
 $runner = 'dev.serverloom.android.debug.test/androidx.test.runner.AndroidJUnitRunner'
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.BrandingTest $runner
+& $adb -s $serial shell am instrument -w -e class dev.serverloom.android.UpdateWorkflowTest -e loomUpdates yes $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.MobileWorkflowTest -e loomFixture yes -e loomInbox yes -e loomExtended yes $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.MobileWorkflowTest -e loomKeyboard yes $runner
 & $adb -s $serial shell am instrument -w -e class 'dev.serverloom.android.CodexCoreTest,dev.serverloom.android.AssistantWorkflowTest' -e loomFixture yes $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.FileWorkflowTest -e loomFixture yes $runner
+& $adb -s $serial shell am instrument -w -e class dev.serverloom.android.ServiceWorkflowTest -e loomFixture yes $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.PatrolWorkflowTest -e loomFixture yes $runner
-& $adb -s $serial install "$work/packages/NodeTern-Android-0.1.0-beta.2.apk"
+& $adb -s $serial shell am instrument -w -e class dev.serverloom.android.PatrolWorkflowTest -e loomHistory yes $runner
+& $adb -s $serial install "$work/packages/NodeTern-Android-0.1.0-beta.6.apk"
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease fresh $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease brand $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease assistant $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease direct $runner
+& $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease services $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease draftSave $runner
-& $adb -s $serial install -r "$work/packages/NodeTern-Android-0.1.0-beta.2.apk"
+& $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease favoriteSave $runner
+& $adb -s $serial install -r "$work/packages/NodeTern-Android-0.1.0-beta.6.apk"
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease draftRead $runner
+& $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease favoriteRead $runner
 ```
 
-4. 分组检查每次输出末尾的 `OK` 和实际执行的用例。仪器测试需显式开关，漏掉参数时可能跳过。Core 测试使用真实原生进程、回环模型服务和虚构的测试凭据。`assistant` 验证成品的 Core 版本和登录入口。`direct` 通过系统选择器打开刚生成的测试包，检查签名版真实入口。`resume` 仅用于同一合成台账与同一模拟服务的后续回归。升级测试用独立空模拟器，先安装同签名 Beta.1，运行 `seed` 生成本地测试身份，再用 `adb install -r` 覆盖安装并运行 `upgrade`。
-5. `draftSave` 在签名版编辑区加密保存一段合成文本。覆盖安装会终止原进程，`draftRead` 在新进程中恢复并核对正文。两次都不批准远端写入。升级后仍只有测试身份时，可用 `afterUpgrade` 导入样本，按分组回归。两台从未授权的 API 37 专用模拟器完成 `direct` 后，分别以 `deny`、`lan` 运行局域网拒绝和允许用例，两者均测试拒绝系统通知。
-6. 测试完在前两个窗口用 Ctrl+C 结束本次服务，逐个移除专用模拟器的 `tcp:34227` 和 `tcp:34228` 反向端口映射。请勿在真实设备安装这些调试测试包。
+4. 分组检查每次输出末尾的 `OK` 和实际执行的用例。仪器测试需显式开关，漏掉参数时可能跳过。Core 测试使用真实原生进程、回环模型服务和虚构的测试凭据。`assistant` 验证成品的 Core 版本和登录入口。`direct` 通过系统选择器打开刚生成的测试包，检查签名版真实入口。`resume` 仅用于同一合成台账与同一模拟服务的后续回归。升级测试用独立空模拟器，先安装同签名 Beta.5，运行 `seed` 生成本地测试身份，再用 `adb install -r` 覆盖安装并运行 `upgrade`。
+5. `draftSave` 在签名版编辑区加密保存一段合成文本。`favoriteSave` 收藏测试主机，并在收藏范围内核对磁盘读数。上面的命令会在同版本重装后用 `draftRead` 和 `favoriteRead` 核对两项记录。跨版本测试在另一台空模拟器先安装原签名 Beta.5 构建 106，运行 `direct`、`draftSave`、`favoriteSave`，再用 `adb install -r` 覆盖到构建 107。运行 `draftRead` 在新进程中恢复并核对正文，运行 `favoriteRead` 核对收藏，运行 `resume` 检查原连接，再用 `services` 从详情打开容器与系统服务列表。全程使用回环样本。升级后仍只有测试身份时，可用 `afterUpgrade` 导入样本，按分组回归。已有这组样本时可运行 `resumeGroup`，跳过导入。两台从未授权的 API 37 专用模拟器完成 `direct` 后，分别以 `deny`、`lan` 运行局域网拒绝和允许用例，两者均测试拒绝系统通知。
+6. 在已运行 `UpdateWorkflowTest` 的空白模拟器中验证签名版的系统选择器。下例的 `$prior` 为原签名 Beta.5 通用 APK 的绝对路径。若要实测升级前的文件核对，在 API 29 上先安装旧版。将下例的通用 APK 推送到 `sameApk.apk` 后，先运行以下检查，再安装新版。测试从模拟器中查询旧版的公开身份，使用本地发布样本核对新版 APK、无摘要和错误摘要三个分支。
+
+```powershell
+$files = '/sdcard/Android/data/dev.serverloom.android.debug/files'
+$apk = "$work/packages/NodeTern-Android-0.1.0-beta.6.apk"
+& $adb -s $serial push $apk "$files/sameApk.apk"
+$sha = (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash.ToLowerInvariant()
+& $adb -s $serial shell am instrument -w -e class dev.serverloom.android.SignedUpdateTest -e loomCandidateSHA256 $sha $runner
+```
+
+覆盖升级后再运行以下用例。x86_64 模拟器应识别当前包、旧版、仅限 ARM 的包和不同包名的调试版。
+
+```powershell
+$files = '/sdcard/Android/data/dev.serverloom.android.debug/files'
+& $adb -s $serial push "$work/packages/NodeTern-Android-0.1.0-beta.6.apk" "$files/sameApk.apk"
+& $adb -s $serial push "$work/packages/NodeTern-Android-0.1.0-beta.6-arm64.apk" "$files/armApk.apk"
+& $adb -s $serial push $prior "$files/oldApk.apk"
+foreach ($mode in 'sameApk','oldApk','armApk','debugApk') {
+    & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease $mode $runner
+}
+```
+
+7. 测试完在前两个窗口用 Ctrl+C 结束本次服务，逐个移除专用模拟器的 `tcp:34227` 和 `tcp:34228` 反向端口映射。请勿在真实设备安装这些调试测试包。
 
 ### 真实后台周期
 

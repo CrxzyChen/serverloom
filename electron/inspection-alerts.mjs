@@ -13,6 +13,24 @@ export const watchRules = {
   ...Object.fromEntries(resourceKeys.map(key => [key, resources[key].title]))
 }
 export const threshold = rule => rule === 'query' ? 3 : 2
+export const notificationLabels = {
+  local: '仅应用内记录',
+  muted: '已静默',
+  unsupported: '系统通知不可用',
+  pending: '尚未确认提交',
+  posted: '已提交系统',
+  failed: '提交系统失败'
+}
+
+// Never promote a legacy or manual check into evidence of an automatic run.
+export function backgroundHealth(plan, now) {
+  if (!plan.enabled) return 'paused'
+  const at = plan.lastScheduledAt || plan.scheduledSince
+  if (!at) return 'waiting'
+  if (at > now + 5) return 'clock'
+  if (now - at > plan.intervalMinutes * 120 + 10) return 'late'
+  return plan.lastScheduledAt ? 'recent' : 'waiting'
+}
 export const watchHints = {
   trust: '请核对 SSH 主机指纹',
   auth: '请检查私钥或 SSH Agent',
@@ -26,7 +44,7 @@ export function watchStatus(status, now, thresholds = {}) {
   const health = classifyStatus(status, now)
   const { state, lastSample, maxAge, interval } = health
   const checks = {}
-  const row = { state, checkedAt: now, lastSample, checks }
+  const row = { state, checkedAt: now, lastSample, maxAge, checks }
   if (!['ok', 'fault', 'stale'].includes(state)) return row
   const enabled = status.config?.modules ?? Object.keys(status.modules || {})
   if (!interval || !Array.isArray(enabled) || !enabled.length || new Set(enabled).size !== enabled.length ||
@@ -80,6 +98,9 @@ export function recordObservation(target, row, intervalMinutes, schedule = {}) {
   const late = (schedule.startedAt ?? checkedAt) - dueAt
   if (schedule.fresh || checkedAt < target.last?.checkedAt || late > intervalMinutes * 60 + 10) breakStreaks(target)
   target.last = { state, checkedAt, lastSample, lowDisk }
+  if (row.maxAge) target.last.maxAge = row.maxAge
+  if (state === 'ok' && Number.isSafeInteger(lastSample) && lastSample > 0 && lastSample <= checkedAt + 5)
+    target.lastGoodSample = lastSample
   if (row.readings) target.last.readings = row.readings
   if (row.upgrade) target.last.upgrade = true
   if (Object.hasOwn(watchHints, row.hint)) target.last.hint = row.hint

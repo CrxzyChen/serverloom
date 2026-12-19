@@ -1,4 +1,4 @@
-const { connectionVersion } = require('./store.cjs')
+const { connectionVersion, targetsCurrent } = require('./store.cjs')
 const { classifyStatus, changeSince } = require('./health.mjs')
 const { readResources } = require('./resource-alerts.mjs')
 
@@ -12,11 +12,16 @@ function inspectStatus(status) {
 
 function groupMembers(servers, groupId) {
   return servers.filter(server => groupId === null || (server.groupId || '') === groupId)
-    .map(server => ({ id: server.id, version: connectionVersion(server), configured: server.configStatus === 'configured' }))
+    .map(server => ({ id: server.id, version: connectionVersion(server), authorizationId: server.authorizationId || '', configured: server.configStatus === 'configured' }))
 }
 function sameMembers(frozen, members) {
   if (members.length !== frozen.size) return false
-  return members.every(member => frozen.has(member.id) && frozen.get(member.id) === member.version)
+  return members.every(member => {
+    const expected = frozen.get(member.id)
+    if (typeof expected === 'string') return member.version === expected
+    return !!expected && expected.version === member.version &&
+      (expected.authorizationId === undefined || expected.authorizationId === member.authorizationId)
+  })
 }
 function failure(error) {
   const message = error?.message || ''
@@ -41,7 +46,8 @@ class Inspections {
   }
   inventoryChanged(servers) {
     const job = this.current
-    if (job && !sameMembers(job.frozen, groupMembers(servers, job.groupId))) this.cancel(job.requestId, '分组成员或连接已变化，请重新检查')
+    if (job && (job.review ? !targetsCurrent({ servers },[job.review]) : !sameMembers(job.frozen, groupMembers(servers, job.groupId))))
+      this.cancel(job.requestId, '分组成员或连接已变化，请重新检查')
     if (this.scope && this.latest.size && !sameMembers(this.scope.frozen, groupMembers(servers, this.scope.groupId))) this.latest.clear()
   }
   async check(member, signal, evaluate = inspectStatus) {
@@ -68,7 +74,7 @@ class Inspections {
     if (typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(requestId) ||
         !(groupId === null || typeof groupId === 'string') || !Array.isArray(members) || !members.length ||
         !Array.isArray(ids) || !ids.length || new Set(ids).size !== ids.length) throw new Error('巡检范围无效')
-    const frozen = new Map(members.map(m => [m.id, m.connectionVersion]))
+    const frozen = new Map(members.map(m => [m.id, { version:m.connectionVersion, authorizationId:m.authorizationId }]))
     if (members.length !== frozen.size || ids.some(id => !frozen.has(id))) throw new Error('巡检目标不属于此分组')
     this.cancel(undefined, '已开始新一轮巡检')
     const job = this.current = { requestId, groupId, frozen, controller: new AbortController() }
@@ -80,7 +86,7 @@ class Inspections {
       return this.current === job && !signal.aborted
     }
     const send = (member, result) => {
-      const row = { requestId, id: member.id, connectionVersion: member.version, checkedAt: Math.floor(Date.now() / 1000), ...result }
+      const row = { requestId, id: member.id, connectionVersion: member.version, authorizationId: member.authorizationId, checkedAt: Math.floor(Date.now() / 1000), ...result }
       if (result.state !== 'running') {
         const last = previous.get(row.id)
         const change = changeSince(last, row)
@@ -98,6 +104,9 @@ class Inspections {
       const targets = snapshot.filter(member => selected.has(member.id))
       if (valid()) {
         if (this.scope?.groupId !== groupId || !sameMembers(this.scope.frozen, snapshot)) this.latest.clear()
+        // Pin the inventory actually read, even for legacy callers that only
+        // provided a connection hash. Reverting the connection creates a new pin.
+        for (const member of snapshot) frozen.set(member.id, member)
         this.scope = { groupId, frozen }
         for (const id of selected) {
           previous.set(id, this.latest.get(id))

@@ -68,7 +68,7 @@ class LoomApp : Application() {
 class MainActivity : FragmentActivity() {
     private val vm: LoomModel by viewModels()
     private var needsUpdate = false
-    private var notifyOpen = mutableStateOf(false)
+    private var notifyOpen = mutableStateOf<Intent?>(null)
     private lateinit var prompt: BiometricPrompt
     private val screenReceiver =
         object : BroadcastReceiver() {
@@ -118,16 +118,26 @@ class MainActivity : FragmentActivity() {
                     }
                 },
             )
-        notifyOpen.value = intent.action == "dev.serverloom.OPEN_EVENTS"
+        notifyOpen.value = intent.takeIf { it.action == "dev.serverloom.OPEN_EVENTS" }
         setContent {
             MaterialTheme(colorScheme = palette) {
                 Surface(modifier = Modifier.fillMaxSize(), color = CanvasColor) {
                     val pending by notifyOpen
                     LaunchedEffect(pending, vm.ready, vm.locked) {
-                        if (pending && vm.ready && !vm.locked) {
-                            vm.navigate(Page.Events)
-                            notifyOpen.value = false
-                            intent.action = Intent.ACTION_MAIN
+                        val request = pending
+                        if (request != null && vm.ready && !vm.locked) {
+                            if (vm.files.change != null || vm.files.busy || vm.files.transferPlan != null || vm.writing ||
+                                vm.page == Page.Edit || vm.page == Page.Import || vm.page == Page.Assistant) {
+                                vm.notice = "有新的巡检通知。请先完成当前操作，再打开告警。"
+                            } else {
+                                vm.alerts.focusNotice(
+                                    request.getStringExtra("batch").orEmpty(),
+                                    request.getIntExtra("count", 0),
+                                )
+                                vm.navigate(Page.Events)
+                            }
+                            notifyOpen.value = null
+                            if (request === intent) intent.action = Intent.ACTION_MAIN
                         }
                     }
                     when {
@@ -163,8 +173,9 @@ class MainActivity : FragmentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
-        if (intent.action == "dev.serverloom.OPEN_EVENTS") notifyOpen.value = true
+        // Keep the original task identity. A notification is a one-shot
+        // navigation request, not a new launcher intent to replay on rotation.
+        if (intent.action == "dev.serverloom.OPEN_EVENTS") notifyOpen.value = intent
     }
 
     override fun onStart() {
@@ -323,6 +334,7 @@ internal fun LoomContent(vm: LoomModel) {
                 Page.Export -> ExportScreen(vm)
                 Page.Edit -> EditScreen(vm)
                 Page.Settings -> SettingsScreen(vm)
+                Page.Updates -> UpdatesScreen(vm.updates, vm::back)
                 Page.Files -> FilesScreen(vm)
                 Page.Terminal ->
                     vm.shell.selected?.let { session ->

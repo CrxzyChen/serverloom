@@ -1,7 +1,6 @@
 package dev.serverloom.android
 
 import android.net.Uri
-import android.os.ParcelFileDescriptor
 import androidx.compose.runtime.*
 import kotlinx.coroutines.*
 import mobilecore.Link
@@ -9,6 +8,19 @@ import org.json.JSONObject
 
 internal class RemoteFiles(private val vm: LoomModel, private val scope: CoroutineScope) {
     val drafts = DraftSession(vm.app, scope)
+    private val journal = FileJournal(vm.app)
+    var receipts by mutableStateOf<List<FileReceipt>>(emptyList())
+        private set
+    var reviewed by mutableStateOf<Pair<FileReceipt, WriteReview>?>(null)
+        private set
+    var pendingWrite by mutableStateOf<FileReceipt?>(null)
+        private set
+    val canSubmit get() = pendingWrite == null ||
+        reviewed?.let { it.first == pendingWrite && it.second.target in setOf("original", "absent") } == true
+    private var resumeRequest: Pair<FileReceipt, WriteReview>? = null
+    var transferPlan by mutableStateOf<TransferPlan?>(null)
+        private set
+    private var batchPicker: Triple<Host, Folder, Entry?>? = null
     var host by mutableStateOf<Host?>(null)
         private set
 
@@ -35,7 +47,8 @@ internal class RemoteFiles(private val vm: LoomModel, private val scope: Corouti
 
     private var link: Link? = null
     private var job: Job? = null
-    private var pending: Pair<Host, Entry>? = null
+    private var pending: Triple<Host, Folder, Entry>? = null
+    private var downloadRequest: FileReceipt? = null
     private var picking: Pair<Host, Folder>? = null
     var change by mutableStateOf<FileChange?>(null)
         private set
@@ -60,9 +73,16 @@ internal class RemoteFiles(private val vm: LoomModel, private val scope: Corouti
     }
 
     fun close() {
+        batchPicker = null
+        transferPlan = null
+        receipts = emptyList()
+        reviewed = null
+        pendingWrite = null
+        resumeRequest = null
         drafts.detach()
         cancel()
         pending = null
+        downloadRequest = null
         picking = null
         change = null
         host = null
@@ -82,7 +102,7 @@ internal class RemoteFiles(private val vm: LoomModel, private val scope: Corouti
             message =
                 if (following) "已停止跟随，当前片段已保留"
                 else if (changing) "已取消，请刷新核实远端状态。" + writingPath
-                else if (progress != null) "下载已中断，目标文件可能不完整" else "读取已取消"
+                else if (progress != null) "下载已中断。请在「核对与回收」检查记录，勿使用残缺文件。" else "读取已取消"
             link?.close()
             link = null
         }
@@ -123,6 +143,7 @@ internal class RemoteFiles(private val vm: LoomModel, private val scope: Corouti
     fun list(path: String) = launch { h -> refresh(h, path) }
 
     private suspend fun refresh(h: Host, path: String) {
+        reloadReceipts(h.binding())
         link?.close()
         val next = vm.connect(h)
         link = next
@@ -207,11 +228,65 @@ internal class RemoteFiles(private val vm: LoomModel, private val scope: Corouti
     }
 
     fun choose(file: Entry) {
-        host?.let { pending = it to file }
+        val h = host ?: return
+        val dir = folder ?: return
+        if (!busy && vm.current(h) && (file in dir.rows || file == text?.file)) pending = Triple(h, dir, file)
     }
 
     fun beginPick() {
         if (!busy) picking = (host ?: return) to (folder ?: return)
+    }
+
+    fun beginBatch(download: Entry? = null) {
+        batchPicker = null
+        if (busy || change != null || Transfers.status?.active == true) return
+        val h = host ?: return
+        val current = folder ?: return
+        if (!vm.current(h) || !h.unattended || download != null && download !in current.rows) return
+        batchPicker = Triple(h, current, download)
+    }
+
+    fun batchPicked(uris: List<Uri>, tree: Boolean) {
+        val (selected, snapshot, download) = batchPicker ?: return
+        batchPicker = null
+        if (uris.isEmpty() || selected != host || snapshot !== folder || !vm.current(selected)) return
+        launch { h ->
+            message = "正在核对文件清单和大小…"
+            val plan = if (download == null) uploadPlan(vm.app, h, snapshot.path, uris, tree)
+                else {
+                    val client = vm.connect(h)
+                    try { downloadPlan(vm.app, h, snapshot.path, download, uris.single(), client) }
+                    finally { client.close() }
+                }
+            message = ""
+            if (vm.current(h) && folder === snapshot) transferPlan = plan
+        }
+    }
+
+    fun cancelPlan() { transferPlan = null }
+
+    fun submitPlan(plan: TransferPlan) {
+        val h = host ?: return
+        if (busy || plan !== transferPlan || plan.host != h.binding() || !vm.current(h) ||
+            folder?.path != plan.dir || !h.unattended || !vm.interactive || Transfers.status?.active == true) return
+        transferPlan = null
+        Transfers.start(vm.app, plan)
+    }
+
+    suspend fun reloadReceipts(binding: Binding) {
+        val latest = try {
+            journal.list(binding)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            if (host?.binding() == binding) {
+                receipts = emptyList()
+                reviewed = null
+                message = "本机核对记录暂时无法读取，原记录已保留。仍可浏览远端文件。"
+            }
+            return
+        }
+        if (host?.binding() == binding) receipts = latest
     }
 
     fun picked(uri: Uri?) {
@@ -271,6 +346,8 @@ internal class RemoteFiles(private val vm: LoomModel, private val scope: Corouti
             if (next.kind != old.kind) drafts.detach() else drafts.revise(next)
         }
         change = next
+        if (next == null || next.target != old.target || next.content != old.content)
+            pendingWrite = null
     }
 
     fun enableDraft(edit: FileChange) {
@@ -308,6 +385,7 @@ internal class RemoteFiles(private val vm: LoomModel, private val scope: Corouti
     fun commit(edit: FileChange) {
         if (
             edit !== change ||
+                !canSubmit ||
                 edit.issue() != null ||
                 edit.host != host?.binding() ||
                 edit.dir != folder?.path ||
@@ -318,6 +396,14 @@ internal class RemoteFiles(private val vm: LoomModel, private val scope: Corouti
         launch { h ->
             val token = newId()
             val operation = operationId
+            pendingWrite = null
+            reviewed = null
+            val receipt = edit.receipt(vm.app, token)
+            check(vm.current(h) && vm.interactive && edit === change)
+            if (receipt != null) {
+                receipts = journal.update(receipt, true)
+                pendingWrite = receipt
+            }
             changing = true
             writingPath =
                 when (edit.kind) {
@@ -329,13 +415,13 @@ internal class RemoteFiles(private val vm: LoomModel, private val scope: Corouti
                 }
             if (edit.kind in listOf(FileAction.Create, FileAction.Upload)) {
                 progress = 0
-                bytes = edit.bytes
+                bytes = receipt?.size ?: edit.bytes
             }
             val channel = vm.connect(h)
             val result =
                 try {
                     check(edit === change && vm.current(h) && vm.interactive)
-                    channel.applyChange(vm.app, edit, token) { n ->
+                    channel.applyChange(vm.app, edit, token, receipt) { n ->
                         scope.launch {
                             if (operationId == operation && changing && progress != null)
                                 progress = n
@@ -344,11 +430,14 @@ internal class RemoteFiles(private val vm: LoomModel, private val scope: Corouti
                 } finally {
                     channel.close()
                 }
+            vm.alerts.activity(h, "file")
             val savedDraft = drafts.detach(keep = false)
             change = null
             progress = null
             text = null
             changing = false
+            pendingWrite = null
+            val recordNotice = if (receipt != null) finishReceipt(receipt) else ""
             val draftNotice =
                 if (savedDraft == null) ""
                 else
@@ -362,72 +451,193 @@ internal class RemoteFiles(private val vm: LoomModel, private val scope: Corouti
                     }
             try {
                 refresh(h, edit.dir)
-                message = result + draftNotice
+                message = result + draftNotice + recordNotice
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                message = result + draftNotice + "。刷新失败，请重新连接后核实。"
+                message = result + draftNotice + recordNotice + "。刷新失败，请重新连接后核实。"
             }
+        }
+    }
+
+    private suspend fun finishReceipt(record: FileReceipt): String =
+        try {
+            receipts = journal.update(record, false)
+            reviewed = null
+            ""
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            "。本机仍有核对记录，请稍后复查。"
+        }
+
+    private suspend fun verifyReceipt(h: Host, record: FileReceipt) {
+        check(Transfers.status?.let { it.active && it.target == record.host } != true) {
+            "请等当前批次结束后再核对"
+        }
+        check(h.binding() == record.host && record in journal.list(h.binding()) &&
+            vm.current(h) && vm.interactive) { "连接或核对记录已变化" }
+    }
+
+    fun inspectReceipt(record: FileReceipt) = launch { h ->
+        reviewed = null
+        verifyReceipt(h, record)
+        val channel = vm.connect(h)
+        try {
+            val result = channel.io {
+                if (record.download != null) {
+                    try {
+                        check(fileOpen(record.target, record.download.revision, 0) == record.size) { "远端版本已变化" }
+                    } finally { fileClose() }
+                    return@io WriteReview("matches", "", "", "", record.download.received, record.download.revision)
+                }
+                WriteReview.read(JSONObject(
+                if (record.recycle)
+                    reviewMove(record.dir, record.name, record.token, record.recycleRevision)
+                else reviewWrite(record.dir, record.name, record.token, record.expected, record.before)
+                ))
+            }
+            if (vm.current(h) && vm.interactive) reviewed = record to result
+        } finally {
+            channel.close()
+        }
+    }
+
+    fun forgetReceipt(record: FileReceipt) = launch { h ->
+        verifyReceipt(h, record)
+        receipts = journal.update(record, false)
+        if (pendingWrite == record) pendingWrite = null
+        if (reviewed?.first == record) reviewed = null
+        message = "已移除本机记录，远端文件未改动"
+    }
+
+    fun recycle(entry: Entry, directory: Folder) = launch { h ->
+        check(directory === folder && entry in directory.rows && entry.kind == "file" &&
+            vm.interactive && change == null) { "目录或条目已变化" }
+        val record = FileReceipt(newId(), h.binding(), directory.path, entry.name, entry.size, "",
+            recycleRevision = entry.revision)
+        val client = vm.connect(h)
+        try {
+            receipts = journal.update(record, true)
+            check(vm.current(h) && vm.interactive)
+            writingPath = "请在回收记录中核对 " + record.hidden
+            changing = true
+            client.io { renameEntry(record.dir, record.name, record.recycleRevision, record.hidden) }
+        } finally {
+            client.close()
+        }
+        changing = false
+        refresh(h, directory.path)
+        message = "已移入同目录的回收文件，可从「核对与回收」恢复"
+    }
+
+    fun restore(record: FileReceipt) = launch { h ->
+        check(record.recycle && change == null && reviewed?.first == record &&
+            reviewed?.second?.restorable == true) { "请先核对回收文件" }
+        verifyReceipt(h, record)
+        val client = vm.connect(h)
+        try {
+            reviewed = null
+            changing = true
+            writingPath = "请重新核对原路径和回收文件。"
+            client.io { renameEntry(record.dir, record.hidden, record.recycleRevision, record.name) }
+        } finally {
+            client.close()
+        }
+        changing = false
+        val notice = finishReceipt(record)
+        refresh(h, record.dir)
+        message = "已恢复到原路径 · ${record.target}$notice"
+    }
+
+    fun beginResume(record: FileReceipt) {
+        val pair = reviewed ?: return
+        if (!busy && pair.first == record && pair.second.resumable(record)) resumeRequest = pair
+    }
+
+    fun resumeUpload(uri: Uri?) {
+        val pair = resumeRequest ?: return
+        resumeRequest = null
+        if (uri == null || reviewed != pair || change != null) return
+        val (record, result) = pair
+        launch { h ->
+            verifyReceipt(h, record)
+            val operation = operationId
+            val source = sourceDigest(vm.app, uri)
+            check(source == UploadSource(record.size, record.expected)) {
+                "本机来源和原上传内容不一致，未续传"
+            }
+            val edit = FileChange(FileAction.Upload, record.host, record.dir,
+                name = record.name, uri = uri, sourceSize = record.size)
+            verifyReceipt(h, record)
+            val client = vm.connect(h)
+            val done = try {
+                reviewed = null
+                changing = true
+                writingPath = "请重新核对暂存文件和目标。"
+                progress = 0
+                bytes = record.size
+                client.applyChange(vm.app, edit, record.token, record, result) { n ->
+                    scope.launch { if (operation == operationId && changing) progress = n }
+                }
+            } finally {
+                client.close()
+            }
+            changing = false
+            progress = null
+            val notice = finishReceipt(record)
+            refresh(h, record.dir)
+            message = done + notice
         }
     }
 
     fun destination(uri: Uri?) {
-        val request = pending ?: return
+        val (selected, dir, file) = pending ?: return
         pending = null
-        val dir = folder ?: return
-        if (uri == null || request.first != host || !vm.current(request.first)) return
-        val file = request.second
+        if (uri == null || selected != host || folder !== dir || !vm.current(selected)) return
         launch { h ->
-            val operation = operationId
-            check(uri.scheme == "content") { "请选择系统文档位置" }
-            bytes = file.size
+            val item = TransferItem(file.name, false, file.size, revision = file.revision)
+            val record = vm.app.downloadReceipt(h.binding(), dir.path, item, uri)
+            download(h, uri, record, false)
+        }
+    }
+
+    fun beginDownloadResume(record: FileReceipt) {
+        if (!busy && record.download != null && reviewed?.first == record) downloadRequest = record
+    }
+
+    fun resumeDownload(uri: Uri?) {
+        val row = downloadRequest ?: return
+        downloadRequest = null
+        if (uri == null || row != reviewed?.first || change != null) return
+        launch { h ->
+            verifyReceipt(h, row)
+            reviewed = null
+            download(h, uri, row, true)
+        }
+    }
+
+    private suspend fun download(h: Host, uri: Uri, record: FileReceipt, resume: Boolean) {
+        val operation = operationId
+        val transfer = vm.connect(h)
+        try {
+            if (resume) verifyReceipt(h, record)
+            bytes = record.size
             progress = 0
-            val transfer = vm.connect(h)
-            try {
-                val size = transfer.io { fileOpen(file.path(dir.path), file.revision, 0) }
-                check(size == file.size) { "源文件已变化，请刷新" }
-                val path = vm.app.contentResolver
-                transfer.io {
-                    val target = checkNotNull(path.openFileDescriptor(uri, "rw")) { "无法打开下载位置" }
-                    // Only use the fresh, empty document created by ACTION_CREATE_DOCUMENT.
-                    if (target.statSize != 0L) {
-                        target.close()
-                        error("目标非空或无法验证为空，请另选本机新文件")
-                    }
-                    ParcelFileDescriptor.AutoCloseOutputStream(target).use { stream ->
-                        var downloaded = 0L
-                        var last = 0L
-                        while (downloaded < size) {
-                            val chunk = fileRead(65536)
-                            check(!chunk.isNullOrEmptyBytes()) { "文件提前结束" }
-                            stream.write(chunk)
-                            downloaded += chunk.size
-                            val now = android.os.SystemClock.elapsedRealtime()
-                            if (now - last >= 100 || downloaded == size) {
-                                last = now
-                                val confirmed = downloaded
-                                scope.launch {
-                                    if (
-                                        host == h &&
-                                            busy &&
-                                            progress != null &&
-                                            operation == operationId
-                                    )
-                                        progress = confirmed
-                                }
-                            }
-                        }
-                        stream.flush()
-                        fileVerify()
-                        fileClose()
+            var last = 0L
+            transfer.downloadTo(vm.app, uri, record, resume) { downloaded ->
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - last >= 100 || downloaded == bytes) {
+                    last = now
+                    scope.launch {
+                        if (host == h && busy && progress != null && operation == operationId) progress = downloaded
                     }
                 }
-                message = "下载完成 · ${file.name} · ${size.sizeLabel()}"
-            } finally {
-                transfer.close()
             }
+            message = "下载完成 · ${record.name} · ${bytes.sizeLabel()}"
+        } finally {
+            transfer.close()
+            scope.launch { reloadReceipts(h.binding()) }
         }
     }
 }
-
-private fun ByteArray?.isNullOrEmptyBytes() = this == null || isEmpty()

@@ -13,11 +13,11 @@ const message = ref(''), running = ref(''), checked = ref(new Set()), now = ref(
 const draft = ref(null), preparing = ref(false), inspected = ref(false), invalid = ref(false)
 const api = window.servers
 const members = computed(() => props.servers.filter(s => group.value === '*' || (s.groupId || '') === group.value))
-const identity = computed(() => JSON.stringify(members.value.map(s => [s.id, s.connectionVersion]).sort()))
+const identity = computed(() => JSON.stringify(members.value.map(s => [s.id, s.connectionVersion, s.authorizationId || '']).sort()))
 const priority = ['fault','stale','timeout','failed','clock','incompatible','unknown','empty','capacity','unconfigured','expired','cancelled','absent','running','pending','ok']
 const all = computed(() => members.value.map(server => {
   const saved = rows.value.get(server.id)
-  const health = saved?.connectionVersion === server.connectionVersion ? visibleHealth(saved, now.value) : { state: 'pending' }
+  const health = saved?.connectionVersion === server.connectionVersion && (saved.authorizationId || '') === (server.authorizationId || '') ? visibleHealth(saved, now.value) : { state: 'pending' }
   const limits = props.thresholds?.get(server.connectionVersion)
   const { exceeded, incomplete, label } = summarizeResources(health, ['ok','fault'].includes(health.state) ? limits : null)
   const rank = priority.indexOf(exceeded ? 'fault' : incomplete && health.state === 'ok' ? 'unknown' : health.state)
@@ -49,7 +49,7 @@ const timer = setInterval(() => { now.value = Math.floor(Date.now() / 1000) }, 2
 function accept(row) {
   if (!running.value || row.requestId !== running.value || disposed) return
   const member = members.value.find(s => s.id === row.id)
-  if (member && member.connectionVersion === row.connectionVersion) rows.value.set(row.id, row)
+  if (member && member.connectionVersion === row.connectionVersion && (member.authorizationId || '') === (row.authorizationId || '')) rows.value.set(row.id, row)
 }
 const unsubscribe = api.onEvent(event => {
   if (event.method === 'inspection/row') accept(event.params)
@@ -95,7 +95,7 @@ async function start(retry) {
   if (!retry) { rows.value.clear(); filter.value = 'all'; query.value = '' }
   checked.value.clear()
   const requestId = crypto.randomUUID()
-  const membersAtStart = members.value.map(({ id, connectionVersion }) => ({ id, connectionVersion }))
+  const membersAtStart = members.value.map(({ id, connectionVersion, authorizationId }) => ({ id, connectionVersion, authorizationId:authorizationId || '' }))
   running.value = requestId
   invalid.value = false
   inspected.value = true

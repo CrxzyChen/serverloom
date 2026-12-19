@@ -49,15 +49,34 @@ type target struct {
 	Rules                 map[string]incident
 }
 type plan struct {
-	ID               string
-	Enabled, Desktop bool
-	LastAt, NextAt   int64
-	Targets          []target
-	Silences         []struct {
+	ID                                               string
+	Enabled, Desktop                                 bool
+	LastAt, NextAt                                   int64
+	ScheduledSince, LastScheduledAt, IntervalMinutes int64
+	Targets                                          []target
+	Silences                                         []struct {
 		ServerID, ConnectionVersion, Rule string
 		Start, End                        int64
 	}
 }
+
+// Legacy plans do not distinguish automatic and manual checks. For newer
+// plans use the same grace period as the desktop, even after a manual run.
+func (p plan) overdue(now int64) bool {
+	if p.NextAt < now-120 || p.LastAt > now+60 {
+		return true
+	}
+	at := p.LastScheduledAt
+	if at == 0 {
+		at = p.ScheduledSince
+	}
+	if at == 0 {
+		return false
+	}
+	return at > now+5 || p.IntervalMinutes <= 0 || p.IntervalMinutes > 1440 ||
+		at < now-p.IntervalMinutes*120-10
+}
+
 type record struct {
 	Seq, Since, At                                                                     int64
 	ServerID, PlanID, ConnectionVersion, AuthorizationID, Silenced, Rule, Kind, Source string

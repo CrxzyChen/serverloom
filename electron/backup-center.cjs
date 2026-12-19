@@ -37,6 +37,11 @@ function validateLedger(data, directory) {
   }
   if (data.scheduler?.updateResume && !Array.isArray(data.scheduler.updateResume)) invalid()
   const watch = data.inspectionWatch
+  if (watch?.actions !== undefined && (!Array.isArray(watch.actions) || watch.actions.some(row =>
+    !object(row) || typeof row.key !== 'string' || row.key.length > 2048 || typeof row.id !== 'string' ||
+    !Number.isSafeInteger(row.at) || (row.sealed !== undefined && (typeof row.sealed !== 'string' || row.sealed.length > 16384)) ||
+    (row.stage ? !['open','working','review'].includes(row.stage) :
+      !['clear','high','between','missing','unknown','repeated'].includes(row.verdict))))) invalid()
   if (watch && (!Array.isArray(watch.plans) || !Array.isArray(watch.events) ||
     !Number.isSafeInteger(watch.sequence) || !Number.isSafeInteger(watch.version) ||
     watch.plans.some(p => !p?.id || !Array.isArray(p.targets) ||

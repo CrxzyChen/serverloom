@@ -5,6 +5,8 @@ param(
     [string]$BuildTools = (Join-Path $env:ANDROID_HOME 'build-tools/36.0.0'),
     [string]$ExpectedCertificate,
     [string]$ExpectedVersion,
+    [int]$ExpectedVersionCode,
+    [switch]$RequireCertBasename,
     [switch]$Arm64Only
 )
 $ErrorActionPreference = 'Stop'
@@ -48,6 +50,13 @@ if ($LASTEXITCODE -or -not ($info -match "^package: name='dev.serverloom.android
 if ($ExpectedVersion -and -not ($info -match ("^package: .* versionName='" + [regex]::Escape($ExpectedVersion) + "'"))) {
     throw 'Version in AndroidManifest.xml does not match the expected release version.'
 }
+if ($ExpectedVersionCode -and -not ($info -match "^package: .* versionCode='$ExpectedVersionCode'")) {
+    throw 'Version code in AndroidManifest.xml does not match the expected build number.'
+}
+$manifest = & "$BuildTools/aapt2.exe" dump xmltree $file --file AndroidManifest.xml
+if ($LASTEXITCODE -or -not $manifest -or ($manifest -match 'TestTreeProvider|\.testtree\b|android\.permission\.MANAGE_DOCUMENTS')) {
+    throw 'Cannot verify release manifest or found a debug document provider.'
+}
 $info | Where-Object { $_ -match '^(package:|sdkVersion:|targetSdkVersion:|native-code:)' }
 
 function Assert-AndroidLibrary([IO.Compression.ZipArchiveEntry]$Entry) {
@@ -89,6 +98,9 @@ function Assert-AndroidLibrary([IO.Compression.ZipArchiveEntry]$Entry) {
 $archive = [IO.Compression.ZipFile]::OpenRead($file)
 try {
     $paths = $archive.Entries.FullName
+    if ($RequireCertBasename -and ($paths -cnotcontains 'META-INF/CERT.SF' -or $paths -cnotcontains 'META-INF/CERT.RSA')) {
+        throw 'Missing expected JAR signature filenames for installer compatibility.'
+    }
     if ($paths -match '(\.servers|\.slpair|\.pem|\.dpapi|\.p12|\.key|\.cer|\.jks|\.vault)$|^assets/(?:test|fixture|isolated)|google-services\.json') {
         throw 'Unexpected credential or test fixture in APK.'
     }

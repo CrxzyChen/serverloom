@@ -250,6 +250,19 @@ func TestScopeAndReplay(t *testing.T) {
 	if s.Source != "stale" {
 		t.Fatal("late plan")
 	}
+	pl := &l.InspectionWatch.Plans[0]
+	pl.IntervalMinutes = 1
+	pl.ScheduledSince = at
+	pl.LastAt, pl.NextAt = at+180, at+240
+	s.update(l, at+185, true, trusted)
+	if s.Source != "stale" {
+		t.Fatal("manual check concealed a missed automatic check")
+	}
+	pl.LastScheduledAt = at + 180
+	s.update(l, at+185, true, trusted)
+	if s.Source != "online" {
+		t.Fatal("automatic checks did not recover", s.Source)
+	}
 	epoch := s.Epoch
 	l.InspectionWatch.Sequence = 0
 	l.InspectionWatch.Events = nil

@@ -50,6 +50,9 @@ class Diagnostics {
     if (ticket.eventSeq) {
       const event=currentEvent(data,ticket.eventSeq)
       if(event.at!==ticket.eventAt || event.recoveredAt!==ticket.recoveredAt)throw new Error(stale)
+      if (ticket.related && ticket.text !== incidentEvidence(event, data.inspectionWatch.events, ticket.counts)) {
+        throw new Error(stale)
+      }
     }
     if (!matches(ticket, servers) || expired(ticket, this.clock()) ||
         ticket.checks?.some(row => this.inspections.latest.get(row.id) !== row)) throw new Error(stale)
@@ -112,14 +115,17 @@ class Diagnostics {
     const { targets, created, expires, from, to, entity } = ticket
     return this.issue({ targets, created, expires, from, to, entity, text }, { ...details, systems })
   }
-  async incident(seq) {
+  async incident(seq, options = {}) {
     const data=await this.store.read()
     const event=currentEvent(data,seq)
     const server=data.servers.find(s=>s.id===event.serverId)
     const target={...targetOf(server),authorizationId:server.authorizationId||''}
     const now=this.clock()
+    const related = options?.related === true
+    const counts = options?.counts ?? null
+    const text = incidentEvidence(event, related ? data.inspectionWatch.events : null, counts)
     const ticket={targets:[target],eventSeq:seq,eventAt:event.at,recoveredAt:event.recoveredAt,
-      created:now,expires:now+reviewAge,text:incidentEvidence(event)}
+      related, counts:counts?.slice(), created:now,expires:now+reviewAge,text}
     await this.verify(ticket)
     return this.issue(ticket)
   }

@@ -1,0 +1,4 @@
+{
+  "docker": "env -i PATH=/usr/bin:/bin:/usr/local/bin:/usr/sbin:/sbin LC_ALL=C TZ=UTC HOME=/nonexistent /bin/sh -c 'command -v docker >/dev/null 2>&1 || exit 127; printf \"NT6 %s\\n\" \"$(date +%s)\"; exec docker --host=unix:///var/run/docker.sock container ls --all --no-trunc --format \"{{.ID}}|{{.Names}}|{{.State}}|{{.Status}}\"'",
+  "systemd": "env -i PATH=/usr/bin:/bin:/usr/local/bin:/usr/sbin:/sbin LC_ALL=C TZ=UTC HOME=/nonexistent /bin/sh -c 'command -v systemctl >/dev/null 2>&1 || exit 127; printf \"NT6 %s\\n\" \"$(date +%s)\"; exec systemctl --system --no-pager --no-ask-password --all show -p Id -p LoadState -p ActiveState -p SubState -p Result -p NRestarts -p StateChangeTimestamp \"*.service\"'"
+}

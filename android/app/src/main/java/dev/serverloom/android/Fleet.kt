@@ -49,26 +49,11 @@ private fun clock(): Long {
 @Composable
 internal fun FleetScreen(vm: LoomModel) {
     var showAdd by remember { mutableStateOf(false) }
-    var compare by remember { mutableStateOf<List<Pair<Host, Status>>?>(null) }
+    var compare by remember { mutableStateOf<List<FleetEvidence>?>(null) }
     var searching by remember { mutableStateOf(vm.search.isNotBlank()) }
     val now = clock()
     val hosts = vm.inventory.hosts
     val groups = hosts.map { it.group }.distinct().sorted()
-    val limits = vm.inventory.metrics
-    val visible = vm.visibleHosts
-    val failed = visible.filter {
-        vm.statuses[it.id]?.state in setOf("failed", "timeout", "cancelled", "unknown")
-    }
-    fun rank(h: Host): Int {
-        val s = vm.statuses[h.id]
-        return when {
-            s == null -> 2
-            s.expired(now) -> 1
-            s.state == "fault" || s.over(limits).isNotEmpty() -> 0
-            s.state != "ok" || s.readings.size < 5 || s.partial.isNotEmpty() -> 1
-            else -> 3
-        }
-    }
     compare?.let { snapshots -> FleetReview(vm, snapshots) { compare = null } }
     Row(
         Modifier.fillMaxWidth().padding(start = 17.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
@@ -96,7 +81,10 @@ internal fun FleetScreen(vm: LoomModel) {
         if (hosts.isNotEmpty())
             IconButton({
                 searching = !searching
-                if (!searching) vm.search = ""
+                if (!searching) {
+                    if (vm.groupRunning) vm.stopGroup()
+                    vm.search = ""
+                }
             }) {
                 Icon(Icons.Outlined.Search, "搜索服务器")
             }
@@ -185,69 +173,81 @@ internal fun FleetScreen(vm: LoomModel) {
     }
     if (searching)
         OutlinedTextField(
-            vm.search,
-            { vm.search = it },
+            vm.search, { if (vm.groupRunning) vm.stopGroup(); vm.search = it },
             Modifier.fillMaxWidth().padding(horizontal = 16.dp),
             placeholder = { Text("名称、地址或分组") },
             singleLine = true,
         )
+    val book = vm.alerts.local
+    val rows = fleetRows(vm.inventory, vm.visibleHosts, book, vm.statuses, now, vm::available)
+        .filter { !vm.favoritesOnly || it.favorite }
+    val visible = rows.map { it.host }
+    val failed = rows.filter {
+        it.status?.state in setOf("failed", "timeout", "cancelled", "unknown")
+    }.map { it.host }
+    val actions = remember(book) { book.actions.groupBy { it.ref } }
+    var filter by remember(vm.group, vm.search, vm.favoritesOnly) { mutableStateOf(FleetFilter.All) }
+    val shown = rows.filter { filter == FleetFilter.All || it.bucket == filter }
+    var chosen by remember { mutableStateOf<Incident?>(null) }
+    fun open(e: Incident) {
+        chosen = e
+        if (!e.read && e in vm.alerts.items) vm.alerts.markRead(e.key)
+    }
+    chosen?.let { e -> IncidentDialog(vm, e) { chosen = null } }
     Row(
         Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        FilterChip(vm.group == null, { vm.group = null }, { Text("全部 ${hosts.size}") })
+        FilterChip(vm.group == null, {
+            if (vm.groupRunning) vm.stopGroup()
+            vm.group = null
+        }, { Text("全部 ${hosts.size}") })
+        FilterChip(
+            vm.favoritesOnly,
+            {
+                if (vm.groupRunning) vm.stopGroup()
+                vm.favoritesOnly = !vm.favoritesOnly
+            },
+            { Text("收藏") },
+            leadingIcon = { Icon(Icons.Outlined.StarOutline, null, Modifier.size(17.dp)) },
+        )
         groups.forEach { g ->
-            FilterChip(g == vm.group, { vm.group = g }, { Text(g.ifEmpty { "未分组" }) })
+            FilterChip(g == vm.group, {
+                if (vm.groupRunning) vm.stopGroup()
+                vm.group = g
+            }, { Text(g.ifEmpty { "未分组" }, maxLines = 1) })
         }
     }
-    val attention = visible.count { rank(it) == 0 }
-    val waiting = visible.count { rank(it) == 1 }
+    val list = androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(vm.group, vm.search, vm.favoritesOnly, filter) { list.scrollToItem(0) }
     LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 16.dp),
+        Modifier.fillMaxSize(), state = list,
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 3.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        if (vm.groupRunning) "正在巡检" else "服务器 · ${visible.size}",
-                        fontSize = 21.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Note(
-                        if (vm.groupRunning) "剩余 ${vm.checking.size} 台"
-                        else if (attention + waiting == 0) "已检查 ${visible.count{rank(it)==3}} 台"
-                        else "$attention 台异常 · $waiting 台待核对"
-                    )
-                }
-                if (!vm.groupRunning && visible.any { it.id in vm.statuses }) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (vm.groupRunning) "正在巡检" else "运维总览",
+                    Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
+                )
+                if (!vm.groupRunning && shown.any { it.status != null }) {
                     IconButton({
-                        compare =
-                            visible.sortedBy(::rank).mapNotNull { h ->
-                                vm.statuses[h.id]?.let { h to it }
-                            }
-                    }) {
-                        Icon(Icons.Outlined.AutoAwesome, "对比巡检结果", tint = Accent)
-                    }
+                        compare = shown.mapNotNull { it.evidence(vm.inventory) }
+                    }) { Icon(Icons.Outlined.AutoAwesome, "对比巡检结果", tint = Accent) }
                 }
                 Button(
                     { if (vm.groupRunning) vm.stopGroup() else vm.inspect(visible) },
-                    enabled = visible.isNotEmpty() || vm.groupRunning,
+                    enabled = (visible.isNotEmpty() && vm.alerts.probing == null) || vm.groupRunning,
                     contentPadding = PaddingValues(horizontal = 15.dp),
                 ) {
-                    Icon(
-                        if (vm.groupRunning) Icons.Outlined.Stop else Icons.Outlined.Refresh,
-                        null,
-                        Modifier.size(18.dp),
-                    )
+                    Icon(if (vm.groupRunning) Icons.Outlined.Stop else Icons.Outlined.Refresh, null,
+                        Modifier.size(18.dp))
                     Spacer(Modifier.width(5.dp))
                     Text(
                         when {
                             vm.groupRunning -> "取消"
+                            vm.favoritesOnly -> "检查收藏"
                             vm.search.isNotEmpty() -> "检查结果"
                             vm.group != null -> "检查本组"
                             else -> "检查全部"
@@ -255,91 +255,155 @@ internal fun FleetScreen(vm: LoomModel) {
                     )
                 }
             }
+            if (vm.groupRunning) Note("还剩 ${vm.checking.size} 台", Accent)
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                FleetFilter.entries.forEach { mode ->
+                    val selected = mode == filter
+                    val count = if (mode == FleetFilter.All) visible.size else rows.count { it.bucket == mode }
+                    Column(
+                        Modifier.weight(1f).clickable { filter = mode }
+                            .background(if (selected) Accent.copy(alpha = .08f) else Color.Transparent),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(count.toString(), Modifier.padding(top = 6.dp), fontSize = 22.sp,
+                            fontWeight = FontWeight.Medium, color = when (mode) {
+                                FleetFilter.All -> Ink
+                                FleetFilter.Alert -> Bad
+                                FleetFilter.Review -> Warning
+                                FleetFilter.Ok -> Good
+                            })
+                        Text(mode.label, Modifier.padding(bottom = 7.dp), fontSize = 12.sp,
+                            color = if (selected) Ink else Muted)
+                        HorizontalDivider(thickness = 2.dp, color = if (selected) Accent else Hair)
+                    }
+                }
+            }
         }
         if (failed.isNotEmpty() && !vm.groupRunning)
             item {
                 TextButton({ vm.inspect(failed) }) { Text("仅重试 ${failed.size} 台失败或取消的连接") }
             }
-        if (visible.isEmpty()) item { Note("没有匹配的连接，请更换分组或搜索条件。") }
-        items(visible.sortedBy(::rank), key = { it.id }) { h ->
-            val s = vm.statuses[h.id]
+        if (shown.isEmpty()) item {
+            Note(if (vm.favoritesOnly && book.favorites.isEmpty()) "还没有收藏。点击主机旁的星标添加。"
+                else "没有匹配的连接，请更换分组或搜索条件。")
+            TextButton({
+                vm.group = null
+                vm.search = ""
+                vm.favoritesOnly = false
+                filter = FleetFilter.All
+            }) { Text("显示全部主机") }
+        }
+        items(shown, key = { it.host.id }) { row ->
+            val h = row.host
+            val s = row.status
+            val limits = row.limits(vm.inventory)
             val running = h.id in vm.checking
-            val tone =
-                when {
-                    running -> Accent
-                    h.missing != null -> Warning
-                    else -> s.tone(limits, now)
-                }
+            val tone = when {
+                running -> Accent
+                row.bucket == FleetFilter.Alert -> Bad
+                row.bucket == FleetFilter.Review -> Warning
+                else -> Good
+            }
             Column(
                 Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(Panel)
                     .clickable { vm.openOverview(h) }
-                    .padding(15.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Symbol(Icons.Outlined.Dns, tone)
                     Column(Modifier.weight(1f)) {
-                        Text(
-                            h.name,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            h.address,
-                            fontSize = 12.sp,
-                            color = Muted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Text(h.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                            overflow = TextOverflow.Ellipsis)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(h.group.ifBlank { "未分组" } + " · ", Modifier.widthIn(max = 82.dp),
+                                fontSize = 12.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(h.address, fontSize = 12.sp, color = Muted,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                     Label(
                         when {
                             running -> "查询中"
+                            row.cases.isNotEmpty() -> "${row.cases.size} 项未恢复"
                             h.missing != null -> "待配置"
                             !vm.available(h) -> "待解锁"
+                            row.bucket == FleetFilter.Review && s?.label(limits, now) == "正常" -> "待核对"
                             else -> s?.label(limits, now) ?: "待检查"
-                        },
-                        tone,
+                        }, tone,
                     )
+                    IconButton({ vm.alerts.favorite(h) }, enabled = !vm.alerts.syncing && !vm.writing) {
+                        Icon(if (row.favorite) Icons.Outlined.Star else Icons.Outlined.StarOutline,
+                            (if (row.favorite) "取消收藏 " else "收藏 ") + h.name,
+                            tint = if (row.favorite) Warning else Muted)
+                    }
                 }
+                if (row.problem != null) Note(row.problem, Warning)
                 if (running) LinearProgressIndicator(Modifier.fillMaxWidth())
                 else if (s != null && s.readings.isNotEmpty()) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         limits.take(3).forEach { m ->
                             val v = s.readings[m.id]
-                            val tint =
-                                if (s.expired(now)) Muted
-                                else if (v != null && v >= m.high) Bad else Ink
+                            val tint = if (s.expired(now)) Muted else if (v != null && v >= m.high) Bad else Ink
                             Column(Modifier.weight(1f)) {
                                 Note(m.label)
                                 Text(m.display(v), color = tint, fontWeight = FontWeight.Medium)
                             }
                         }
                     }
-                    val extra =
-                        s.over(limits)
-                            .filter { it.rate }
-                            .joinToString(" · ") { it.label + " " + it.display(s.readings[it.id]) }
-                    if (extra.isNotEmpty()) Note(extra, tone)
+                    val extra = s.over(limits).filter { it.rate }
+                        .joinToString(" · ") { it.label + " " + it.display(s.readings[it.id]) }
+                    if (extra.isNotEmpty() && !s.expired(now)) Note(extra, tone)
                     if (s.cached && s.state != "ok") Note(s.detail, Warning)
-                    Note(
-                        if (s.expired(now)) "旧读数 · ${s.at.moment(true)}"
-                        else "检查于 ${s.at.moment()} · ${s.detail}"
-                    )
-                } else Note(h.missing ?: s?.detail ?: h.group.ifBlank { "点按查看主机" })
+                    Note(when {
+                        s.expired(now) -> "旧读数 · ${s.at.moment(true)}"
+                        row.patrol != null -> "巡检 · ${s.at.moment()} · " + s.label(limits, now)
+                        s.over(limits).isNotEmpty() -> "手动 · ${s.at.moment()} · " + s.label(limits, now)
+                        else -> "检查于 ${s.at.moment()} · ${s.detail}"
+                    })
+                } else if (s != null) Note(s.detail.ifBlank { s.label(limits, now) + " · " + s.at.moment() })
+                else Note(h.missing ?: "点按查看主机")
+                for (issue in row.cases) {
+                    val e = issue.event
+                    val history = actions[issue.ref].orEmpty()
+                    val last = history.lastOrNull { it.verdict.isNotEmpty() }
+                    HorizontalDivider(color = Hair)
+                    Column(Modifier.fillMaxWidth().clickable { open(e) }.heightIn(min = 48.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            val value = e.metric()?.display(e.value).orEmpty()
+                            Text(rules[e.rule].orEmpty() + " " + value + " " + e.source, Modifier.weight(1f),
+                                color = Ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Note(handlingStages.getValue(history.lastStage()), Accent)
+                            Icon(Icons.Outlined.ChevronRight, null, Modifier.size(18.dp), tint = Accent)
+                        }
+                        Note(issue.plan.name + " · " + e.since.moment(true) + " 触发" +
+                            if (issue.progress.count > 0) " · 恢复确认 1/2" else "")
+                        if (last != null) Note("复查 · " + last.description(e.metric()) + " · " + last.at.moment())
+                    }
+                }
             }
         }
-        item { Note("手动检查不计入后台告警。超限提示使用手机本地设置。") }
+        item { Note("手动检查不累计告警或恢复次数。主机读数使用对应巡检计划或手机手动检查的阈值。") }
+        val recent = recentActivity(rows, book, vm.alerts.items.filter { it.plan.isEmpty() })
+        if (recent.isNotEmpty()) {
+            item { Section("最近动态") }
+            items(recent) { item ->
+                Row(Modifier.fillMaxWidth().clickable { open(item.event) }.heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Note(item.title, when (item.title) { "触发告警" -> Bad; "已恢复" -> Good; else -> Accent })
+                    Column(Modifier.weight(1f)) {
+                        Note(item.event.match(hosts)?.name.orEmpty() + " · " + rules[item.event.rule], Ink)
+                        Note(item.at.moment(true))
+                    }
+                    Icon(Icons.Outlined.ChevronRight, null, tint = Muted)
+                }
+            }
+        }
     }
 }
 
@@ -461,6 +525,7 @@ internal fun OverviewScreen(vm: LoomModel, h: Host) {
                         Text("文件")
                     }
                 }
+                ServiceAccess(vm, h, modifier = Modifier.fillMaxWidth())
                 TextButton({ vm.assistant.start(host = h) }, Modifier.fillMaxWidth()) {
                     Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))

@@ -89,8 +89,8 @@ try {
         $arm = $abi -eq 'arm64-v8a'
         if ($arm) { $stem += '-arm64' }
         if ($Sign) {
-            & "$PSScriptRoot/sign-android.ps1" -Apk $unsigned -OutputApk "$out/$stem.apk" -InitializeSigning:($InitializeSigning -and -not $arm)
-            & "$PSScriptRoot/check-android.ps1" -Apk "$out/$stem.apk" -ExpectedVersion $item.versionName -Arm64Only:$arm
+            & "$PSScriptRoot/sign-android.ps1" -Apk $unsigned -OutputApk "$out/$stem.apk" -UseCertBasename -InitializeSigning:($InitializeSigning -and -not $arm)
+            & "$PSScriptRoot/check-android.ps1" -Apk "$out/$stem.apk" -ExpectedVersion $item.versionName -ExpectedVersionCode $item.versionCode -RequireCertBasename -Arm64Only:$arm
         } else {
             Copy-Item -LiteralPath $unsigned -Destination "$out/$stem-unsigned.apk"
         }

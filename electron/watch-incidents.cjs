@@ -122,7 +122,18 @@ function currentEvent(data,seq) {
 }
 // The diagnostic is built exclusively from typed fields and static labels.
 // Never interpolate source labels, hosts, errors or text supplied by a collector.
-function incidentEvidence(event) {
+function linkedIncidents(event, events) {
+  if (!event.serverId || !event.planId || !event.connectionVersion || !Number.isSafeInteger(event.at)) return []
+  return events.filter(row => row.seq !== event.seq && row.serverId === event.serverId &&
+    row.planId === event.planId && row.connectionVersion === event.connectionVersion &&
+    row.authorizationId === event.authorizationId && Number.isSafeInteger(row.at) && row.at > 0 &&
+    Math.abs(row.at - event.at) <= 1800 && Object.hasOwn(watchRules, row.rule) &&
+    ['alert', 'recovery'].includes(row.kind))
+    .sort((a, b) => Math.abs(a.at - event.at) - Math.abs(b.at - event.at) || a.seq - b.seq)
+    .slice(0, 6).sort((a, b) => a.at - b.at || a.seq - b.seq)
+}
+
+function incidentEvidence(event, events = null, counts = null) {
   if(!Object.hasOwn(watchRules,event.rule)||!['alert','recovery'].includes(event.kind))throw new Error('告警信息无效')
   const date=n=>Number.isSafeInteger(n)&&n>0&&n<=8640000000000?new Date(n*1000).toISOString():'未知'
   const metric=resourceKeys.includes(event.rule),read=n=>formatReading(event.rule,n)
@@ -139,6 +150,19 @@ function incidentEvidence(event) {
     if(points.length)lines.push('同一指标的留存样本（UTC）',...points.map(p=>date(p.stamp)+' · '+read(p.value)))
     else lines.push('缺少事件前后读数')
   }
+  if (events) {
+    const related = linkedIncidents(event, events)
+    lines.push(related.length ? '前后 30 分钟内同一目标和计划的相关事件（最多 6 条）' : '前后 30 分钟无其他符合条件的留存事件')
+    for (const row of related) {
+      const val = resourceKeys.includes(row.rule) && Number.isFinite(row.value) ? ' · ' + formatReading(row.rule, row.value) : ''
+      lines.push(date(row.at) + ' · ' + watchRules[row.rule] + (row.kind === 'alert' ? '触发' : '恢复') + val)
+    }
+  }
+  if (counts != null) {
+    lines.push(require('./incident-context.mjs').countSummary(counts))
+    lines.push('关键词只表示命中行数，同一行可重复计类，时间和因果关系未经核实。')
+  }
+  lines.push('请区分事实与推测，并说明如何用只读检查验证恢复。')
   return lines.join('\n')
 }
 module.exports={incidentEvidence,setSilence,pruneSilences,acknowledge,sampleHistory,enrich,currentEvent}

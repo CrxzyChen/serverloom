@@ -49,6 +49,27 @@ class PatrolWorkflowTest {
     }
 
     @Test
+    fun resumeHistoryFromPreviousProcess() {
+        Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("loomHistory") == "yes")
+        check(BuildConfig.DEBUG && Build.MODEL.contains("sdk", true))
+        ui { vm = ViewModelProvider(compose.activity)[LoomModel::class.java] }
+        waitFor { vm.ready && vm.alerts.local.actions.any { it.stage == "review" } }
+        check(vm.inventory.hosts.all { it.host == "127.0.0.1" && it.port == 34227 })
+        val book = vm.alerts.local
+        val target = book.actions.last { it.stage == "review" }.ref
+        val h = checkNotNull(target.target.find(vm.inventory.hosts))
+        assertTrue(book.activeCases().none { it.ref == target })
+        assertTrue(book.actions.any { it.ref == target && it.verdict == "high" })
+        compose.onNodeWithText("收藏").performClick()
+        compose.onNodeWithContentDescription("取消收藏 " + h.name).assertIsDisplayed()
+        compose.onAllNodesWithText("待复查").onFirst().performScrollTo().performClick()
+        compose.onNodeWithText("此条告警已停止跟踪", substring = true).assertExists()
+        compose.onNodeWithText("复查前已调整归档时段").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("只读复查").assertDoesNotExist()
+        compose.onNodeWithText("关闭").performClick()
+    }
+
+    @Test
     fun realPeriodicJobHasScopedAlertsAndRejectsRevisedHosts() {
         Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("loomFixture") == "yes")
         check(BuildConfig.DEBUG && Build.MODEL.contains("sdk", true))
@@ -88,6 +109,8 @@ class PatrolWorkflowTest {
                     vm.alerts.local.plans.any { it.id == plan.id && it.last != 0L }
             }
             val first = vm.alerts.local.plans.first { it.id == plan.id }
+            assertEquals(first.last, first.timing.automatic)
+            assertEquals(0L, first.timing.manual)
             assertEquals(setOf("ok"), first.observations.values.map { it.state }.toSet())
             assertEquals(
                 1,
@@ -99,13 +122,20 @@ class PatrolWorkflowTest {
                     .get(6, TimeUnit.SECONDS)
             assertTrue(work.any { !it.state.isFinished })
             snap("patrol")
-            compose.waitUntil(4000) { nowSeconds() > first.last }
+            // The local fixture and emulator have independent clocks. Wait
+            // beyond both first-second boundaries for a distinct server sample.
+            val priorStamp = first.observations.getValue(hosts.first { it.user == "demo" }.id)
+                .rules.getValue("disk").stamp
+            compose.waitUntil(9500) { nowSeconds() >= maxOf(first.last, priorStamp) + 3 }
             ui { vm.alerts.checkNow(first) }
             waitFor { vm.alerts.reviewing == null && vm.alerts.items.any { it.plan == plan.id } }
             val event = vm.alerts.items.single { it.plan == plan.id }
             assertEquals(94.0, event.value)
             assertEquals("disk", event.rule)
             assertEquals("/", event.source)
+            assertEquals("posted", event.delivery)
+            assertEquals("manual", event.origin)
+            assertEquals(first.last, vm.alerts.local.plans.first { it.id == plan.id }.timing.automatic)
             val manager = context.getSystemService(NotificationManager::class.java)
             compose.waitUntil(6000) { manager.activeNotifications.any { it.id == 1049 } }
             val text =
@@ -116,8 +146,79 @@ class PatrolWorkflowTest {
                     .getCharSequence("android.text")
                     .toString()
             assertTrue("94" !in text && "127.0.0.1" !in text && hosts.none { it.name in text })
-            ui { vm.navigate(Page.Events) }
+            val pending = manager.activeNotifications.first { it.id == 1049 }.notification.contentIntent
+            pending.send()
+            waitFor { vm.page == Page.Events && vm.alerts.notificationBatch == event.batch }
+            compose.onNodeWithText("磁盘使用率 · 触发记录").assertExists()
             snap("local-alert")
+            compose.onNodeWithText("补充复盘信息 · 可选").performScrollTo().performClick()
+            compose.onNodeWithText("粘贴相关日志").performScrollTo()
+                .performTextInput("synthetic-only timeout\nNo space left on device")
+            compose.onNodeWithText("空间不足 1 行 · 超时 1 行", substring = true).performScrollTo().assertIsDisplayed()
+            snap("event-context")
+            compose.onNodeWithText("清空日志").performScrollTo().performClick()
+            val demo = hosts.single { it.id == event.hostId }
+            val ref = event.caseRef()
+            val note = "复查前已调整归档时段"
+            compose.onNodeWithContentDescription("选择处理状态").performScrollTo().performClick()
+            compose.onNodeWithText("处理中").performClick()
+            compose.onNodeWithText("处理备注").performScrollTo().performTextInput(note)
+            compose.onNodeWithText("关闭").performClick()
+            compose.onNodeWithText("继续编辑").performClick()
+            compose.onNodeWithText("保存记录").performScrollTo().performClick()
+            waitFor { vm.alerts.local.actions.any { it.ref == ref && it.stage == "working" && it.note == note } }
+            val disk = File(context.noBackupFilesDir, "patrol.vault")
+            assertTrue(disk.exists())
+            assertFalse(disk.readBytes().decodeToString().contains(note))
+            assertFalse(incidentDraft(event).contains(note))
+            val before = vm.alerts.local.plans.single { it.id == plan.id }.observations
+            val stamp = before.getValue(demo.id).rules.getValue("disk").stamp
+            val handled = vm.alerts.local.actions.last { it.ref == ref }.at
+            compose.waitUntil(9500) { nowSeconds() >= maxOf(handled, event.at, stamp) + 3 }
+            compose.onNodeWithText("只读复查").performScrollTo().performClick()
+            waitFor { vm.alerts.local.actions.any { it.ref == ref && it.verdict.isNotEmpty() } }
+            val after = vm.alerts.local
+            assertEquals("high", after.actions.last { it.ref == ref }.verdict)
+            assertEquals(before, after.plans.single { it.id == plan.id }.observations)
+            compose.onAllNodesWithText("仍有异常", substring = true).onFirst().performScrollTo().assertIsDisplayed()
+            compose.onNodeWithContentDescription("选择处理状态").performScrollTo().performClick()
+            compose.onNodeWithText("待复查").performClick()
+            compose.onNodeWithText("处理备注").performScrollTo().performTextInput("复查补充")
+            compose.onNodeWithText("服务状态").performScrollTo().performClick()
+            waitFor { !vm.services.busy && vm.services.reading != null }
+            compose.onNodeWithText("systemd").performClick()
+            compose.onNodeWithText("告警前后 10 分钟内", substring = true).assertIsDisplayed()
+            snap("service-incident")
+            compose.onAllNodesWithText("填入备注").onFirst().performClick()
+            compose.onNodeWithText("复查补充 · ", substring = true).assertExists()
+            compose.onNodeWithText("查询 systemd · sync-worker.service", substring = true).assertExists()
+            assertTrue(vm.alerts.local.actions.none { it.note.contains("sync-worker") })
+            compose.onNodeWithText("保存记录").performScrollTo().performClick()
+            waitFor { vm.alerts.local.actions.lastOrNull { it.ref == ref }?.stage == "review" }
+            val saved = vm.alerts.local.actions.last { it.ref == ref }.note
+            assertTrue(saved.startsWith("复查补充 · ") && saved.contains("sync-worker.service · 运行失败"))
+            assertFalse(disk.readBytes().decodeToString().contains("sync-worker"))
+            assertFalse(incidentDraft(event).contains("sync-worker"))
+            assertEquals(before, vm.alerts.local.plans.single { it.id == plan.id }.observations)
+            compose.onNodeWithText("故障时间线", substring = true).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText(note).performScrollTo().assertIsDisplayed()
+            snap("handling")
+            compose.onNodeWithText("关闭").performClick()
+            ui { vm.navigate(Page.Fleet) }
+            compose.onNodeWithText("需关注").performClick()
+            if (demo.binding() !in vm.alerts.local.favorites) {
+                compose.onNodeWithContentDescription("收藏 " + demo.name).performScrollTo().performClick()
+                waitFor { demo.binding() in vm.alerts.local.favorites }
+            }
+            compose.onNodeWithText("收藏").performClick()
+            val activeCase = compose.onNode(hasText("待复查") and hasText("触发", substring = true))
+            activeCase.assertIsDisplayed()
+            snap("operations")
+            activeCase.performClick()
+            compose.onNodeWithText("磁盘使用率 · 触发记录").assertIsDisplayed()
+            compose.onNodeWithText(note).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("关闭").performClick()
+            ui { vm.navigate(Page.Events) }
             ui { vm.alerts.markRead(event.key) }
             waitFor {
                 vm.alerts.items.firstOrNull { it.key == event.key }?.read == true &&
@@ -148,8 +249,13 @@ class PatrolWorkflowTest {
             val blocked = Patrol.read(context).plans.first { it.id == plan.id }
             assertTrue(!blocked.enabled && blocked.pausedForChange)
             assertFalse(runBlocking { Patrol.run(context, resumed.id, resumed.revision) })
-            val json = Patrol.read(context).json().toString()
+            val ledger = Patrol.read(context)
+            assertTrue(ledger.activeCases().none { it.ref == ref })
+            assertEquals(note, ledger.actions.first { it.ref == ref }.note)
+            val json = ledger.json().toString()
             assertFalse(json.contains("127.0.0.1") || json.contains(hosts.first().keyBox))
+            // The simulated inventory commit above intentionally invalidated the old star.
+            Patrol.favorite(context, demo.binding(), true)
         } finally {
             Patrol.read(context).plans.find { it.id == plan.id }?.let { Patrol.remove(context, it) }
         }

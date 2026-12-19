@@ -1,4 +1,5 @@
 const incidents = require('./watch-incidents.cjs')
+const { pruneActions } = require('./operations.cjs')
 const { randomUUID } = require('node:crypto')
 const { connectionVersion } = require('./store.cjs')
 const { watchIntervals, watchStatus, breakStreaks, recordObservation } = require('./inspection-alerts.mjs')
@@ -36,13 +37,15 @@ function savePlan(state, servers, value, now) {
     if (previous && !previous.invalid && previous.connectionVersion === t.connectionVersion) return previous
     return { id: t.id, connectionVersion: t.connectionVersion, rules: {} }
   })
-  const changed = rulesChanged.length || old?.intervalMinutes !== value.intervalMinutes || targets.some(t => t !== existing.get(t.id))
+  const changed = rulesChanged.length || old?.intervalMinutes !== value.intervalMinutes ||
+    targets.length !== existing.size || targets.some(t => t !== existing.get(t.id))
   if (rulesChanged.length) for (const t of targets) updateThresholds(t, rulesChanged, thresholds)
   const plan = {
     id: old?.id || randomUUID(), revision: randomUUID(), name, intervalMinutes: value.intervalMinutes,
     desktop: value.desktop, enabled: old?.enabled ?? true, targets, thresholds, lastAt: old?.lastAt,
     nextAt: changed ? now : old.nextAt
   }
+  if (changed) Object.assign(plan, { scheduledSince: now, lastScheduledAt: 0, lastManualAt: 0, lastAt: undefined, scheduledFailures: 0 })
   if (old?.intervalMinutes !== plan.intervalMinutes) targets.forEach(breakStreaks)
   if (old) {
     // Do not extend an all-host maintenance window silently to a new inventory.
@@ -97,7 +100,10 @@ class InspectionWatch {
     // A restart is a gap in observation. Keep open incidents and sample
     // watermarks, but never confirm a transition with one pre-exit result.
     if (this.state.plans.length) await this.edit(state => {
-      for (const plan of state.plans) plan.targets.forEach(breakStreaks)
+      for (const plan of state.plans) {
+        plan.targets.forEach(breakStreaks)
+        if (!plan.scheduledSince) plan.scheduledSince = this.clock()
+      }
     })
     if (this.state.plans.some(p => p.lastAt > this.clock() + 5)) this.recheck = true
     this.ready = true
@@ -108,7 +114,7 @@ class InspectionWatch {
   // migration and Agent edits. A changed connection stays disabled even on revert.
   prepare(data) {
     const state = data.inspectionWatch
-    if (!state?.plans.length) return
+    if (!state?.plans.length) { pruneActions(data); return }
     const inventory = new Map(data.servers.map(s => [s.id, s]))
     const pauseChanged = !!data.scheduler?.paused !== this.paused
     for (const plan of state.plans) {
@@ -123,6 +129,7 @@ class InspectionWatch {
       if (pauseChanged && !data.scheduler?.paused) plan.nextAt = this.clock()
       if (invalidate) { incidents.pruneSilences(plan,this.clock()); plan.revision = randomUUID(); state.version++ }
     }
+    pruneActions(data)
   }
   committed(data) {
     const state = data.inspectionWatch || emptyState()
@@ -137,7 +144,9 @@ class InspectionWatch {
   }
   snapshot() {
     return {
-      ...this.state, observedAt:this.clock(), serial: this.serial, stats: statistics(this.state), paused: this.paused, offline: this.offline,
+      ...this.state,
+      ...(this.state.actions ? {actions:this.state.actions.map(({sealed, ...row})=>row)} : {}),
+      observedAt:this.clock(), serial: this.serial, stats: statistics(this.state), paused: this.paused, offline: this.offline,
       running: this.running?.plans.map(p => p.id) || [], held: this.holds.size > 0,
       progress: { ...this.running?.progress },
       supported: this.supported, notificationFailed: !!this.notificationFailed, error: this.error || ''
@@ -165,7 +174,10 @@ class InspectionWatch {
       plan.enabled = ref.enabled
       plan.revision = randomUUID()
       plan.targets.forEach(breakStreaks)
-      if (plan.enabled) plan.nextAt = this.clock()
+      if (plan.enabled) {
+        plan.nextAt = plan.scheduledSince = this.clock()
+        plan.lastScheduledAt = plan.scheduledFailures = 0
+      }
     })
   }
   remove(ref) {
@@ -198,6 +210,23 @@ class InspectionWatch {
       if (!Number.isSafeInteger(seq) || seq < 0 || seq > state.sequence) throw new Error('告警记录编号无效')
       state.readThrough = Math.max(state.readThrough, seq)
     })
+  }
+  // A batch ID stays unique even after restoring an old ledger with reused
+  // sequence numbers. Never resend a notice when its receipt is uncertain.
+  async recordDelivery(batch, status) {
+    if (!this.state.events.some(e => e.batch === batch && e.delivery !== 'failed')) return
+    try {
+      await this.edit(state => {
+        for (const event of state.events) {
+          if (event.batch !== batch || event.delivery === 'failed') continue
+          event.delivery = status
+          event.deliveryAt = this.clock()
+        }
+      })
+    } catch {
+      this.error = '通知状态未能保存，请在告警记录中核对。'
+      this.publish()
+    }
   }
   interrupt() {
     this.running?.controller.abort()
@@ -274,6 +303,7 @@ class InspectionWatch {
       // Concurrent probes complete out of order. Sequence numbers and the
       // bounded feed follow observation time, never the order of dispatch.
       queue.sort((a, b) => a.row.checkedAt - b.row.checkedAt)
+      const batch = randomUUID()
       const alerts = await this.store.update(data => {
         const state = data.inspectionWatch
         if (!valid() || data.scheduler?.paused || !state) return
@@ -284,25 +314,37 @@ class InspectionWatch {
         const targets = new Map(state.plans.flatMap(p => p.targets.map(t => [t.id, t])))
         const inventory = new Map(data.servers.map(s => [s.id, s]))
         const finished = this.clock()
-        const events = [], desktop = []
+        const events = [], desktop = [], failures = new Map()
         for (const { plan, target, row } of queue) {
           const pinned = targets.get(target.id)
           if (!pinned || pinned.invalid || !eligible(inventory.get(target.id), pinned)) continue
           const timing = { fresh: job.fresh, startedAt: job.startedAt, dueAt: plan.nextAt }
           const changes=recordObservation(pinned,row,plan.intervalMinutes,timing)
           const latest=current.get(plan.id)
+          if (['failed', 'timeout', 'capacity', 'clock', 'unknown', 'incompatible', 'absent', 'empty', 'unconfigured'].includes(row.state))
+            failures.set(plan.id, (failures.get(plan.id) || 0) + 1)
           incidents.sampleHistory(pinned,row,state.events,plan.id)
           for (const change of changes) {
             const event = { ...change, seq: ++state.sequence, planId: plan.id, serverId: target.id, connectionVersion: target.connectionVersion }
             incidents.enrich(state,event,latest,pinned,row,inventory.get(target.id),finished)
             events.push(event)
-            if (latest.desktop && !event.silenced) desktop.push({ kind: change.kind, rule: change.rule })
+            event.origin = selected === plan ? 'manual' : 'scheduled'
+            event.delivery = event.silenced ? 'muted' : !latest.desktop ? 'local' : !this.supported ? 'unsupported' : 'pending'
+            if (event.delivery === 'pending') {
+              event.batch = batch
+              desktop.push({ kind: change.kind, rule: change.rule })
+            }
           }
         }
         for (const plan of plans) {
           const saved = current.get(plan.id)
           incidents.pruneSilences(saved,finished)
           saved.lastAt = finished
+          if (selected === plan) saved.lastManualAt = finished
+          else {
+            saved.lastScheduledAt = finished
+            saved.scheduledFailures = failures.get(plan.id) || 0
+          }
           if (job.fresh || !ref || saved.nextAt <= finished) saved.nextAt = finished + 60 * saved.intervalMinutes
         }
         state.events = events.reverse().concat(state.events).slice(0, 200)
@@ -315,8 +357,15 @@ class InspectionWatch {
       // Persist first. Restarting the desktop must not replay notifications.
       if (alerts.length && this.supported) {
         this.notificationFailed = false
-        const failed = () => { this.notificationFailed = true; this.publish() }
-        try { this.notify(alerts, failed) } catch { failed() }
+        this.latestBatch = batch
+        let failure
+        const failed = () => {
+          if (failure) return
+          if (this.latestBatch === batch) { this.notificationFailed = true; this.publish() }
+          failure = this.recordDelivery(batch, 'failed')
+        }
+        try { this.notify(alerts, failed, { batch, count: alerts.length }) } catch { failed() }
+        await (failure || this.recordDelivery(batch, 'posted'))
       }
     } catch (error) {
       retry = 30

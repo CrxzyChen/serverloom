@@ -132,6 +132,25 @@ func (l *Link) Page(filter string, start int) (string, error) {
 	}
 	return toJSON(map[string]any{"path": l.directory, "rows": rows, "total": n, "offset": start}), nil
 }
+
+// VerifyDirectory rechecks an approved folder, including an empty one, before
+// creating its counterpart. Never follow a changed parent or a symlink.
+func (l *Link) VerifyDirectory(dir, revision string) error {
+	fs, err := l.fileChannel(dir)
+	if err != nil {
+		return err
+	}
+	defer l.wire.SetDeadline(time.Time{})
+	info, err := fs.Lstat(dir)
+	if err != nil {
+		return fileError(err)
+	}
+	if !info.IsDir() || revision == "" || stamp(info) != revision {
+		return errors.New("目录版本已变化，请重新核对清单")
+	}
+	return nil
+}
+
 func (l *Link) FileOpen(p, rev string, start int64) (int64, error) {
 	if !pathOK(p) || !path.IsAbs(p) || rev == "" {
 		return 0, errors.New("请选择有效的远端文件")
@@ -150,6 +169,9 @@ func (l *Link) FileOpen(p, rev string, start int64) (int64, error) {
 	if l.file != nil {
 		_ = l.file.Close()
 		l.file = nil
+	}
+	if err := checkParent(l.files, path.Dir(p)); err != nil {
+		return 0, err
 	}
 	st, err := l.files.Lstat(p)
 	if err != nil {

@@ -23,10 +23,21 @@ if($item.PSIsContainer){
   $acl=New-Object Security.AccessControl.FileSecurity
   $rule=New-Object Security.AccessControl.FileSystemAccessRule($sid,'FullControl','Allow')
 }
-$acl.SetOwner($sid)
+# Replacing the DACL and assigning an owner require different access rights.
+# An owner may tighten access on a Modify-only volume without WRITE_OWNER.
+$owner=$item.GetAccessControl([Security.AccessControl.AccessControlSections]::Owner).GetOwner([Security.Principal.SecurityIdentifier])
+if(-not $owner.Equals($sid)){$acl.SetOwner($sid)}
 $acl.SetAccessRuleProtection($true,$false)
 $acl.AddAccessRule($rule)
-$item.SetAccessControl($acl)`
+$item.SetAccessControl($acl)
+$actual=$item.GetAccessControl()
+$rules=$actual.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])
+if(-not $actual.GetOwner([Security.Principal.SecurityIdentifier]).Equals($sid) -or
+   -not $actual.AreAccessRulesProtected -or $rules.Count -ne 1 -or
+   -not $rules[0].IdentityReference.Equals($sid) -or $rules[0].IsInherited -or
+   $rules[0].AccessControlType -ne 'Allow' -or $rules[0].FileSystemRights -ne 'FullControl'){
+  throw 'Failed to verify private access to the managed item'
+}`
   await exec(join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe'), ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { windowsHide: true, timeout: 10000, env: { ...process.env, SERVERLOOM_PROTECT_PATH: file } })
 }
 async function prepareManagedKey(file) {

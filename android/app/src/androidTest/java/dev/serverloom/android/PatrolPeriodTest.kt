@@ -66,6 +66,8 @@ class PatrolPeriodTest {
                 withTimeout(75_000L) { while (active().last <= 0) delay(400) }
                 val first = active()
                 times.add(first.last)
+                assertEquals(first.last, first.timing.automatic)
+                assertEquals(0L, first.timing.manual)
                 assertEquals(1, first.observations[targets[0].id]!!.rules["disk"]!!.count)
                 suspend fun another() {
                     withTimeout(10000L) {
@@ -77,7 +79,15 @@ class PatrolPeriodTest {
                 another()
                 assertEquals(1, active().open)
                 assertEquals(94.0, emitted().single().value)
+                assertEquals("manual", emitted().single().origin)
+                assertEquals("posted", emitted().single().delivery)
+                assertEquals(first.last, active().timing.automatic)
+                assertEquals(times.last(), active().timing.manual)
                 withTimeout(8000L) { while (!notices().contains("1 条告警")) delay(400) }
+                val ref = emitted().single().caseRef()
+                val request = CaseRequest(ref, first.revision, null)
+                Patrol.handle(context, request, coroutineContext.job, "review", "周期复查")
+                assertEquals(0, active().observations[targets[0].id]!!.rules["disk"]!!.count)
                 another()
                 assertEquals(1, active().open)
                 assertEquals(1, emitted().size)
@@ -96,8 +106,18 @@ class PatrolPeriodTest {
                 val rows = emitted()
                 assertEquals(2, rows.size)
                 assertTrue(rows.first().recovery)
+                assertEquals("scheduled", rows.first().origin)
+                assertEquals(active().last, active().timing.automatic)
+                assertEquals(times[times.lastIndex - 1], active().timing.manual)
                 assertEquals(rows.last().since, rows.first().since)
                 assertEquals(63.0, rows.first().value)
+                assertEquals(ref, rows.first().caseRef())
+                val book = Patrol.read(context)
+                val timeline = incidentTimeline(book, rows.first(), null)
+                assertTrue(timeline.any { it.title == "巡检已确认恢复" })
+                assertTrue(timeline.any { it.title == "待复查" && it.detail == "周期复查" })
+                assertTrue(timeline.any { it.title == "指标采样" })
+                assertFalse(book.activeCases().any { it.ref == ref })
                 withTimeout(8000L) { while (!notices().contains("1 条恢复")) delay(350) }
                 assertFalse(notices().contains("127.0.0.1"))
                 println("Wall-clock periodic recovery $elapsed seconds")

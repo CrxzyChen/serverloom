@@ -16,6 +16,8 @@ if ($gradle -notmatch "versionName\s+'([0-9]+\.[0-9]+\.[0-9]+(?:-[a-z]+\.[0-9]+)
     throw 'Unable to determine the Android version.'
 }
 $version = $Matches[1]
+if ($gradle -notmatch 'versionCode\s+(\d+)') { throw 'Unable to determine the Android version code.' }
+$versionCode = [int]$Matches[1]
 $stem = "NodeTern-Android-$version"
 if ((Test-Path -LiteralPath $destination) -and (Get-ChildItem -LiteralPath $destination -Force)) {
     throw 'Use a new or empty delivery directory.'
@@ -29,20 +31,25 @@ foreach ($name in @("$stem.apk",'NodeTern-Relay.exe','THIRD-PARTY-NOTICES.txt'))
     if ($manifest -cnotcontains "$hash  $name") { throw "Build checksum mismatch for $name" }
     $files[$name] = $inputPath
 }
-& "$PSScriptRoot/check-android.ps1" -Apk "$source/$stem.apk" -ExpectedCertificate $ExpectedCertificate -ExpectedVersion $version
+& "$PSScriptRoot/check-android.ps1" -Apk "$source/$stem.apk" -ExpectedCertificate $ExpectedCertificate -ExpectedVersion $version -ExpectedVersionCode $versionCode -RequireCertBasename
 $armName = "$stem-arm64.apk"
 $armPath = Join-Path $source $armName
 $armHash = (Get-FileHash -LiteralPath $armPath -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($manifest -cnotcontains "$armHash  $armName") { throw "Build checksum mismatch for $armName" }
-& "$PSScriptRoot/check-android.ps1" -Apk $armPath -ExpectedCertificate $ExpectedCertificate -ExpectedVersion $version -Arm64Only
+& "$PSScriptRoot/check-android.ps1" -Apk $armPath -ExpectedCertificate $ExpectedCertificate -ExpectedVersion $version -ExpectedVersionCode $versionCode -RequireCertBasename -Arm64Only
 $files['LICENSE'] = Join-Path $repo 'LICENSE'
-$files['README.md'] = Join-Path $repo 'docs/android-beta.2.md'
+$guideVersion = $version -replace '^[0-9]+\.[0-9]+\.[0-9]+-', ''
+$files['README.md'] = Join-Path $repo "docs/android-$guideVersion.md"
 $guide = Get-Content -LiteralPath $files['README.md'] -Raw
 if (-not $guide.Contains("$stem.apk") -or -not $guide.Contains($ExpectedCertificate.ToLowerInvariant())) {
     throw 'Update the public instructions to match this APK before packaging.'
 }
-foreach ($image in @('android-assistant.png','android-approval.png','android-patrol.png','android-edit.png')) {
-    $files["images/$image"] = Join-Path $repo "docs/images/$image"
+# Keep the offline guide and its local Android screenshots together.
+$images = @([regex]::Matches($guide, 'images/android-[a-z0-9-]+\.png') |
+    ForEach-Object { $_.Value } | Sort-Object -Unique)
+if (!$images.Count) { throw 'Android guide is missing its screenshots.' }
+foreach ($image in $images) {
+    $files[$image] = Join-Path $repo "docs/$image"
 }
 [IO.Directory]::CreateDirectory("$destination/images") | Out-Null
 $checks = [ordered]@{}

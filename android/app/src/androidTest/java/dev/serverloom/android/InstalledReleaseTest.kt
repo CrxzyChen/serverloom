@@ -40,10 +40,21 @@ class InstalledReleaseTest {
             if (picker) setOf("com.android.documentsui", "com.google.android.documentsui")
             else setOf(release)
         var nodes = listOf<AccessibilityNodeInfo>()
+        val changingRow = label in setOf("磁盘超限", "94%", "检查收藏", "取消收藏 edge-01")
         while (SystemClock.elapsedRealtime() < end) {
+            if (changingRow && Build.VERSION.SDK_INT >= 37) instrumentation.uiAutomation.clearCache()
             val root = instrumentation.uiAutomation.rootInActiveWindow
             if (root != null && root.packageName.toString() in allowed) {
+                // A group probe reorders the lazy list as results arrive. Re-read
+                // the actual row labels instead of a cached progress indicator.
+                if (changingRow && Build.VERSION.SDK_INT < 37) root.refresh()
                 nodes = nodes(root)
+                if (changingRow && Build.VERSION.SDK_INT < 37) {
+                    nodes.filter {
+                        it.text?.toString() in setOf("查询中", "待检查", "上次读数", "结果已过时", "检查全部") ||
+                            it.contentDescription?.toString() == "收藏 edge-01"
+                    }.forEach { it.refresh() }
+                }
                 // Compose can reuse the same virtual button ID after a WebView
                 // selection. Refresh its cached label on older Android too.
                 if (label == "复制") {
@@ -66,12 +77,18 @@ class InstalledReleaseTest {
                             "已保存设备加密的私钥",
                             "查看公钥",
                             "edge-01",
+                            "服务状态",
+                            "jobs-worker",
+                            "sync-worker.service",
                             "SSH 终端",
                             "文件",
                             "本机加密草稿",
                             "恢复草稿",
                             "本机已加密 · 9 B",
                             "已载入本机草稿 · 尚未写入远端",
+                            "版本与更新",
+                            "选择 APK",
+                            "重新选择 APK",
                         )
                 )
                     nodes
@@ -104,7 +121,7 @@ class InstalledReleaseTest {
         }
         // Android 10 DocumentsUI uses a touch handler on the list rather than
         // a clickable accessibility node. Limit the tap to the QA file row.
-        if (picker && label.matches(Regex("loom[0-9]+\\.servers"))) {
+        if (picker && label.matches(Regex("loom[0-9]+\\.(servers|apk)"))) {
             val row = find(label, true)
             check(row.isVisibleToUser && row.isEnabled)
             val bounds = Rect().also { row.getBoundsInScreen(it) }
@@ -133,6 +150,38 @@ class InstalledReleaseTest {
         error("Cannot activate $label")
     }
 
+    private fun checkLocalApk(mode: String) {
+        val context = instrumentation.targetContext
+        val file = "loom" + System.nanoTime() % 10000000 + ".apk"
+        val fixture = if (mode == "debugApk") java.io.File(context.applicationInfo.sourceDir)
+            else java.io.File(checkNotNull(context.getExternalFilesDir(null)), "$mode.apk")
+        check(fixture.isFile)
+        val resolver = context.contentResolver
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, file)
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/vnd.android.package-archive")
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val uri = checkNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
+        fixture.inputStream().use { input ->
+            checkNotNull(resolver.openOutputStream(uri)).use { input.copyTo(it, 128 * 1024) }
+        }
+        resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+        tap("设置")
+        tap("版本与更新")
+        find("检查更新")
+        tap("选择 APK")
+        tap(file, picker = true)
+        find(when (mode) {
+            "sameApk" -> "与当前版本相同"
+            "oldApk" -> "所选版本过旧"
+            "armApk" -> "此安装包不适合本机"
+            else -> "应用包名不符"
+        })
+        find("复制本地文件 SHA-256")
+        find("重新选择 APK")
+    }
+
     private fun importFixture(afterUpgrade: Boolean) {
         if (afterUpgrade) {
             find(name)
@@ -157,6 +206,19 @@ class InstalledReleaseTest {
         tap("解密并预览")
         tap("已核对并信任所选主机指纹")
         tap("导入所选 8 台")
+    }
+
+    private fun checkFavorite(read: Boolean) {
+        find("运维总览")
+        if (!read) tap("收藏 edge-01")
+        find("取消收藏 edge-01")
+        tap("收藏")
+        find("检查收藏")
+        find("demo@127.0.0.1:34227")
+        tap("检查收藏")
+        find("磁盘超限")
+        find("94%")
+        find("取消收藏 edge-01")
     }
 
     private fun checkDirect(afterUpgrade: Boolean) {
@@ -319,7 +381,11 @@ class InstalledReleaseTest {
                     "fresh",
                     "brand",
                     "direct",
+                    "services",
                     "resume",
+                    "resumeGroup",
+                    "favoriteSave",
+                    "favoriteRead",
                     "afterUpgrade",
                     "deny",
                     "lan",
@@ -327,6 +393,10 @@ class InstalledReleaseTest {
                     "translated",
                     "draftSave",
                     "draftRead",
+                    "sameApk",
+                    "oldApk",
+                    "armApk",
+                    "debugApk",
                 )
         )
         check(BuildConfig.DEBUG && Build.MODEL.contains("sdk", ignoreCase = true))
@@ -340,6 +410,10 @@ class InstalledReleaseTest {
                         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
                 )
             }
+            if (mode != null && mode.endsWith("Apk")) {
+                checkLocalApk(mode)
+                return
+            }
             if (mode == "deny" || mode == "lan") {
                 checkPermissions(mode == "lan")
                 return
@@ -351,6 +425,17 @@ class InstalledReleaseTest {
             if (mode == "translated") {
                 find("请安装通用版")
                 find("关闭")
+                return
+            }
+            if (mode == "services") {
+                find("demo@127.0.0.1:34227")
+                tap("edge-01")
+                tap("服务状态")
+                find("jobs-worker")
+                find("异常退出")
+                find("sync-worker.service")
+                tap("关闭服务状态")
+                find("SSH 终端")
                 return
             }
             if (mode == "assistant") {
@@ -369,9 +454,13 @@ class InstalledReleaseTest {
                 find("NodeTern · ${BuildConfig.VERSION_NAME}")
                 return
             }
-            if (mode in setOf("direct", "resume", "afterUpgrade")) {
-                if (mode != "resume") importFixture(mode == "afterUpgrade")
-                checkDirect(mode == "afterUpgrade")
+            if (mode == "favoriteSave" || mode == "favoriteRead") {
+                checkFavorite(mode == "favoriteRead")
+                return
+            }
+            if (mode in setOf("direct", "resume", "resumeGroup", "afterUpgrade")) {
+                if (mode == "direct" || mode == "afterUpgrade") importFixture(mode == "afterUpgrade")
+                checkDirect(mode == "afterUpgrade" || mode == "resumeGroup")
                 return
             }
             if (mode == "seed") {

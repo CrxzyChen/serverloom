@@ -106,6 +106,11 @@ internal fun SettingsScreen(vm: LoomModel) {
         }
         PanelBox {
             Section("关于")
+            OutlinedButton({ vm.navigate(Page.Updates) }) {
+                Icon(Icons.Outlined.SystemUpdate, null)
+                Spacer(Modifier.width(8.dp))
+                Text("版本与更新")
+            }
             Note(
                 "NodeTern 巡燕 · Android ${BuildConfig.VERSION_NAME} · 构建 ${BuildConfig.VERSION_CODE} · 协议 1\n终端通过 SSH 账户操作远端。关闭会话不保证终止已提交的命令。"
             )

@@ -9,6 +9,23 @@ import org.json.JSONObject
 import org.unifiedpush.android.connector.UnifiedPush
 
 internal class Alerts(private val vm: LoomModel, private val scope: CoroutineScope) {
+    var notificationBatch by mutableStateOf("")
+        private set
+    var notificationCount by mutableIntStateOf(0)
+        private set
+    var openSingle by mutableStateOf(false)
+        private set
+
+    fun focusNotice(id: String = "", count: Int = 0) {
+        notificationBatch = id.takeIf { count in 1..512 && it.matches(Regex("[a-f0-9-]{36}")) }.orEmpty()
+        notificationCount = if (notificationBatch.isEmpty()) 0 else count
+        openSingle = notificationCount == 1
+    }
+
+    fun consumedNotice() {
+        openSingle = false
+    }
+
     var items by mutableStateOf<List<Incident>>(emptyList())
         private set
 
@@ -68,7 +85,64 @@ internal class Alerts(private val vm: LoomModel, private val scope: CoroutineSco
         scope.launch { Patrol.revision.collect { if (vm.ready && !vm.locked) refresh() } }
     }
 
+    var probing by mutableStateOf<CaseRef?>(null)
+        private set
+    private var probe: Job? = null
+
+    fun cancelProbe() { probe?.cancel() }
+
+    fun favorite(h: Host) = run {
+        if (!vm.interactive || !vm.current(h)) return@run
+        val selected = h.binding() !in local.favorites
+        withContext(Dispatchers.IO) { Patrol.favorite(vm.app, h.binding(), selected) }
+    }
+
+    // Record only completed operation types for hosts with a current incident.
+    // No terminal input, output, filename or remote path is copied into patrols.
+    fun activity(h: Host, kind: String) {
+        if (!vm.current(h) || local.plans.none { it.open > 0 && h.binding() in it.targets }) return
+        val at = nowSeconds()
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) { Patrol.activity(vm.app, h.binding(), kind, at) }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { if (vm.interactive) vm.notice = "未能保存同期操作记录" }
+        }
+    }
+
+    suspend fun handle(request: CaseRequest, h: Host, stage: String, note: String, checkNow: Boolean): Handling {
+        check(vm.interactive && vm.current(h) && h.binding() == request.ref.target && !vm.writing) {
+            "连接已变更或应用不在前台"
+        }
+        val job = currentCoroutineContext().job
+        try {
+            val row = if (checkNow) {
+                check(probing == null && !vm.groupRunning && reviewing == null && vm.available(h)) {
+                    "请先完成当前检查并核对连接"
+                }
+                probing = request.ref
+                probe = job
+                withContext(Dispatchers.IO) { Patrol.validateReview(vm.app, request) }
+                vm.readStatus(h)
+            } else null
+            job.ensureActive()
+            check(vm.interactive && vm.current(h) && !vm.writing) { "连接已变更或应用不在前台" }
+            val record = withContext(Dispatchers.IO) {
+                Patrol.handle(vm.app, request, job, stage, note, row)
+            }
+            refresh()
+            return record
+        } finally {
+            if (probe === job) {
+                probing = null
+                probe = null
+            }
+        }
+    }
+
     fun hide() {
+        cancelProbe()
+        focusNotice()
         loadJob?.cancel()
         working?.cancel()
         items = emptyList()
@@ -181,7 +255,7 @@ internal class Alerts(private val vm: LoomModel, private val scope: CoroutineSco
     }
 
     fun checkNow(plan: PatrolPlan) {
-        if (!plan.enabled || reviewing != null || vm.locked || !vm.interactive) return
+        if (!plan.enabled || reviewing != null || probing != null || vm.locked || !vm.interactive) return
         reviewing = plan.id
         checkJob = scope.launch {
             try {

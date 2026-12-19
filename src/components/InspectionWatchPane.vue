@@ -2,8 +2,9 @@
 import { computed, nextTick, ref, watch, onBeforeUnmount } from 'vue'
 import { AlarmClock, Bell, BellOff, CheckCheck, ChevronRight, CircleAlert, CircleCheck, CircleHelp, Pause, Pencil, Play, Plus, RefreshCw, SlidersHorizontal, Trash2 } from 'lucide-vue-next'
 import { healthLabels } from '../../electron/health.mjs'
-import { threshold, watchRules, watchHints } from '../../electron/inspection-alerts.mjs'
+import { threshold, watchRules, watchHints, backgroundHealth, notificationLabels } from '../../electron/inspection-alerts.mjs'
 import WatchSilence from './WatchSilence.vue'
+import { workflow, stages, incidentKey } from '../../electron/operations.mjs'
 import WatchEvent from './WatchEvent.vue'
 import WatchEditor from './WatchEditor.vue'
 import ResourceReadings from './ResourceReadings.vue'
@@ -13,6 +14,7 @@ const props = defineProps({ snapshot: Object, servers: Array, groups: Array, sco
 const emit = defineEmits(['open'])
 const api = window.servers
 const detailSeq=ref(null), quiet=ref(null)
+const batch = ref(null), testResult = ref(''), pendingDetail = ref(false)
 const history = ref(false), filter = ref('all'), query = ref(''), message = ref(''), busy = ref(false)
 const editing = ref(null), removing = ref(null), confirm = ref(null), scroll = ref(null)
 const inventory = computed(() => new Map(props.servers.map(server => [server.id, server])))
@@ -28,12 +30,15 @@ const date = seconds => seconds ? new Date(seconds * 1000).toLocaleString('zh-CN
 }) : '—'
 function period(minutes) { return minutes >= 60 ? minutes / 60 + ' 小时' : minutes + ' 分钟' }
 function select(historyTab) {
+  batch.value = null
+  pendingDetail.value = false
+  detailSeq.value = null
+  testResult.value = ''
   history.value = historyTab
   filter.value = 'all'
   query.value = message.value = ''
   if (scroll.value) scroll.value.scrollTop = 0
 }
-watch(() => props.scope, value => select(!!value?.history), { immediate: true })
 function includes(...fields) { return fields.join(' ').toLowerCase().includes(query.value.toLowerCase().trim()) }
 function targetRow(t, plan) {
   const server = inventory.value.get(t.id)
@@ -60,8 +65,10 @@ const sections = computed(() => props.snapshot.plans.map(plan => {
     if (filter.value === 'resource' && (!row.metricIssue || row.invalid)) return false
     return includes(row.server?.name, row.server?.host, plan.name)
   }).sort((a, b) => a.priority - b.priority)
-  return { plan, rows: visible, canRun: rows.some(row => !row.invalid) }
+  return { plan, rows: visible, canRun: rows.some(row => !row.invalid), health: backgroundHealth(plan, Math.max(props.snapshot.observedAt || 0, localTime.value)) }
 }).filter(section => section.rows.length).sort((a, b) => a.rows[0].priority - b.rows[0].priority))
+const processing = e => stages[workflow(props.snapshot,incidentKey(e)).stage]
+const openBySeq = computed(() => new Map(props.snapshot.events.filter(e=>e.kind==='alert' && !e.recoveredAt).map(e => [e.seq,e])))
 const annotated = computed(() => props.snapshot.events.map(event => {
   const server = inventory.value.get(event.serverId)
   const same = server && server.connectionVersion === event.connectionVersion && (event.authorizationId??'')===(server.authorizationId??'')
@@ -71,7 +78,24 @@ const annotated = computed(() => props.snapshot.events.map(event => {
   const canSilence=same&&!invalid&&plan?.targets.some(t=>t.id===event.serverId)&&(!resourceKeys.includes(event.rule)||!!plan?.thresholds?.[event.rule])
   return { ...event, canSilence, server: same && !invalid ? server : null, name, planName: plan?.name || '已移除的计划', unread: event.seq > props.snapshot.readThrough }
 }))
-const incident=computed(()=>annotated.value.find(e=>e.seq===detailSeq.value))
+const batchRows = computed(() => batch.value ? annotated.value.filter(e => e.batch === batch.value.batch) : annotated.value)
+const incident=computed(()=>batchRows.value.find(e=>e.seq===detailSeq.value))
+watch(() => props.scope, value => {
+  select(!!value?.history)
+  if (value?.history && value.notification?.batch) {
+    batch.value = value.notification
+    pendingDetail.value = value.notification.count === 1
+  }
+}, { immediate: true })
+watch([batchRows, pendingDetail], ([rows, pending]) => {
+  if (!pending || rows.length !== 1 || !batch.value) return
+  pendingDetail.value = false
+  detailSeq.value = rows[0].seq
+}, { immediate: true })
+function testNotification() {
+  testResult.value = ''
+  void action(async () => { testResult.value = await api.testWatchNotification() })
+}
 function silenceEvent() {
   const {planId,rule,serverId}=incident.value
   detailSeq.value=null
@@ -81,7 +105,7 @@ function monitorEvent(e) {
   detailSeq.value=null
   if(e.server)openTarget(e.server,'bandwidth',{seq:e.seq,at:e.at,rule:e.rule,source:e.source,intervalMinutes:e.intervalMinutes})
 }
-const events = computed(() => annotated.value.filter(e => (filter.value === 'all' || (filter.value==='unack' && e.kind==='alert' && !e.acknowledgedAt && !e.recoveredAt) || (filter.value==='quiet' && e.silenced) || filter.value === e.kind || (filter.value === 'unread' && e.unread)) &&
+const events = computed(() => batchRows.value.filter(e => (filter.value === 'all' || (filter.value==='unack' && e.kind==='alert' && !e.acknowledgedAt && !e.recoveredAt) || (filter.value==='quiet' && e.silenced) || filter.value === e.kind || (filter.value === 'unread' && e.unread)) &&
   includes(e.name, e.server?.host, e.planName, watchRules[e.rule], e.source)))
 const notice = computed(() => {
   const s = props.snapshot
@@ -146,10 +170,16 @@ function openTarget(server, kind = 'bandwidth', focus) {
           <button :aria-pressed="history" @click="select(true)">告警记录<b v-if="snapshot.stats.unread">{{ snapshot.stats.unread }} 未读</b></button>
         </div>
         <span v-if="!history && snapshot.stats.open" class="open-total">{{ snapshot.stats.open }} 项未恢复</span>
+        <button v-if="!history && snapshot.supported" :disabled="busy" @click="testNotification"><Bell :size="14"/>测试通知</button>
         <button v-if="history && snapshot.stats.unread" :disabled="busy" @click="action(() => api.readWatchEvents(snapshot.sequence))">
           <CheckCheck :size="14"/>全部标为已读
         </button>
       </div>
+      <div v-if="batch" class="banner batch" role="status">
+        <span>本次通知 · {{batchRows.length}} / {{batch.count}} 条{{batchRows.length < batch.count ? ' · 部分记录已过期或不在当前台账中' : ''}}</span>
+        <button @click="select(true)">查看全部记录</button>
+      </div>
+      <p v-if="testResult" class="banner batch" role="status">{{ testResult }}</p>
       <div class="banner" role="status" v-if="notice">
         <span>{{ notice }}</span>
         <button v-if="snapshot.paused && !snapshot.held" :disabled="busy" @click="action(() => api.pauseScheduler(false))">恢复任务和巡检调度</button>
@@ -172,7 +202,7 @@ function openTarget(server, kind = 'bandwidth', focus) {
           <p>新建计划，选择服务器和巡检间隔。留在托盘时会继续只读检查，无需登录 Codex。</p>
           <p>采集异常持续两次才告警，连续两次新采样正常后通知恢复。</p>
         </div>
-        <article v-for="{ plan, rows, canRun } in sections" :key="plan.id" :id="'watch-' + plan.id" class="plan">
+        <article v-for="{ plan, rows, canRun, health } in sections" :key="plan.id" :id="'watch-' + plan.id" class="plan">
           <div class="plan-head">
             <div class="plan-title">
               <strong>{{ plan.name }}</strong>
@@ -194,7 +224,12 @@ function openTarget(server, kind = 'bandwidth', focus) {
               <button class="icon" :aria-label="'移除计划 ' + plan.name" title="移除巡检计划" :disabled="busy" @click="askRemove(plan)"><Trash2 :size="14"/></button>
             </div>
             <div class="timing">
-              <span>上次检查 {{ date(plan.lastAt) }}</span>
+              <span>上次自动检查 {{ date(plan.lastScheduledAt) }}</span>
+              <span v-if="plan.lastManualAt">手动检查 {{ date(plan.lastManualAt) }}</span>
+              <span v-if="!plan.lastScheduledAt && !plan.lastManualAt && plan.lastAt">升级前检查 {{ date(plan.lastAt) }}</span>
+              <span v-if="plan.enabled && canRun && !snapshot.paused && !snapshot.held && health === 'late'" class="warn">自动检查已延迟超过两个周期</span>
+              <span v-else-if="health === 'clock'" class="warn">请核对本机时间</span>
+              <span v-if="plan.scheduledFailures" class="warn">上轮自动检查有 {{plan.scheduledFailures}} 台未取得有效状态</span>
               <span v-if="plan.enabled && canRun && !snapshot.paused && !snapshot.held && !snapshot.offline && !isRunning(plan)">下次检查 {{ date(plan.nextAt) }}</span>
               <button class="limits" :aria-label="'设置资源阈值 ' + plan.name" :disabled="busy" @click="beginEdit(plan,true)">
                 <SlidersHorizontal :size="13"/>资源阈值 · {{ Object.keys(plan.thresholds || {}).length }}/5
@@ -215,7 +250,8 @@ function openTarget(server, kind = 'bandwidth', focus) {
                   <CircleAlert v-else-if="row.state!=='pending'" :size="14"/>
                   {{ row.invalid ? '待确认连接' : row.status }}
                 </span>
-                <span v-if="row.last && !row.invalid" :title="'最后成功采样 ' + date(row.last.lastSample)">检查于 {{ date(row.last.checkedAt) }}</span>
+                <span v-if="row.last && !row.invalid">检查于 {{ date(row.last.checkedAt) }}</span>
+                <span v-if="row.lastGoodSample && !row.invalid">最近正常采样 {{date(row.lastGoodSample)}}</span>
               </div>
               <div class="issues" v-if="!row.invalid">
                 <div v-for="alert in row.open" :key="alert.key" class="issue">
@@ -225,6 +261,9 @@ function openTarget(server, kind = 'bandwidth', focus) {
                     告警 ≥ {{ formatReading(alert.key, plan.thresholds[alert.key].high) }} · 恢复 ≤ {{ formatReading(alert.key, plan.thresholds[alert.key].clear) }}
                   </span>
                   <span>告警于 {{ date(alert.at) }}{{alert.ack?' · 已确认':''}}</span>
+                  <button v-if="openBySeq.has(alert.seq)" class="confirm-alert" :aria-label="'处理 '+row.server.name+' '+alert.label" @click="detailSeq=alert.seq">
+                    {{ processing(openBySeq.get(alert.seq)) }}<ChevronRight :size="13"/>
+                  </button>
                   <button v-if="!alert.ack" class="confirm-alert" :aria-label="'确认 '+row.server.name+' '+alert.label" :disabled="busy"
                     @click="action(()=>api.acknowledgeWatch({...reference(plan),serverId:row.id,rule:alert.key,since:alert.at,openSeq:alert.seq}))">
                     <CheckCheck :size="13"/>确认告警
@@ -263,7 +302,9 @@ function openTarget(server, kind = 'bandwidth', focus) {
                 {{ event.kind === 'alert' ? '异常告警' : '已恢复' }}<small v-if="event.unread">未读</small>
               </strong>
               <time>{{ date(event.at) }}</time>
+              <span v-if="event.delivery && !event.silenced" :class="{warn:['failed','unsupported'].includes(event.delivery)}">{{notificationLabels[event.delivery]}}</span>
               <span v-if="event.acknowledgedAt">已确认</span>
+              <span v-if="event.kind==='alert' && !event.recoveredAt && processing(event)!=='待处理'">{{processing(event)}}</span>
               <span v-if="event.silenced" class="warn">{{event.silenced==='maintenance'?'维护窗口':'限时静默'}}</span>
               <span v-if="event.kind==='alert' && event.recoveredAt">后续已恢复</span>
             </div>
@@ -289,7 +330,7 @@ function openTarget(server, kind = 'bandwidth', focus) {
     </div>
     <footer>{{ history ? '本机保留最近 200 条告警与恢复记录，标为已读不会解除告警。' : '留在托盘时继续巡检，完全退出后停止。查询失败不代表主机离线。' }}</footer>
     <WatchSilence v-if="quiet && plans.has(quiet.planId)" :plan="plans.get(quiet.planId)" :servers="servers" :preset="quiet" :observed-at="snapshot.observedAt" @close="quiet=null"/>
-    <WatchEvent v-if="incident" :event="incident" @close="detailSeq=null" @quiet="silenceEvent" @monitor="monitorEvent(incident)"/>
+    <WatchEvent v-if="incident" :key="incidentKey(incident)||incident.seq" :event="incident" :snapshot="snapshot" @close="detailSeq=null" @quiet="silenceEvent" @monitor="monitorEvent(incident)" @terminal="openTarget(incident.server,'ssh');detailSeq=null"/>
     <WatchEditor v-if="editing" :plan="editing.plan" :show-limits="editing.showLimits" :group-id="editing.groupId" :snapshot="snapshot" :servers="servers" :groups="groups" @close="editing = null" @saved="saved"/>
     <dialog ref="confirm" aria-labelledby="watch-remove-title" @close="removing = null">
       <h2 id="watch-remove-title">移除巡检计划</h2>
@@ -320,6 +361,7 @@ h3 { font-size:14px; }
 .filters input { flex:1; }
 .filters select:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .banner { margin:8px 14px; justify-content:space-between; line-height:1.6; color:var(--warning); }
+.batch { color:var(--text); }
 .plan-head { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:5px 12px; background:var(--raised); padding:12px 14px; }
 .plan-title { color:var(--hint); gap:6px 12px; }
 .plan-title strong { font-size:14px; color:var(--text); overflow-wrap:anywhere; }

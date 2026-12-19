@@ -216,6 +216,7 @@ internal data class Status(
     val cached: Boolean = false,
     val values: Map<String, Map<String, Double>> = emptyMap(),
     val checks: Map<String, HealthObservation> = emptyMap(),
+    val checkedAt: Long = at,
 ) {
     fun expired(now: Long) =
         cached ||
@@ -343,7 +344,7 @@ internal fun Status.fallback(previous: Status?): Status {
             state !in setOf("failed", "timeout", "cancelled")
     )
         return this
-    return previous.copy(state = state, detail = detail, cached = true)
+    return previous.copy(state = state, detail = detail, cached = true, checkedAt = at)
 }
 
 internal data class Point(
@@ -435,6 +436,7 @@ internal enum class Page {
     Patrol,
     Sessions,
     Settings,
+    Updates,
     Overview,
     Files,
     Terminal,

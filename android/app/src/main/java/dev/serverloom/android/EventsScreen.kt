@@ -62,8 +62,20 @@ private fun DeliveryInfo(a: Alerts) {
 @Composable
 internal fun EventsScreen(vm: LoomModel) {
     val a = vm.alerts
-    var chosen by remember { mutableStateOf<Incident?>(null) }
+    var chosen by remember(a.notificationBatch) { mutableStateOf<Incident?>(null) }
+    val visible = if (a.notificationBatch.isEmpty()) a.items
+        else a.items.filter { it.batch == a.notificationBatch }
+    val now = patrolClock()
+    LaunchedEffect(visible, a.openSingle) {
+        if (a.openSingle && visible.size == 1) {
+            chosen = visible.single()
+            a.consumedNotice()
+            if (!visible.single().read) a.markRead(visible.single().key)
+        }
+    }
     val local = a.local
+    val stages = remember(local) { local.actions.groupBy { it.ref }.mapValues { it.value.lastStage() } }
+    val active = remember(local) { local.activeCases().mapTo(mutableSetOf()) { it.ref } }
     Top("告警记录", "${a.unread} 条未读 · 手机与桌面") {
         IconButton({ vm.navigate(Page.Patrol) }) {
             Icon(Icons.Outlined.Schedule, "手机定时巡检", tint = Accent)
@@ -107,13 +119,26 @@ internal fun EventsScreen(vm: LoomModel) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val enabled = local.plans.count { it.enabled }
-                Label("手机巡检 · $enabled 项运行", if (enabled == 0) Warning else Good)
+                val warnings = local.plans.count { it.warning(maxOf(now, nowSeconds())) != null }
+                val waiting = local.plans.count { it.enabled && it.timing.automatic == 0L }
+                val label = when {
+                    warnings > 0 -> "$warnings 项待核对"
+                    waiting > 0 -> "$waiting 项待首检"
+                    else -> "$enabled 项已启用"
+                }
+                Label("手机巡检 · $label", if (enabled == 0 || warnings > 0 || waiting > 0) Warning else Good)
                 Spacer(Modifier.weight(1f))
                 Note("未恢复 ${local.plans.filter{it.enabled}.sumOf{it.open}} 项")
                 Icon(Icons.Outlined.ChevronRight, null, tint = Muted)
             }
         if (a.hasPair) DeliveryInfo(a)
-        if (a.unread > 0) TextButton({ a.markRead() }) { Text("全部标为已读") }
+        if (a.notificationBatch.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Note("本次通知 · ${visible.size} / ${a.notificationCount} 条", modifier = Modifier.weight(1f))
+                TextButton({ a.focusNotice() }) { Text("查看全部记录") }
+            }
+            if (visible.size < a.notificationCount) Note("部分记录尚未载入或已过期。", Warning)
+        } else if (a.unread > 0) TextButton({ a.markRead() }) { Text("全部标为已读") }
         if (a.items.isEmpty())
             Note("尚未收到告警。请同时留意来源心跳和通知权限。", modifier = Modifier.padding(vertical = 24.dp))
     }
@@ -122,7 +147,7 @@ internal fun EventsScreen(vm: LoomModel) {
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        items(a.items, key = { it.key }) { event ->
+        items(visible, key = { it.key }) { event ->
             val h = event.match(vm.inventory.hosts)
             Column(
                 Modifier.fillMaxWidth()
@@ -149,84 +174,145 @@ internal fun EventsScreen(vm: LoomModel) {
                 }
                 Note((h?.name ?: "原连接已变化") + "  ·  " + event.at.moment(true))
                 Note(if (event.plan.isNotEmpty()) "手机 · ${event.planName}" else "桌面转发")
+                if (!event.recovery && event.caseRef() in active)
+                    Note(handlingStages.getValue(stages[event.caseRef()] ?: "open"), Accent)
+                deliveryDescriptions[event.delivery]?.let {
+                    Note(it, if (event.delivery in listOf("blocked", "failed", "pending")) Warning else Muted)
+                }
                 val metric = event.metric()
                 if (metric != null) Text(metric.display(event.value) + "  " + event.source)
             }
         }
     }
-    chosen?.let { e ->
-        val h = e.match(vm.inventory.hosts)
-        val m = e.metric()
-        AlertDialog(
-            onDismissRequest = { chosen = null },
-            title = { Text(rules[e.rule] + if (e.recovery) " · 已恢复" else " · 触发记录") },
-            text = {
-                Column(
-                    Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(9.dp),
-                ) {
-                    Text(h?.name ?: "目标已更改，禁止跳转")
-                    Note("触发时间  " + e.since.moment(true))
-                    if (e.recovery) Note("恢复时间  " + e.at.moment(true), Good)
-                    if (m != null) {
-                        Text(m.display(e.value) + "  " + e.source)
-                        Note("告警 ≥ ${m.display(e.high)}    恢复 ≤ ${m.display(e.clear)}")
+    chosen?.let { e -> IncidentDialog(vm, e) { chosen = null } }
+}
+
+@Composable
+internal fun IncidentDialog(vm: LoomModel, e: Incident, dismiss: () -> Unit) {
+    val a = vm.alerts
+    val local = a.local
+    val h = e.match(vm.inventory.hosts)
+    var draft by remember(e.key) { mutableStateOf("") }
+    var pending by remember(e.key) { mutableStateOf<(() -> Unit)?>(null) }
+    fun leave(action: () -> Unit = {}) {
+        if (draft.isNotBlank()) pending = action
+        else { dismiss(); action() }
+    }
+    if (pending != null) AlertDialog(
+        onDismissRequest = { pending = null },
+        title = { Text("放弃未保存的备注？") },
+        text = { Text("当前备注还没有保存到本机。") },
+        confirmButton = { TextButton({ val action = pending; pending = null; dismiss(); action?.invoke() }) { Text("放弃备注") } },
+        dismissButton = { TextButton({ pending = null }) { Text("继续编辑") } },
+    )
+    val m = e.metric()
+    var expand by remember(e.key) { mutableStateOf(false) }
+    var related by remember(e.key) { mutableStateOf(false) }
+    var snippet by remember(e.key) { mutableStateOf("") }
+    val nearby = remember(e.key, a.items) { relatedIncidents(e, a.items) }
+    AlertDialog(
+        onDismissRequest = { leave() },
+        title = { Text(rules[e.rule] + if (e.recovery) " · 已恢复" else " · 触发记录") },
+        text = {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
+                Text(h?.name ?: "目标已更改，禁止跳转")
+                Note("触发时间  " + e.since.moment(true))
+                if (e.recovery) Note("恢复时间  " + e.at.moment(true), Good)
+                deliveryDescriptions[e.delivery]?.let {
+                    val source = when (e.origin) {
+                        "scheduled" -> "手机后台"
+                        "manual" -> "手机手动"
+                        else -> "桌面转发"
                     }
-                    Note("已读只影响本机。详细状态以新的监控查询为准。")
-                    TextButton({
-                        chosen = null
-                        vm.assistant.start(summary = incidentDraft(e))
-                    }) {
-                        Text("预览 Codex 复盘草稿")
+                    Note("$source · $it" + if (e.deliveryAt > 0) "  ${e.deliveryAt.moment(true)}" else "")
+                    if (e.delivery == "posted") Note("是否显示提醒取决于系统设置和免打扰。")
+                }
+                if (m != null) {
+                    Text(m.display(e.value) + "  " + e.source)
+                    Note("告警 ≥ ${m.display(e.high)}    恢复 ≤ ${m.display(e.clear)}")
+                }
+                if (e.plan.isNotEmpty()) {
+                    Note("手机巡检 · " + e.planName)
+                    IncidentPanel(vm, e, draft) { draft = it }
+                } else {
+                    Note("桌面转发 · 已读只影响本机。处理状态和恢复请在来源电脑核对。")
+                    if (h != null && vm.available(h)) ServiceAccess(vm, h, incidentAt = e.since)
+                }
+                TextButton({ expand = !expand }) {
+                    Text(if (expand) "收起补充信息" else if (related || snippet.isNotBlank())
+                        "补充复盘信息 · 已选择" else "补充复盘信息 · 可选")
+                }
+                if (expand) {
+                    if (nearby.isEmpty()) Note("前后 30 分钟没有同一来源的关联事件。")
+                    else Row(Modifier.fillMaxWidth().clickable { related = !related },
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(related, null)
+                        Spacer(Modifier.width(8.dp))
+                        Note("加入前后 30 分钟的 ${nearby.size} 条关联事件")
                     }
-                    if (e.plan.isNotBlank() && h != null) {
-                        val muted = local.mutes.firstOrNull { it.matches(e, nowSeconds()) }
-                        if (muted != null) {
-                            Note("本机已静音至 ${muted.until.moment(true)}")
-                            TextButton({
-                                a.mute(muted.target, muted.rule, 0)
-                                chosen = null
-                            }) {
-                                Text("取消静音")
-                            }
-                        } else {
-                            TextButton({
-                                a.mute(h.binding(), e.rule, 1)
-                                chosen = null
-                            }) {
-                                Text("此主机本规则静音 1 小时")
-                            }
-                            TextButton({
-                                a.mute(h.binding(), "", 6)
-                                chosen = null
-                            }) {
-                                Text("此主机静音 6 小时")
-                            }
+                    OutlinedTextField(snippet, { snippet = it.take(4096) }, Modifier.fillMaxWidth(),
+                        label = { Text("粘贴相关日志") }, maxLines = 4)
+                    Note("仅在本机统计关键词，原文不进入草稿。最多 4096 个字符。")
+                    if (snippet.isNotBlank()) {
+                        Note(remember(snippet) { localLogCounts(snippet) }, Accent)
+                        TextButton({ snippet = "" }) { Text("清空日志") }
+                    }
+                }
+                TextButton({
+                    leave { vm.assistant.start(summary = incidentDraft(e, if (related) nearby else null, snippet)) }
+                }) {
+                    Text("预览 Codex 复盘草稿")
+                }
+                if (e.plan.isNotBlank() && h != null) {
+                    val muted = local.mutes.firstOrNull { it.matches(e, nowSeconds()) }
+                    if (muted != null) {
+                        Note("本机已静音至 ${muted.until.moment(true)}")
+                        TextButton({
+                            leave { a.mute(muted.target, muted.rule, 0) }
+                        }) {
+                            Text("取消静音")
+                        }
+                    } else {
+                        TextButton({
+                            leave { a.mute(h.binding(), e.rule, 1) }
+                        }) {
+                            Text("此主机本规则静音 1 小时")
+                        }
+                        TextButton({
+                            leave { a.mute(h.binding(), "", 6) }
+                        }) {
+                            Text("此主机静音 6 小时")
                         }
                     }
-                    if (h != null && m != null && vm.available(h))
-                        TextButton({
-                            chosen = null
+                }
+                if (h != null && vm.available(h)) TextButton({ leave { vm.shell.open(h) } }) {
+                    Text("打开终端")
+                }
+                if (h != null && m != null && vm.available(h))
+                    TextButton({
+                        leave {
                             vm.navigate(Page.Overview, h)
                             vm.inspect(listOf(h))
                             vm.history(h, m.id, e.source, 3600L, minOf(nowSeconds(), e.at + 900))
-                        }) {
-                            Text("查看事发时段")
                         }
-                }
-            },
-            confirmButton = {
-                if (h != null)
-                    TextButton({
-                        chosen = null
-                        vm.openOverview(h)
                     }) {
-                        Text("查看主机")
+                        Text("查看事发时段")
                     }
-            },
-            dismissButton = { TextButton({ chosen = null }) { Text("关闭") } },
-        )
-    }
+            }
+        },
+        confirmButton = {
+            if (h != null)
+                TextButton({
+                    leave { vm.openOverview(h) }
+                }) {
+                    Text("查看主机")
+                }
+        },
+        dismissButton = { TextButton({ leave() }) { Text("关闭") } },
+    )
 }
 
 @Composable

@@ -80,7 +80,7 @@ internal data class FileChange(
                     !content.toByteArray().decodeToString().equals(content))
         )
             return "仅支持不超过 256 KiB 的 UTF-8 纯文本"
-        if (kind == FileAction.Upload && (uri?.scheme != "content" || bytes > 256L * 1024 * 1024))
+        if (kind == FileAction.Upload && (uri?.scheme != "content" || bytes !in -1..UPLOAD_LIMIT))
             return "请用系统选择器选取不超过 256 MiB 的文件"
         return null
     }
@@ -122,6 +122,8 @@ internal suspend fun Link.applyChange(
     app: Context,
     edit: FileChange,
     token: String,
+    receipt: FileReceipt?,
+    resume: WriteReview? = null,
     showProgress: (Long) -> Unit,
 ): String {
     check(edit.issue() == null)
@@ -149,8 +151,17 @@ internal suspend fun Link.applyChange(
                         checkNotNull(app.contentResolver.openInputStream(it)) { "无法读取本机文件" }
                     } ?: edit.content.byteInputStream()
                 input.use {
-                    uploadStart(edit.dir, edit.name, token, edit.bytes)
+                    val record = checkNotNull(receipt)
+                    check(record.host == edit.host && record.name == edit.name &&
+                        record.dir == edit.dir && token == record.token && !record.recycle && record.download == null)
                     var sent = 0L
+                    if (resume != null) {
+                        check(resume.resumable(record))
+                        sent = resume.partSize
+                        val prefix = it.readPrefix(sent)
+                        uploadResume(edit.dir, edit.name, token, record.size, sent, resume.revision, prefix)
+                        showProgress(sent)
+                    } else uploadStart(edit.dir, edit.name, token, record.size)
                     var last = 0L
                     val block = ByteArray(65536)
                     while (true) {
@@ -166,7 +177,7 @@ internal suspend fun Link.applyChange(
                         }
                     }
                     showProgress(sent)
-                    val digest = uploadFinish()
+                    val digest = uploadCommit(record.expected)
                     "已完成 · ${edit.name} · ${sent.sizeLabel()}\nSHA-256 已核对 · ${digest.take(12)}…"
                 }
             }
