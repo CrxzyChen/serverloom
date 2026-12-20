@@ -68,6 +68,46 @@ func (l *Link) Close() {
 		_ = out.Close()
 	}
 }
+
+// The desktop and mobile SSH clients can prefer different keys on the same
+// server. Move only algorithms for pinned public keys to the front of the
+// supported list. Neither a hint nor the negotiated algorithm grants trust.
+func (e endpoint) hostKeyAlgorithms(supported []string) []string {
+	if len(e.Pins) == 0 || len(e.HostBlobs) == 0 || len(e.HostBlobs) > 20 {
+		return supported
+	}
+	preferred := make(map[string]bool)
+	for _, encoded := range e.HostBlobs {
+		blob, err := unbase(encoded, 12288)
+		if err != nil {
+			continue
+		}
+		key, err := ssh.ParsePublicKey(blob)
+		if err != nil || !slices.Contains(e.Pins, ssh.FingerprintSHA256(key)) {
+			continue
+		}
+		switch key.Type() {
+		case ssh.KeyAlgoRSA:
+			preferred[ssh.KeyAlgoRSASHA256] = true
+			preferred[ssh.KeyAlgoRSASHA512] = true
+		case ssh.CertAlgoRSAv01:
+			preferred[ssh.CertAlgoRSASHA256v01] = true
+			preferred[ssh.CertAlgoRSASHA512v01] = true
+		default:
+			preferred[key.Type()] = true
+		}
+	}
+	order := make([]string, 0, len(supported))
+	for _, first := range []bool{true, false} {
+		for _, algo := range supported {
+			if preferred[algo] == first {
+				order = append(order, algo)
+			}
+		}
+	}
+	return order
+}
+
 func (l *Link) connect(probe bool, key []byte, pass string) (string, error) {
 	l.mu.Lock()
 	if l.started {
@@ -99,7 +139,7 @@ func (l *Link) connect(probe bool, key []byte, pass string) (string, error) {
 	rejectPin := errors.New("主机指纹已变更，已阻止连接，请独立核实后更新")
 	supported := ssh.SupportedAlgorithms()
 	config := &ssh.ClientConfig{
-		User: e.User, Auth: auth, HostKeyAlgorithms: supported.HostKeys,
+		User: e.User, Auth: auth, HostKeyAlgorithms: e.hostKeyAlgorithms(supported.HostKeys),
 		Config: ssh.Config{KeyExchanges: supported.KeyExchanges, Ciphers: supported.Ciphers, MACs: supported.MACs},
 		HostKeyCallback: func(_ string, _ net.Addr, p ssh.PublicKey) error {
 			fp = ssh.FingerprintSHA256(p)

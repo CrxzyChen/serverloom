@@ -278,7 +278,7 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
         if (page == Page.Import && next != Page.Import) clearImport()
         if (page == Page.Updates && next != Page.Updates) updates.close()
         if (page == Page.Overview && next != Page.Overview) resetHistory()
-        if (next == Page.Edit || host != null) targetId = host?.id
+        if (next == Page.Edit || next == Page.Import || host != null) targetId = host?.id
         if (next in listOf(Page.Fleet, Page.Events, Page.Sessions, Page.Settings, Page.Assistant))
             targetId = null
         page = next
@@ -290,7 +290,8 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
         when (page) {
             Page.Files -> if (!files.back()) navigate(Page.Overview, target)
             Page.Terminal -> navigate(Page.Sessions)
-            Page.Edit ->
+            Page.Edit,
+            Page.Import ->
                 if (target == null) navigate(Page.Fleet) else navigate(Page.Overview, target)
             Page.Pair -> navigate(Page.Events)
             Page.Export, Page.Updates -> navigate(Page.Settings)
@@ -401,13 +402,14 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
         if (previewBusy) return
         previewBusy = true
         val snapshot = inventory
+        val keyTarget = if (page == Page.Import) target else null
         review = viewModelScope.launch {
             try {
                 val result =
                     withContext(Dispatchers.IO) {
                         val bytes = app.readBounded(uri, 12 * 1024 * 1024)
                         try {
-                            vault.preview(bytes, phrase, snapshot)
+                            vault.preview(bytes, phrase, snapshot, keyTarget)
                         } finally {
                             bytes.fill(0)
                         }
@@ -432,9 +434,13 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
 
     fun commitImport(ids: Set<String>, trust: Boolean) {
         val selected = preview.filter { it.host.id in ids }
+        val keyTarget = if (page == Page.Import) target else null
+        val single = selected.singleOrNull()
         if (
             selected.isEmpty() ||
                 selected.any { it.conflict } ||
+                (keyTarget != null &&
+                    (single == null || single.duplicate != keyTarget || !single.suppliesMissingKey)) ||
                 (!trust && selected.any { it.host.pins.isNotEmpty() })
         ) {
             error = "请检查选择项与指纹"
@@ -453,10 +459,17 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
             inventory.hosts.map { inserted[it.id]?.host ?: it } +
                 selected.filter { it.duplicate == null }.map { it.host }
         write(inventory.copy(hosts = next)) {
+            if (keyTarget != null) {
+                navigate(Page.Overview, selected.single().host)
+                notice = "已补充私钥"
+                return@write
+            }
             search = ""
             group = null
             navigate(Page.Fleet)
-            notice = "已导入 ${selected.size} 台连接"
+            val missingKeys = selected.count { it.host.keyBox.isEmpty() }
+            notice =
+                "已导入 ${selected.size} 台连接" + if (missingKeys > 0) "，其中 $missingKeys 台需绑定私钥" else ""
         }
     }
 

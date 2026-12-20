@@ -73,13 +73,15 @@ class UpdateWorkflowTest {
         waitFor { updates.checkedAt > 0 }
         compose.onNodeWithText("当前通道暂无适用更新", substring = true).assertExists()
         compose.onNodeWithText("接收 Beta 公测版").performClick()
-        val name = "NodeTern-Android-0.1.0-beta.10.apk"
-        val link = "$RELEASES/download/v0.11.0-beta.10/$name"
+        val current = checkNotNull(AndroidVersion.parse(BuildConfig.VERSION_NAME))
+        val next = "${current.major}.${current.minor}.${current.patch + 1}-beta.1"
+        val name = "NodeTern-Android-$next.apk"
+        val link = "$RELEASES/download/v$next/$name"
         compose.runOnIdle {
             assertTrue(updates.includeBeta)
             assertEquals(0, updates.checkedAt)
             updates.check {
-                """[{"draft":false,"prerelease":true,"tag_name":"v0.11.0-beta.10","assets":[
+                """[{"draft":false,"prerelease":true,"tag_name":"v$next","assets":[
                    {"name":"$name","state":"uploaded","size":254372126,"browser_download_url":"$link",
                     "digest":"sha256:${bodyDigest("loopback-only")}"}
                 ]}]"""

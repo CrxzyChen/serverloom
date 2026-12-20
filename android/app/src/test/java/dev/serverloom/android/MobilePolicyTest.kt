@@ -28,6 +28,62 @@ class MobilePolicyTest {
     }
 
     @Test
+    fun importedPublicKeysReachSshAfterRestartWithoutCredentialsOrNotes() {
+        val imported = host.copy(hostBlobs = listOf("public-key"), notes = "local note")
+        val restored = Inventory.read(Inventory(listOf(imported)).json()).hosts.single()
+        val target = restored.target()
+        assertEquals(imported.hostBlobs, target.getJSONArray("hostBlobs").strings())
+        assertEquals(imported.pins, target.getJSONArray("pins").strings())
+        assertFalse(target.has("keyBox") || target.has("notes") || target.has("key"))
+        val legacy = imported.json().apply { remove("hostBlobs") }
+        assertEquals(imported.copy(hostBlobs = emptyList()), Host.read(legacy))
+    }
+
+    @Test
+    fun supplementOnlyTheMissingIdentityOnTheMatchingConnection() {
+        val local =
+            host.copy(
+                name = "手机名称",
+                group = "手机分组",
+                notes = "本机备注",
+                keyBox = "",
+                hostBlobs = listOf("trusted"),
+            )
+        val incoming =
+            host.copy(
+                id = local.id,
+                name = "电脑名称",
+                notes = "电脑备注",
+                encrypted = true,
+                hostBlobs = listOf("trusted"),
+            )
+        val row = ImportRow(incoming, local, false, "")
+        val restored = row.forMissingKey(local).host
+        assertNotEquals(local.revision, restored.revision)
+        assertEquals(
+            local.copy(keyBox = incoming.keyBox, revision = restored.revision, encrypted = true),
+            restored,
+        )
+        for (invalid in
+            listOf(
+                row.copy(conflict = true),
+                row.copy(duplicate = null),
+                row.copy(host = incoming.copy(id = newId())),
+                row.copy(host = incoming.copy(user = "other")),
+                row.copy(host = incoming.copy(host = "another.invalid")),
+                row.copy(host = incoming.copy(port = 2222)),
+                row.copy(host = incoming.copy(pins = listOf("b"))),
+                row.copy(host = incoming.copy(keyBox = "")),
+            )) {
+            assertThrows(IllegalArgumentException::class.java) { invalid.forMissingKey(local) }
+        }
+        val bound = local.copy(keyBox = "already-bound")
+        assertThrows(IllegalArgumentException::class.java) {
+            row.copy(duplicate = bound).forMissingKey(bound)
+        }
+    }
+
+    @Test
     fun preservePinBoundariesAcrossAccounts() {
         val other = host.copy(id = newId(), user = "second", pins = listOf("b"))
         assertTrue(other.conflictsWith(host))

@@ -4,7 +4,9 @@ package testhost
 
 import (
 	"bytes"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
@@ -50,9 +52,22 @@ func Start(port int) (*Host, error) {
 	return StartWithQuery(port, nil)
 }
 
+// StartMultiKey also offers ECDSA, while the desktop bundle pins only Ed25519.
+func StartMultiKey(port int) (*Host, error) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return nil, err
+	}
+	extra, err := ssh.NewSignerFromKey(key)
+	if err != nil {
+		return nil, err
+	}
+	return StartWithQuery(port, nil, extra)
+}
+
 // StartWithQuery substitutes a fixed collector JSON transport in the Linux
 // contract test. A remote client cannot select a program, argument or path.
-func StartWithQuery(port int, query func([]byte) ([]byte, error)) (*Host, error) {
+func StartWithQuery(port int, query func([]byte) ([]byte, error), extra ...ssh.Signer) (*Host, error) {
 	_, id, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, err
@@ -75,6 +90,9 @@ func StartWithQuery(port int, query func([]byte) ([]byte, error)) (*Host, error)
 		return nil, nil
 	}}
 	c.AddHostKey(signer)
+	for _, key := range extra {
+		c.AddHostKey(key)
+	}
 	go func() {
 		for {
 			conn, err := l.Accept()

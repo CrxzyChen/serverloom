@@ -55,6 +55,62 @@ func TestDesktopInterop(t *testing.T) {
 		t.Fatal("modified tag accepted")
 	}
 }
+func TestDesktopPinOnMultiKeyHost(t *testing.T) {
+	h, err := testhost.StartMultiKey(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { h.Close() })
+	b, err := h.Bundle("../electron/migration.cjs", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := DecodeBundle(b, testhost.Phrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []endpoint
+	if json.Unmarshal([]byte(decoded), &rows) != nil || len(rows) != 1 {
+		t.Fatal("invalid desktop fixture")
+	}
+	target := rows[0]
+	key, err := base64.StdEncoding.DecodeString(target.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target.Key = ""
+	link := func() *Link {
+		t.Helper()
+		l, err := NewLink(toJSON(target))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(l.Close)
+		return l
+	}
+	probe, err := link().Probe()
+	if err != nil || !strings.Contains(probe, h.Pin) || h.Login.Load() != 0 {
+		t.Errorf("probe must prefer the pinned desktop key before authentication: %v", err)
+	}
+	session := link()
+	if fp, err := session.Connect(key, ""); err != nil || fp != h.Pin {
+		t.Fatalf("imported connection failed: %v", err)
+	}
+	if err := session.TestSFTP(); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.OpenTerminal(80, 24); err != nil {
+		t.Fatal(err)
+	}
+
+	// Same key type with different bytes must still fail before user auth.
+	other := host(t)
+	target.Port = other.Target("demo")["port"].(int)
+	if _, err := link().Connect(key, ""); err == nil || !strings.Contains(err.Error(), "指纹") || other.Login.Load() != 0 {
+		t.Fatalf("changed host key was not blocked before authentication: %v", err)
+	}
+}
+
 func TestHistoricalAndRejectedPackages(t *testing.T) {
 	js := "const {scryptSync,createCipheriv}=require('crypto'),salt=Buffer.alloc(16),iv=Buffer.alloc(12),key=scryptSync(process.argv[1],salt,32,{N:32768,r:8,p:1,maxmem:67108864}),c=createCipheriv('aes-256-gcm',key,iv);c.setAAD(Buffer.from('ServerLoom migration v1 / scrypt-32768-8-1 / AES-256-GCM'));const data=Buffer.concat([c.update(process.argv[2]),c.final()]);const b=x=>x.toString('base64');process.stdout.write(JSON.stringify({format:'servers-encrypted',version:1,salt:b(salt),iv:b(iv),tag:b(c.getAuthTag()),data:b(data)}))"
 	h := host(t)

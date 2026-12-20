@@ -11,10 +11,15 @@ import (
 
 func main() {
 	port := flag.Int("port", 34227, "loopback port")
+	multiKey := flag.Bool("multi-key", false, "also offer ECDSA alongside the pinned Ed25519 host key")
 	file := flag.String("bundle", "", "new encrypted test fixture path")
 	module := flag.String("module", "../electron/migration.cjs", "desktop migration module")
 	flag.Parse()
-	h, err := testhost.Start(*port)
+	start := testhost.Start
+	if *multiKey {
+		start = testhost.StartMultiKey
+	}
+	h, err := start(*port)
 	if err != nil {
 		panic(err)
 	}

@@ -496,6 +496,10 @@ internal fun OverviewScreen(vm: LoomModel, h: Host) {
             }
             if (!vm.available(h)) {
                 Note(h.missing ?: "私钥受口令保护，仅在本次解锁期间可用。", Warning)
+                if (h.keyBox.isEmpty() && h.user.isNotBlank()) {
+                    Note("电脑默认不导出私钥。若使用私钥文件，请勾选「包含私钥」重新导出，或在手机上单独配置身份。")
+                    OutlinedButton({ vm.navigate(Page.Import, h) }) { Text("从连接包补充私钥") }
+                }
                 Button({ vm.requireAuth(h) { vm.inspect(listOf(h)) } }) {
                     Text(if (h.missing != null) "补齐连接信息" else "解锁并检查")
                 }

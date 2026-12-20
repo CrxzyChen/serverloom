@@ -4,7 +4,9 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/base64"
 	"encoding/pem"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -42,6 +44,35 @@ func TestEncryptedIdentities(t *testing.T) {
 		clear(data)
 	}
 }
+func TestHostKeyPreferenceOnlyReordersSupportedAlgorithms(t *testing.T) {
+	private, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.NewPublicKey(&private.PublicKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blob := base64.StdEncoding.EncodeToString(key.Marshal())
+	pin := ssh.FingerprintSHA256(key)
+	supported := []string{ssh.KeyAlgoED25519, ssh.KeyAlgoRSASHA512, ssh.KeyAlgoECDSA256, ssh.KeyAlgoRSASHA256}
+	for _, e := range []endpoint{
+		{Pins: []string{pin}},
+		{HostBlobs: []string{blob}},
+		{Pins: []string{"SHA256:" + strings.Repeat("A", 43)}, HostBlobs: []string{blob}},
+		{Pins: []string{pin}, HostBlobs: []string{"!", "YWJj"}},
+	} {
+		if !slices.Equal(e.hostKeyAlgorithms(supported), supported) {
+			t.Fatal("unverified or missing host keys affected negotiation")
+		}
+	}
+	e := endpoint{Pins: []string{pin}, HostBlobs: []string{blob, blob}}
+	want := []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256}
+	if got := e.hostKeyAlgorithms(supported); !slices.Equal(got, want) {
+		t.Fatalf("RSA must use supported SHA-2 algorithms only, got %q", got)
+	}
+}
+
 func TestTextWindow(t *testing.T) {
 	b := []byte("服务端🧶日志\n测试")
 	for i := 3; i < len(b)-3; i++ {

@@ -25,7 +25,7 @@ internal suspend fun exportConnections(
 ): ByteArray =
     withContext(Dispatchers.Default) {
         val portable = selected.map { h ->
-            h.target().put("hostBlobs", JSONArray(h.hostBlobs)).apply {
+            h.target().apply {
                 if (notes) put("notes", h.notes)
             }
         }

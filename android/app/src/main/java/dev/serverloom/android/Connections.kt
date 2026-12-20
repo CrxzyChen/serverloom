@@ -236,7 +236,7 @@ internal fun EditScreen(vm: LoomModel) {
                     rawKey != null && publicKey.isNotEmpty() -> "已生成 Ed25519 密钥。请将公钥交给管理员授权。"
                     rawKey != null -> "已选择私钥，将在保存时验证。"
                     !emptyKey && source.keyBox.isNotEmpty() -> "已保存设备加密的私钥"
-                    else -> "仅支持公钥登录。也可先保存连接，稍后配置私钥。"
+                    else -> "仅支持公钥登录。请选择服务器已授权的私钥，或生成密钥后让管理员授权公钥。"
                 }
             )
             if (
@@ -405,13 +405,14 @@ internal fun EditScreen(vm: LoomModel) {
 
 @Composable
 internal fun ImportScreen(vm: LoomModel) {
+    val keyTarget = vm.target
     var phrase by remember { mutableStateOf("") }
     var trust by remember(vm.preview) { mutableStateOf(false) }
     var selected by
         remember(vm.preview) {
             mutableStateOf(
                 vm.preview
-                    .filter { it.duplicate == null && !it.conflict }
+                    .filter { !it.conflict && (it.duplicate == null || keyTarget != null) }
                     .map { it.host.id }
                     .toSet()
             )
@@ -424,7 +425,7 @@ internal fun ImportScreen(vm: LoomModel) {
                 vm.incoming = uri
             }
         }
-    Top("导入桌面连接", "仅支持 .servers 加密包", vm::back)
+    Top(if (keyTarget == null) "导入桌面连接" else "补充 SSH 私钥", "仅支持 .servers 加密包", vm::back)
     if (vm.previewBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (vm.preview.isEmpty()) {
         Column(
@@ -433,8 +434,13 @@ internal fun ImportScreen(vm: LoomModel) {
         ) {
             PanelBox {
                 Symbol(Icons.Outlined.EnhancedEncryption)
+                if (keyTarget != null) {
+                    Section(keyTarget.name)
+                    Note(keyTarget.address)
+                    Note("只匹配这台主机的地址、端口和 SSH 用户名。保留手机上的名称、分组、备注和已核验的指纹。")
+                }
                 Section("在桌面版选择「迁移到我的设备」")
-                Note("勾选要迁移的服务器，导出加密连接包。Windows SSH Agent 和本机路径无法迁移。手机可以单独生成和绑定密钥。")
+                Note("要在自己的手机使用电脑上的私钥文件，导出时需勾选「包含私钥」。Windows SSH Agent 中的密钥无法导出。")
                 Note("请使用独立渠道传递口令。导入不包含定时任务、登录账户或巡检计划。")
             }
             OutlinedButton(
@@ -463,20 +469,22 @@ internal fun ImportScreen(vm: LoomModel) {
         Modifier.fillMaxSize().padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Note("共 ${vm.preview.size} 台 · 已选 ${selected.size} 台。重复连接默认跳过，指纹冲突需另行核验。")
+        if (keyTarget != null) Note("已找到匹配的连接。请核对下方账户和主机指纹，包内其他连接不会导入。")
+        else Note("共 ${vm.preview.size} 台 · 已选 ${selected.size} 台。重复连接默认跳过，需要补充私钥时请勾选对应连接。")
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items(vm.preview, key = { it.host.id }) { row ->
                 val h = row.host
                 PanelBox {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            h.id in selected,
-                            { checked ->
-                                selected = if (checked) selected + h.id else selected - h.id
-                                trust = false
-                            },
-                            enabled = !row.conflict,
-                        )
+                        if (keyTarget == null)
+                            Checkbox(
+                                h.id in selected,
+                                { checked ->
+                                    selected = if (checked) selected + h.id else selected - h.id
+                                    trust = false
+                                },
+                                enabled = !row.conflict,
+                            )
                         Column(Modifier.weight(1f)) {
                             Text(h.name, fontWeight = FontWeight.SemiBold)
                             Note(h.address)
@@ -484,8 +492,19 @@ internal fun ImportScreen(vm: LoomModel) {
                         }
                     }
                     if (row.conflict) Note("同一主机与端口的指纹冲突，已禁止导入", Bad)
+                    else if (keyTarget != null) Note("已找到私钥", Good)
+                    else if (row.suppliesMissingKey) Note("已存在，勾选可更新连接并补充私钥", Accent)
                     else if (row.duplicate != null) Note("已存在，选中将更新原连接", Warning)
                     if (row.warning.isNotEmpty()) Note(row.warning, Warning)
+                    if (!row.conflict && h.keyBox.isEmpty())
+                        Note("导入后需绑定私钥。可从新连接包补充，或在「编辑连接」中单独配置。", Warning)
+                    else if (
+                        !row.conflict &&
+                            keyTarget == null &&
+                            row.warning.isEmpty() &&
+                            !row.suppliesMissingKey
+                    )
+                        Note("已包含私钥", Good)
                     if (h.pins.isEmpty()) Note("尚无可信指纹，登录前须核验", Warning)
                     h.pins.forEach { pin -> SelectionContainer { Note(pin, Accent) } }
                 }
@@ -501,14 +520,17 @@ internal fun ImportScreen(vm: LoomModel) {
             }
         Button(
             {
-                if (vm.preview.any { it.host.id in selected && it.duplicate != null })
+                if (
+                    keyTarget == null &&
+                        vm.preview.any { it.host.id in selected && it.duplicate != null }
+                )
                     replace = true
                 else vm.commitImport(selected, trust)
             },
             Modifier.fillMaxWidth().padding(bottom = 12.dp),
             enabled = selected.isNotEmpty() && (!pins || trust) && !vm.writing,
         ) {
-            Text("导入所选 ${selected.size} 台")
+            Text(if (keyTarget == null) "导入所选 ${selected.size} 台" else "确认补充私钥")
         }
     }
     if (replace)

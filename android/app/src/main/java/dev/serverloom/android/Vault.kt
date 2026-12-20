@@ -119,9 +119,22 @@ internal class Vault(private val context: Context, private val store: String) {
         return host.copy(keyBox = sealIdentity(host.id, raw), encrypted = passphrase.isNotEmpty())
     }
 
-    fun preview(bytes: ByteArray, phrase: String, inventory: Inventory): List<ImportRow> {
+    fun preview(
+        bytes: ByteArray,
+        phrase: String,
+        inventory: Inventory,
+        keyTarget: Host? = null,
+    ): List<ImportRow> {
         val payload = JSONArray(Mobilecore.decodeBundle(bytes, phrase))
-        return payload.mapObjects { row ->
+        val rows = payload.mapObjects { it }
+        val selected =
+            if (keyTarget == null) rows
+            else {
+                val match = rows.singleOrNull { Host.read(it).endpoint == keyTarget.endpoint }
+                requireNotNull(match) { "连接包中没有匹配的主机、端口和 SSH 用户名，请检查导出项" }
+                listOf(match)
+            }
+        return selected.map { row ->
             var next = Host.read(row)
             val existing = inventory.hosts.singleOrNull { it.endpoint == next.endpoint }
             if (existing != null)
@@ -146,7 +159,7 @@ internal class Vault(private val context: Context, private val store: String) {
                             attachKey(next, key, "")
                         } catch (error: Exception) {
                             if (error.message.orEmpty().contains("需要口令")) {
-                                warning = "加密私钥，使用前需解锁"
+                                warning = "已包含加密私钥，连接时需输入该私钥的口令"
                                 next.copy(keyBox = sealIdentity(next.id, key), encrypted = true)
                             } else {
                                 warning = "私钥格式不支持，请另配身份"
@@ -158,7 +171,11 @@ internal class Vault(private val context: Context, private val store: String) {
                 }
             } else {
                 warning =
-                    if (row.optString("authType") == "sshAgent") "Windows Agent 不能迁移" else "未包含私钥"
+                    when {
+                        row.optString("authType") == "sshAgent" -> "Windows SSH Agent 中的密钥无法导出"
+                        keyTarget != null -> "连接包未包含私钥。请在电脑上勾选「包含私钥」重新导出"
+                        else -> "连接包未包含私钥"
+                    }
                 if (existing != null && existing.keyBox.isNotEmpty()) {
                     next = next.copy(keyBox = existing.keyBox, encrypted = existing.encrypted)
                     warning += "，保留手机凭据"
@@ -172,7 +189,8 @@ internal class Vault(private val context: Context, private val store: String) {
             }
             if (existing != null && existing.sameAccess(next))
                 next = next.copy(revision = existing.revision)
-            ImportRow(next, existing, conflict, warning)
+            val result = ImportRow(next, existing, conflict, warning)
+            if (keyTarget == null) result else result.forMissingKey(keyTarget)
         }
     }
 }

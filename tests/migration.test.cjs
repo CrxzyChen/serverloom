@@ -45,6 +45,25 @@ test('authenticated encryption rejects wrong passwords and tampering without pla
  await assert.rejects(unseal(bytes, 'incorrect-password')); const tampered = JSON.parse(bytes); tampered.data = Buffer.alloc(Buffer.from(tampered.data, 'base64').length).toString('base64'); await assert.rejects(unseal(Buffer.from(JSON.stringify(tampered)), pass))
  const entry = validatePayload({ version: 1, servers: [{ config: { ...config, privateKeyPath: 'C:/overwrite', knownHostsPath: 'C:/overwrite', id: 'injected' } }] })[0]; assert.equal(entry.config.privateKeyPath, ''); assert.equal(entry.config.knownHostsPath, ''); assert.notEqual(entry.config.id, 'injected')
 })
+test('desktop export carries public trust by default and only opted-in file identities', async () => {
+ const { dir, store } = await fixture()
+ const key = generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' })
+ const path = join(dir, 'fixture.key')
+ await writeFile(path, key)
+ const file = await store.saveServer({ ...config, privateKeyPath: path })
+ const agent = await store.saveServer({ ...config, user: 'agent', authType: 'sshAgent' })
+ const migration = new Migration(store, dir, async () => hosts)
+ for (const includeKeys of [false, true]) {
+  const packet = await migration.export([file.id, agent.id], pass, includeKeys)
+  const payload = await unseal(packet, pass)
+  const [a, b] = validatePayload(payload)
+  assert.deepEqual(a.hostKeys, hosts)
+  assert.equal(a.privateKey, includeKeys ? key : '')
+  assert.equal(b.privateKey, '')
+  assert.equal(b.config.authType, 'sshAgent')
+  assert.ok(payload.servers.every(row => !Object.hasOwn(row.config, 'privateKeyPath')))
+ }
+})
 test('device migration imports generated key to a new local path and handles duplicate updates', async () => {
  const a = await fixture(), b = await fixture(); const privateKey = generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }); const keyPath = join(a.dir, 'fixture.key'); await writeFile(keyPath, privateKey)
  const server = await a.store.saveServer({ ...config, privateKeyPath: keyPath, notes: 'do not export this note' }); const outgoing = new Migration(a.store, join(a.dir, 'credentials'), async () => [...hosts]); const bytes = await outgoing.export([server.id], pass, true); assert.ok(!bytes.includes(privateKey)); const file = join(b.dir, 'fixture.servers'); await writeFile(file, bytes)

@@ -1,6 +1,8 @@
 # NodeTern 巡燕 · Android 工程
 
-桌面启动名称由系统语言决定。中文显示「巡燕」，其他语言显示「NodeTern」。构建 111 沿用 `dev.serverloom.android` 及原签名库。修改图标请在仓库根目录执行 `npm run brand:render`，参见[图标规范](../docs/brand.md)。
+桌面启动名称由系统语言决定。中文显示「巡燕」，其他语言显示「NodeTern」。构建 112 沿用 `dev.serverloom.android` 及原签名库。修改图标请在仓库根目录执行 `npm run brand:render`，参见[图标规范](../docs/brand.md)。
+
+[Android Beta.11 连接指南](../docs/android-beta.11.md)说明如何为已有主机补充 SSH 私钥。导入的主机公钥会传给 SSH 核心，只有与已固定指纹匹配的公钥才能影响协商顺序。主机认证仍要求实际指纹命中已固定列表。
 
 [Android Beta.10 预发布版指南](../docs/android-beta.10.md)介绍浏览器登录、监控中断、后台诊断、维护静默、批量管理、按主机关注、后台服务监控、异常与恢复通知、变化记录、Docker 与 systemd 服务状态、运维总览、处理备注、只读复查、版本检查、安装包核对、手机直连、AI 诊断、定时巡检、文件编辑和桌面告警配对。[路线图](../docs/roadmap.md)列出与 Windows 版的能力对照，[初版方案](../docs/android.md)保留立项记录。
 
@@ -70,8 +72,8 @@ $work = node scripts/build-space.mjs plan android
 $work = node scripts/build-space.mjs plan android
 & ./scripts/build-android.ps1 -WorkDir $work -Sign
 $cert = '196dfedc447d2b6c3749683e9b3ff096242f1cfb0bcf7f5eaa21ebabe9c5f0ac'
-& ./scripts/check-android.ps1 -Apk "$work/packages/NodeTern-Android-0.1.0-beta.10.apk" -ExpectedCertificate $cert -ExpectedVersion 0.1.0-beta.10 -ExpectedVersionCode 111 -RequireCertBasename
-& ./scripts/check-android.ps1 -Apk "$work/packages/NodeTern-Android-0.1.0-beta.10-arm64.apk" -ExpectedCertificate $cert -ExpectedVersion 0.1.0-beta.10 -ExpectedVersionCode 111 -RequireCertBasename -Arm64Only
+& ./scripts/check-android.ps1 -Apk "$work/packages/NodeTern-Android-0.1.0-beta.11.apk" -ExpectedCertificate $cert -ExpectedVersion 0.1.0-beta.11 -ExpectedVersionCode 112 -RequireCertBasename
+& ./scripts/check-android.ps1 -Apk "$work/packages/NodeTern-Android-0.1.0-beta.11-arm64.apk" -ExpectedCertificate $cert -ExpectedVersion 0.1.0-beta.11 -ExpectedVersionCode 112 -RequireCertBasename -Arm64Only
 & ./scripts/package-android.ps1 -Packages "$work/packages" -OutputDirectory "$work/delivery" -ExpectedCertificate $cert
 ```
 
@@ -105,6 +107,8 @@ $env:GOTOOLCHAIN = 'go1.26.8'
 go -C mobilecore run ./cmd/fixture -port 34227 -bundle "$assets/isolated.servers" -module "$PWD/electron/migration.cjs"
 ```
 
+回归多主机密钥协商时，在启动样本的命令中加上 `-multi-key`。服务同时提供 ECDSA 与 Ed25519，连接包只携带 Ed25519 主机公钥。用这个样本执行新版的 `importInspectReadAndUsePty`，可验证指纹探测、认证和终端。旧版可能因选择另一把主机密钥而报告指纹变化。
+
 2. 第二个窗口启动仅供调试测试使用的 HTTPS 消息服务。证书固定在测试进程中。不会修改系统信任或发布包。
 
 ```powershell
@@ -137,7 +141,7 @@ $runner = 'dev.serverloom.android.debug.test/androidx.test.runner.AndroidJUnitRu
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.ServiceNotificationTest -e loomFixture yes $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.PatrolWorkflowTest -e loomFixture yes $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.PatrolWorkflowTest -e loomHistory yes $runner
-& $adb -s $serial install "$work/packages/NodeTern-Android-0.1.0-beta.10.apk"
+& $adb -s $serial install "$work/packages/NodeTern-Android-0.1.0-beta.11.apk"
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease fresh $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease brand $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease assistant $runner
@@ -145,13 +149,19 @@ $runner = 'dev.serverloom.android.debug.test/androidx.test.runner.AndroidJUnitRu
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease services $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease draftSave $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease favoriteSave $runner
-& $adb -s $serial install -r "$work/packages/NodeTern-Android-0.1.0-beta.10.apk"
+& $adb -s $serial install -r "$work/packages/NodeTern-Android-0.1.0-beta.11.apk"
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease draftRead $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease favoriteRead $runner
 ```
 
 4. 分组检查每次输出末尾的 `OK` 和实际执行的用例。仪器测试需显式开关，漏掉参数时可能跳过。Core 测试使用真实原生进程、回环模型服务和虚构的测试凭据。`assistant` 验证成品的 Core 版本和登录入口。`direct` 通过系统选择器打开刚生成的测试包，检查签名版真实入口。`resume` 仅用于同一合成台账与同一模拟服务的后续回归。升级测试用独立空模拟器，先安装同签名 Beta.8，运行 `seed` 生成本地测试身份，再用 `adb install -r` 覆盖安装并运行 `upgrade`。
-5. `draftSave` 在签名版编辑区加密保存一段合成文本。`favoriteSave` 收藏测试主机，并在收藏范围内核对磁盘读数。上面的命令会在同版本重装后用 `draftRead` 和 `favoriteRead` 核对两项记录。跨版本测试在另一台空模拟器先安装原签名 Beta.9 构建 110，运行 `direct`、`draftSave`、`favoriteSave`、`followSave`，再用 `adb install -r` 覆盖到构建 111。运行 `draftRead` 在新进程中恢复并核对正文，运行 `favoriteRead` 核对收藏，运行 `resume` 检查原连接，再用 `services` 从详情打开容器与系统服务列表。全程使用回环样本。升级后仍只有测试身份时，可用 `afterUpgrade` 导入样本，按分组回归。已有这组样本时可运行 `resumeGroup`，跳过导入。两台从未授权的 API 37 专用模拟器完成 `direct` 后，分别以 `deny`、`lan` 运行局域网拒绝和允许用例，两者均测试拒绝系统通知。
+要单独验证无私钥连接的恢复流程，请在另一台空白模拟器上安装调试版及测试 APK，使用上文的 `$runner`。以下用例导入一条无私钥连接，从 8 条记录中匹配并补充这一条，检查原连接标识、指纹和 SSH 入口。该用例会保留一台合成主机，不能与要求初始台账为空的流程共用测试配置。
+
+```powershell
+& $adb -s $serial shell am instrument -w -e class 'dev.serverloom.android.MobileWorkflowTest#supplementKeyFromOverview' -e loomKeyRecovery yes $runner
+```
+
+5. `draftSave` 在签名版编辑区加密保存一段合成文本。`favoriteSave` 收藏测试主机，并在收藏范围内核对磁盘读数。上面的命令会在同版本重装后用 `draftRead` 和 `favoriteRead` 核对两项记录。跨版本测试在另一台空模拟器先安装原签名 Beta.10 构建 111，运行 `direct`、`draftSave`、`favoriteSave`、`followSave`，再用 `adb install -r` 覆盖到构建 112。运行 `draftRead` 在新进程中恢复并核对正文，运行 `favoriteRead` 核对收藏，运行 `resume` 检查原连接，再用 `services` 从详情打开容器与系统服务列表。全程使用回环样本。升级后仍只有测试身份时，可用 `afterUpgrade` 导入样本，按分组回归。已有这组样本时可运行 `resumeGroup`，跳过导入。两台从未授权的 API 37 专用模拟器完成 `direct` 后，分别以 `deny`、`lan` 运行局域网拒绝和允许用例，两者均测试拒绝系统通知。
 
 升级后按顺序分别运行 `followRead`、`monitorSave`、`monitorPause`、`monitorRead`。两次测试间只在专用模拟器对 `dev.serverloom.android` 执行 `am force-stop`。检查星标和旧读数、升级后默认关闭监控、仅记录模式下首次异常待确认、重启后启用与暂停状态。在已启用监控时可用 `watchQuiet`、`watchResume`、`watchDoctor` 和 `watchHistory` 分别核对静默、结束静默、后台诊断与 7 天记录。要验证保留授权，在 Beta.8 上先执行 `monitorSave`，升级后核对有效读数再暂停。全新签名版先用 `direct` 导入，再用 `followSave` 新增星标。
 
@@ -159,11 +169,11 @@ $runner = 'dev.serverloom.android.debug.test/androidx.test.runner.AndroidJUnitRu
 
 `ServiceWorkflowTest` 验证跨主机关注、手动查询、启停确认、仅记录、批量清单、维护静默、读数历史、诊断和异常对照。随后运行 `ServiceNotificationTest`，用两台测试主机上同名的 systemd 服务预置第一次异常，再查询确认，核对系统通知内容、点击后的批次、各自的处理状态、过期前台保存和写入失败的处理。再用本机受限样本核对中断提醒、维护静默和不重发。两个测试需要调试包的合成主机列表。
 
-6. 在已运行 `UpdateWorkflowTest` 的空白模拟器中验证签名版的系统选择器。下例的 `$prior` 为原签名 Beta.9 通用 APK 的绝对路径。若要实测升级前的文件核对，在 API 29 上先安装旧版。将下例的通用 APK 推送到 `sameApk.apk` 后，先运行以下检查，再安装新版。测试从模拟器中查询旧版的公开身份，使用本地发布样本核对新版 APK、无摘要和错误摘要三个分支。
+6. 在已运行 `UpdateWorkflowTest` 的空白模拟器中验证签名版的系统选择器。下例的 `$prior` 为原签名 Beta.10 通用 APK 的绝对路径。若要实测升级前的文件核对，在 API 29 上先安装旧版。将下例的通用 APK 推送到 `sameApk.apk` 后，先运行以下检查，再安装新版。测试从模拟器中查询旧版的公开身份，使用本地发布样本核对新版 APK、无摘要和错误摘要三个分支。
 
 ```powershell
 $files = '/sdcard/Android/data/dev.serverloom.android.debug/files'
-$apk = "$work/packages/NodeTern-Android-0.1.0-beta.10.apk"
+$apk = "$work/packages/NodeTern-Android-0.1.0-beta.11.apk"
 & $adb -s $serial push $apk "$files/sameApk.apk"
 $sha = (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash.ToLowerInvariant()
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.SignedUpdateTest -e loomCandidateSHA256 $sha $runner
@@ -173,8 +183,8 @@ $sha = (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash.ToLowerInvariant(
 
 ```powershell
 $files = '/sdcard/Android/data/dev.serverloom.android.debug/files'
-& $adb -s $serial push "$work/packages/NodeTern-Android-0.1.0-beta.10.apk" "$files/sameApk.apk"
-& $adb -s $serial push "$work/packages/NodeTern-Android-0.1.0-beta.10-arm64.apk" "$files/armApk.apk"
+& $adb -s $serial push "$work/packages/NodeTern-Android-0.1.0-beta.11.apk" "$files/sameApk.apk"
+& $adb -s $serial push "$work/packages/NodeTern-Android-0.1.0-beta.11-arm64.apk" "$files/armApk.apk"
 & $adb -s $serial push $prior "$files/oldApk.apk"
 foreach ($mode in 'sameApk','oldApk','armApk','debugApk') {
     & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease $mode $runner

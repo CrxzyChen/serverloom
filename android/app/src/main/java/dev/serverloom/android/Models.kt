@@ -93,6 +93,7 @@ internal data class Host(
             .put("user", user)
             .put("group", group)
             .put("pins", JSONArray(pins))
+            .put("hostBlobs", JSONArray(hostBlobs))
 
     fun json() =
         target()
@@ -101,7 +102,6 @@ internal data class Host(
             .put("keyBox", keyBox)
             .put("notes", notes)
             .put("encrypted", encrypted)
-            .put("hostBlobs", JSONArray(hostBlobs))
 
     companion object {
         fun read(o: JSONObject) =
@@ -419,7 +419,37 @@ internal data class ImportRow(
     val duplicate: Host?,
     val conflict: Boolean,
     val warning: String,
-)
+) {
+    val suppliesMissingKey
+        get() =
+            !conflict && duplicate != null && duplicate.keyBox.isEmpty() && host.keyBox.isNotEmpty()
+
+    fun forMissingKey(target: Host): ImportRow {
+        require(
+            duplicate == target &&
+                host.id == target.id &&
+                host.endpoint == target.endpoint &&
+                target.user.isNotBlank() &&
+                target.keyBox.isEmpty()
+        ) {
+            "请重新选择待补充私钥的连接"
+        }
+        require(!conflict && (target.pins.isEmpty() || host.pins.toSet() == target.pins.toSet())) {
+            "主机指纹与手机记录不符，已停止。请独立核验后再试"
+        }
+        require(suppliesMissingKey) { warning.ifEmpty { "连接包中没有可用的私钥" } }
+        // Only fill an empty identity. Keep local metadata and established trust.
+        val next =
+            target.copy(
+                keyBox = host.keyBox,
+                encrypted = host.encrypted,
+                revision = newId(),
+                pins = target.pins.ifEmpty { host.pins },
+                hostBlobs = target.hostBlobs.ifEmpty { host.hostBlobs },
+            )
+        return copy(host = next)
+    }
+}
 
 internal data class ChartTarget(
     val host: Host,

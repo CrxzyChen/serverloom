@@ -267,6 +267,101 @@ class MobileWorkflowTest {
     }
 
     @Test
+    fun restoreOnlyTheMatchingDesktopIdentity() {
+        Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("loomFixture") == "yes")
+        check(BuildConfig.DEBUG && Build.MODEL.contains("sdk", ignoreCase = true))
+        val bundle = instrument.context.assets.open("isolated.servers").use { it.readBytes() }
+        val vault = Vault(instrument.targetContext, "inventory")
+        val phrase = " 手机互通 Synthetic 2026 "
+        val rows = vault.preview(bundle, phrase, Inventory())
+        check(rows.size == 8 && rows.all { it.host.host == "127.0.0.1" && it.host.port == 34227 })
+        val source = rows.first { it.host.user == "demo" }.host
+        val noKey =
+            kotlinx.coroutines.runBlocking { exportConnections(listOf(source), phrase, false) }
+        val local =
+            vault
+                .preview(noKey, phrase, Inventory())
+                .single()
+                .host
+                .copy(
+                    name = "手机名称",
+                    group = "手机分组",
+                    notes = "本机备注",
+                )
+        assertEquals("待绑定手机私钥", local.missing)
+        val inventory = Inventory(listOf(local))
+        val regular = vault.preview(bundle, phrase, inventory)
+        assertEquals(1, regular.count { it.suppliesMissingKey })
+        val only = vault.preview(bundle, phrase, inventory, local).single().host
+        assertEquals(local.copy(keyBox = only.keyBox, revision = only.revision), only)
+        assertNull(only.missing)
+        val raw = vault.openIdentity(only)
+        try {
+            assertTrue(Mobilecore.publicIdentity(raw, "").startsWith("ssh-ed25519"))
+        } finally {
+            raw.fill(0)
+        }
+        for (other in
+            listOf(local.copy(user = "other"), local.copy(pins = listOf("changed")), only)) {
+            assertThrows(IllegalArgumentException::class.java) {
+                vault.preview(bundle, phrase, Inventory(listOf(other)), other)
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            vault.preview(noKey, phrase, inventory, local)
+        }
+        val kept = vault.preview(noKey, phrase, Inventory(listOf(only))).single().host
+        assertEquals(only.keyBox, kept.keyBox)
+        assertEquals(only.revision, kept.revision)
+    }
+
+    @Test
+    fun supplementKeyFromOverview() {
+        Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("loomKeyRecovery") == "yes")
+        check(BuildConfig.DEBUG && Build.MODEL.contains("sdk", ignoreCase = true))
+        ui { vm = ViewModelProvider(compose.activity)[LoomModel::class.java] }
+        waitFor { vm.ready }
+        check(ui { vm.inventory.hosts.isEmpty() })
+        val bundle = instrument.context.assets.open("isolated.servers").use { it.readBytes() }
+        val phrase = " 手机互通 Synthetic 2026 "
+        val rows = vm.vault.preview(bundle, phrase, Inventory())
+        check(rows.size == 8 && rows.all { it.host.host == "127.0.0.1" && it.host.port == 34227 })
+        val source = rows.first { it.host.user == "demo" }.host
+        fun preview(bytes: ByteArray) {
+            val uri = file("identity.servers")
+            instrument.targetContext.contentResolver.openOutputStream(uri)!!.use { it.write(bytes) }
+            ui {
+                vm.incoming = uri
+                vm.reviewImport(phrase)
+            }
+            waitFor { !vm.previewBusy }
+            assertEquals(ui { vm.error }, 1, ui { vm.preview.size })
+        }
+        compose.onNodeWithText("导入桌面连接包").performClick()
+        preview(kotlinx.coroutines.runBlocking { exportConnections(listOf(source), phrase, false) })
+        compose.onNodeWithText("连接包未包含私钥").assertExists()
+        compose.onNodeWithText("已核对并信任所选主机指纹").performClick()
+        compose.onNodeWithText("导入所选 1 台").performClick()
+        waitFor { vm.inventory.hosts.size == 1 && !vm.writing }
+        val before = ui { vm.inventory.hosts.single() }
+        compose.onNodeWithText(before.name).performClick()
+        compose.onNodeWithText("待绑定手机私钥").assertExists()
+        snap("missingKey")
+        compose.onNodeWithText("从连接包补充私钥").performClick()
+        preview(bundle)
+        compose.onNodeWithText("确认补充私钥").assertIsNotEnabled()
+        compose.onNodeWithText("已核对并信任所选主机指纹").performClick()
+        snap("confirmKey")
+        compose.onNodeWithText("确认补充私钥").performClick()
+        waitFor { vm.page == Page.Overview && !vm.writing }
+        val saved = Inventory.read(vm.vault.load()!!).hosts.single()
+        assertEquals(before.id, saved.id)
+        assertEquals(before.pins, saved.pins)
+        assertNull(saved.missing)
+        compose.onNodeWithText("SSH 终端").assertExists()
+    }
+
+    @Test
     fun importInspectReadAndUsePty() {
         Assume.assumeTrue(
             "Requires explicitly enabled local fixture",
