@@ -6,6 +6,8 @@
 
 [Download Android Beta.11 / 安卓下载](https://github.com/CrxzyChen/serverloom/releases/tag/v0.1.0-beta.11) · [Download Windows Beta.9 / 电脑下载](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.9)
 
+**Android 开发分支 · 构建 116**　巡燕已切换到 Codex Mobile Runtime 0.1.0-p3。升级后首次使用助手需要重新登录。详见[本地候选版使用指南](docs/android-beta.12.md)和[接入与验收说明](docs/android-cmr-p4.md)。
+
 **Android Beta.11 · 构建 115**　助手可在本机记住登录，也可以按 IP 前缀选主机、预览磁盘读数。左滑主机卡片可编辑或删除连接。从电脑导入的主机缺少私钥时，可直接为原连接补充。[图文指南](docs/android-beta.11.md)
 
 Both platforms support service monitoring, incident tracking and maintenance windows. [服务监控与验收说明](docs/beta.9.md) · [构建空间](docs/build-space.md).
@@ -20,7 +22,7 @@ NodeTern was previously called ServerLoom. The new name starts with Windows x64 
 
 Download the installer for in-app updates or choose a portable ZIP from [Windows Beta.9](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.9). Extract the **entire archive** and open `NodeTern.exe`. The previous [ServerLoom 0.11.0-beta.1 release](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.1) uses `ServerLoom.exe`. Its [release notes](docs/beta.1.md) describe that build.
 
-The development build bundles the public [Codex 0.177.4](https://github.com/openai/codex/releases/tag/rust-v0.177.4) runtime. Sign in with your own supported account. Model access and usage limits depend on that account. The bundle contains no accounts, credentials, API keys or server connections.
+The Windows development build bundles the public [Codex 0.177.4](https://github.com/openai/codex/releases/tag/rust-v0.177.4) runtime. Sign in with your own supported account. Model access and usage limits depend on that account. The bundle contains no accounts, credentials, API keys or server connections.
 
 ## Features
 

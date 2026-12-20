@@ -50,16 +50,16 @@ class BetaTwoPolicyTest {
     @Test
     fun scopesAndHistoryAreBounded() {
         val host = Host(name = "local", host = "example.invalid")
-        val scope = CoreScope(listOf(host.binding()), Access.Confirm)
+        val scope = DiagnosticTargets(listOf(host.binding()), Access.Confirm)
         assertSame(host, scope.host("S1", listOf(host)))
         assertTrue(runCatching { scope.host("S2", listOf(host)) }.isFailure)
         assertTrue(
             runCatching { scope.host("S1", listOf(host.copy(revision = newId()))) }.isFailure
         )
         assertEquals(Access.Monitor, scope.effective(true).access)
-        assertTrue(runCatching { CoreScope(scope.targets, Access.Isolated) }.isFailure)
+        assertTrue(runCatching { DiagnosticTargets(scope.targets, Access.Isolated) }.isFailure)
         assertTrue(
-            runCatching { CoreScope(scope.targets + scope.targets, Access.Monitor) }.isFailure
+            runCatching { DiagnosticTargets(scope.targets + scope.targets, Access.Monitor) }.isFailure
         )
         var conversation = Discussion(targets = scope)
         repeat(35) { conversation = conversation.append("prompt $it", "answer $it") }

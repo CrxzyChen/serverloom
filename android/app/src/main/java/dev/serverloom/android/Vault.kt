@@ -102,9 +102,9 @@ internal class Vault(private val context: Context, private val store: String) {
         }
     }
 
-    fun loadBytes(): ByteArray? = if (exists) crypt(file.readFully(), "records", false) else null
+    private fun loadBytes(): ByteArray? = if (exists) crypt(file.readFully(), "records", false) else null
 
-    fun saveBytes(data: ByteArray) {
+    private fun saveBytes(data: ByteArray) {
         val wrapped = crypt(data, "records", true)
         val out = file.startWrite()
         try {
@@ -115,11 +115,6 @@ internal class Vault(private val context: Context, private val store: String) {
             throw e
         }
         check(file.readFully().contentEquals(wrapped)) { "存储未完成，请检查剩余空间" }
-    }
-
-    fun forget() {
-        file.delete()
-        check(!exists) { "未能清除本机登录，请重试" }
     }
 
     fun attachKey(host: Host, raw: ByteArray, passphrase: String): Host {

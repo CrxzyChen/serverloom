@@ -10,8 +10,8 @@ internal data class Exchange(val prompt: String, val answer: String) {
 
 internal data class Discussion(
     val id: String = newId(),
-    val targets: CoreScope = CoreScope(),
-    val options: CoreOptions = CoreOptions(),
+    val targets: DiagnosticTargets = DiagnosticTargets(),
+    val options: AssistantOptions = AssistantOptions(),
     val turns: List<Exchange> = emptyList(),
     val at: Long = nowSeconds(),
 ) {
@@ -26,7 +26,7 @@ internal data class Discussion(
                 .asReversed()
                 .takeWhile {
                     size += it.prompt.length + it.answer.length
-                    size <= 96_000
+                    size <= 96_000 || it === recent.last()
                 }
                 .asReversed()
         return copy(turns = keep, at = nowSeconds())
@@ -40,34 +40,9 @@ internal data class Discussion(
             "targets" to
                 JSONArray(targets.targets.map { obj("id" to it.id, "revision" to it.revision) }),
             "model" to options.model,
-            "effort" to options.effort,
             "plan" to options.plan,
             "turns" to JSONArray(turns.map { it.json() }),
         )
-
-    // Restore only visible user/assistant text, never tool calls, credentials,
-    // system messages, question answers or an earlier approval.
-    fun contextItems(): JSONArray =
-        JSONArray().apply {
-            turns.forEach { turn ->
-                put(
-                    obj(
-                        "type" to "message",
-                        "role" to "user",
-                        "content" to
-                            JSONArray().put(obj("type" to "input_text", "text" to turn.prompt)),
-                    )
-                )
-                put(
-                    obj(
-                        "type" to "message",
-                        "role" to "assistant",
-                        "content" to
-                            JSONArray().put(obj("type" to "output_text", "text" to turn.answer)),
-                    )
-                )
-            }
-        }
 
     companion object {
         fun read(o: JSONObject): Discussion {
@@ -77,8 +52,8 @@ internal data class Discussion(
                 }
             return Discussion(
                 o.getString("id"),
-                CoreScope(targets, Access.valueOf(o.getString("mode"))),
-                CoreOptions(o.getString("model"), o.getString("effort"), o.getBoolean("plan")),
+                DiagnosticTargets(targets, Access.valueOf(o.getString("mode"))),
+                AssistantOptions(o.getString("model"), o.getBoolean("plan")),
                 o.getJSONArray("turns").mapObjects {
                     Exchange(it.getString("prompt"), it.getString("answer"))
                 },
@@ -131,7 +106,7 @@ internal data class Decision(
 internal data class AssistantBook(
     val history: List<Discussion> = emptyList(),
     val audit: List<Decision> = emptyList(),
-    val options: CoreOptions = CoreOptions(),
+    val options: AssistantOptions = AssistantOptions(),
 ) {
     fun save(chat: Discussion): AssistantBook {
         var size = 0
@@ -151,7 +126,6 @@ internal data class AssistantBook(
             "history" to JSONArray(history.map { it.json() }),
             "audit" to JSONArray(audit.map { it.json() }),
             "model" to options.model,
-            "effort" to options.effort,
             "plan" to options.plan,
         )
 
@@ -162,7 +136,7 @@ internal data class AssistantBook(
             return AssistantBook(
                 o.getJSONArray("history").mapObjects(Discussion::read),
                 o.getJSONArray("audit").mapObjects(Decision::read),
-                CoreOptions(o.optString("model"), o.optString("effort"), o.optBoolean("plan")),
+                AssistantOptions(o.optString("model"), o.optBoolean("plan")),
             )
         }
     }

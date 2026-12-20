@@ -1,5 +1,6 @@
 package dev.serverloom.android
 
+import dev.cmr.sdk.Connection
 import java.io.BufferedInputStream
 import java.io.Closeable
 import java.net.InetAddress
@@ -10,25 +11,16 @@ import kotlin.concurrent.thread
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** A model substitute in the test APK. The client, JSON-RPC and Rust core are real. */
-internal class CoreFixture(val respond: (Int, JSONObject) -> JSONObject) : Closeable {
+/** Loopback-only synthetic Responses server. The installed AAR handles the real model protocol. */
+internal class ResponsesFixture(val respond: (Int, JSONObject) -> JSONObject) : Closeable {
     private val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
     val bodies = CopyOnWriteArrayList<String>()
     val errors = CopyOnWriteArrayList<Throwable>()
-    @Volatile var workspaceOnline = true
     private val done = AtomicBoolean(false)
-    val config =
-        """
-        model_provider = "fixture"
-        chatgpt_base_url = "http://127.0.0.1:${server.localPort}/backend-api"
-        [model_providers.fixture]
-        name = "Local test"
-        base_url = "http://127.0.0.1:${server.localPort}/v1"
-        wire_api = "responses"
-        request_max_retries = 0
-        stream_max_retries = 0
-    """
-            .trimIndent()
+    private val endpoint = "/${newId()}/v1"
+    val connection: Connection = Connection.responses("http://127.0.0.1:${server.localPort}$endpoint", null)
+    @Volatile var models = listOf("gpt-6.1-terra")
+    @Volatile var interruptResponse = 0
 
     init {
         thread(isDaemon = true, name = "local-model") {
@@ -44,35 +36,18 @@ internal class CoreFixture(val respond: (Int, JSONObject) -> JSONObject) : Close
                             header.append(ch.toChar())
                         }
                         val out = socket.getOutputStream()
-                        if (
-                            workspaceOnline &&
-                                (header.startsWith("GET /backend-api/wham/accounts/check ") ||
-                                    header.startsWith("GET /api/codex/accounts/check "))
-                        ) {
-                            val account =
-                                obj(
-                                    "id" to "test-workspace",
-                                    "workspace_backend_origin" to "https://chatgpt.com",
-                                    "account_routing_override" to "NO_CONSTRAINT",
-                                )
-                            val body =
-                                obj("accounts" to JSONArray().put(account)).toString().toByteArray()
-                            out.write(
-                                ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
-                                        "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n")
-                                    .toByteArray()
-                            )
+                        val headers = header.toString()
+                        require(!headers.contains("Authorization:", true) && !headers.contains("Cookie:", true))
+                        if (headers.startsWith("GET $endpoint/models ")) {
+                            val data = JSONArray(models.map { obj("id" to it, "object" to "model") })
+                            val body = obj("data" to data).toString().toByteArray()
+                            out.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                                "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n").toByteArray())
                             out.write(body)
                             out.flush()
                             return@use
                         }
-                        if (!header.startsWith("POST /v1/responses ")) {
-                            out.write(
-                                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                                    .toByteArray()
-                            )
-                            return@use
-                        }
+                        require(headers.startsWith("POST $endpoint/responses "))
                         val size =
                             header
                                 .lines()
@@ -86,13 +61,15 @@ internal class CoreFixture(val respond: (Int, JSONObject) -> JSONObject) : Close
                         val body = String(data)
                         bodies.add(body)
                         val n = bodies.size
-                        val item = respond(n, JSONObject(body))
+                        val request = JSONObject(body)
+                        require(request.getString("model") == "gpt-6.1-terra")
+                        val item = respond(n, request)
                         val id = "resp_$n"
                         val events =
                             mutableListOf(
                                 obj(
                                     "type" to "response.created",
-                                    "response" to obj("id" to id, "status" to "in_progress"),
+                                    "response" to obj("id" to id, "model" to "gpt-6.1-terra", "status" to "in_progress"),
                                 )
                             )
                         if (item.getString("type") == "message") {
@@ -118,6 +95,8 @@ internal class CoreFixture(val respond: (Int, JSONObject) -> JSONObject) : Close
                                 )
                             )
                         }
+                        else events.add(obj("type" to "response.output_item.added", "output_index" to 0,
+                            "item" to JSONObject(item.toString()).put("arguments", "")))
                         events.add(
                             obj(
                                 "type" to "response.output_item.done",
@@ -133,10 +112,13 @@ internal class CoreFixture(val respond: (Int, JSONObject) -> JSONObject) : Close
                                         "id" to id,
                                         "status" to "completed",
                                         "output" to JSONArray().put(item),
+                                        "model" to "gpt-6.1-terra",
+                                        "usage" to obj("input_tokens" to 30, "output_tokens" to 4, "total_tokens" to 34),
                                     ),
                             )
                         )
-                        val payload = events.joinToString("") { "data: $it\n\n" }.toByteArray()
+                        val returned = if (interruptResponse == n) events.take(1) else events
+                        val payload = returned.joinToString("") { "event: ${it.getString("type")}\ndata: $it\n\n" }.toByteArray()
                         out.write(
                             "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: ${payload.size}\r\nConnection: close\r\n\r\n"
                                 .toByteArray()
@@ -171,6 +153,7 @@ internal class CoreFixture(val respond: (Int, JSONObject) -> JSONObject) : Close
                 "type" to "message",
                 "id" to "msg_$n",
                 "role" to "assistant",
+                "status" to "completed",
                 "content" to JSONArray().put(obj("type" to "output_text", "text" to text)),
             )
     }

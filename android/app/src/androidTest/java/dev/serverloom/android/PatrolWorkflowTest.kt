@@ -67,6 +67,30 @@ class PatrolWorkflowTest {
         compose.onNodeWithText("复查前已调整归档时段").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("只读复查").assertDoesNotExist()
         compose.onNodeWithText("关闭").performClick()
+
+        val ai = vm.assistant
+        ResponsesFixture { n, _ -> ResponsesFixture.message(n, "合成复盘") }.use { fixture ->
+            ui { ai.open(fixture.connection) }
+            waitFor { !ai.busy && ai.connected && ai.account != null }
+            compose.onAllNodesWithText("待复查").onFirst().performScrollTo().performClick()
+            compose.onNodeWithText("补充复盘信息 · 可选").performScrollTo().performClick()
+            compose.onNodeWithText("粘贴相关日志").performScrollTo()
+                .performTextInput("synthetic-only timeout\nNo space left on device")
+            compose.onNodeWithText("预览 Codex 复盘草稿").performScrollTo().performClick()
+            waitFor { vm.page == Page.Assistant && !ai.busy && ai.draft.isNotBlank() }
+            assertEquals(DiagnosticTargets(), ai.chat.targets)
+            assertTrue(fixture.bodies.isEmpty())
+            assertTrue("空间不足 1 行" in ai.draft && "超时 1 行" in ai.draft)
+            val privateText = listOf("synthetic-only", "No space left", h.host, h.name, "复查前已调整归档时段")
+            assertTrue(privateText.none { it in ai.draft })
+            compose.onNodeWithContentDescription("发送给 Codex").performClick()
+            waitFor { !ai.streaming && ai.chat.turns.size == 1 }
+            val body = fixture.bodies.single()
+            assertTrue("空间不足 1 行" in body)
+            assertTrue(privateText.none { it in body })
+            assertFalse(STATUS_TOOL in body || COMMAND_TOOL in body)
+            ui { vm.lock() }
+        }
     }
 
     @Test

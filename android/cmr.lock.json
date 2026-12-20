@@ -1,0 +1,17 @@
+{
+  "version": "0.1.0-p3",
+  "artifact": "runtime-release.aar",
+  "sha256": "e54f81d5a11a74d83890ad43de4aa9276fe0807de17fff81320b412934751b7b",
+  "abis": {
+    "arm64-v8a": {
+      "libcmr.so": "8ef9468ec32af8e83cd84641c83dbcf6682445a89ffe7c1a75daa1925e940c9c",
+      "libcmc.so": "215b4fc3cd8a9d276b350bec512cabc05c759d5fae52675e96c0a9101e07e584",
+      "libcms.so": "7282261733c93e7e80b952b9cc122af6435aa657cb31a02a13a7bc3a443a5a21"
+    },
+    "x86_64": {
+      "libcmr.so": "688dd721059118dea8b4373e437ae789750ca1e5b72ea5c45f7e76ba7dc75d64",
+      "libcmc.so": "fe0c4194a8b666c592ae79c83d6390d8bb888accc437ab1325b5b5d8300ea47e",
+      "libcms.so": "dd72111f1e5f53c445dbe08492e8c38037aefd10c2c6a40ebaa42ec30153e8e4"
+    }
+  }
+}

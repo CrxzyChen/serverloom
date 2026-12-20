@@ -1,145 +1,86 @@
 package dev.serverloom.android
 
 import android.content.Context
-import android.os.SystemClock
 import androidx.compose.runtime.*
 import androidx.core.content.edit
+import dev.cmr.sdk.Connection
+import dev.cmr.sdk.Goal
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import org.json.JSONObject
+
+internal const val ASSISTANT_PREFERENCES = "diagnostic-options"
 
 internal class Assistant(private val vm: LoomModel, private val scope: CoroutineScope) {
+    private val runtime = (vm.app as LoomApp).assistantRuntime
     private val vault = Vault(vm.app, "assistant")
-    private val prefs = vm.app.getSharedPreferences("assistant-options", Context.MODE_PRIVATE)
+    private val journal = OperationJournal(vm.app)
+    private val prefs = vm.app.getSharedPreferences(ASSISTANT_PREFERENCES, Context.MODE_PRIVATE)
     private val storage = Mutex()
-    private var generation = 0
-    private var core: CodexRuntime? = null
-    private var config = ""
+    @Volatile private var generation = 0
     private var operation: Job? = null
-    private var watcher: Job? = null
-    private var loginTimer: Job? = null
+    private var loginWait: Job? = null
     private var previewJob: Job? = null
     private var running: Job? = null
-    private var round: AssistantTurn? = null
-    private var restored = false
+    private var decision: Job? = null
+    private var previous: String? = null
+    private var activeId: String? = null
+    private var grant: DiagnosticGrant? = null
+    private var workspace: OperationsWorkspace? = null
+    @Volatile private var actor: String? = null
+    private var launched = false
+    private var callbackReady = false
     private var initialized = false
+    private var restored = false
 
     var book by mutableStateOf(AssistantBook())
         private set
-
+    var records by mutableStateOf(emptyList<OperationNote>())
+        private set
     var chat by mutableStateOf(Discussion())
         private set
-
-    var catalog by mutableStateOf<CoreCatalog?>(null)
+    var catalog by mutableStateOf(emptyList<String>())
         private set
-
     var account by mutableStateOf<String?>(null)
         private set
-
-    var rememberLogin by mutableStateOf(prefs.getBoolean("rememberLogin", true))
+    var rememberLogin by mutableStateOf(prefs.getBoolean("remember", false))
         private set
-
     var loginRecovery by mutableStateOf(false)
         private set
-
-    var login by mutableStateOf<CoreLogin?>(null)
+    var login by mutableStateOf<BrowserSignIn?>(null)
         private set
-
     var connected by mutableStateOf(false)
         private set
-
     var pending by mutableStateOf<Consent?>(null)
         private set
-
+    var deciding by mutableStateOf(false)
+        private set
+    var paused by mutableStateOf(false)
+        private set
     var phase by mutableStateOf("")
         private set
-
     var reply by mutableStateOf("")
         private set
-
     var prompt by mutableStateOf("")
         private set
-
     var draft by mutableStateOf("")
     var hasInspectionDraft by mutableStateOf(false)
         private set
     var message by mutableStateOf("")
-    var quota by mutableStateOf("")
-        private set
-
     var tokens by mutableLongStateOf(0)
         private set
-
     var busy by mutableStateOf(false)
         private set
-
     var streaming by mutableStateOf(false)
         private set
-
-    val canSend
-        get() =
-            !busy &&
-                !streaming &&
-                connected &&
-                restored &&
-                account != null &&
-                catalog != null &&
-                draft.isNotBlank()
-
-    val needsReset
-        get() = chat.targets.targets.any { it.find(vm.inventory.hosts) == null }
-
-    fun open(debugConfig: String = config) {
-        if (!vm.interactive || busy) return
-        val request = login
-        if (request?.expired(SystemClock.elapsedRealtime()) == true) return expireLogin()
-        val approved = request?.approved == true
-        if (!approved && connected && restored && catalog != null) return
-        if (approved) clearLogin()
-        action(if (approved) "正在确认网页登录" else "启动 Codex") {
-            if (!restored) {
-                book = storage.withLock {
-                    withContext(Dispatchers.IO) { AssistantBook.read(vault.load()) }
-                }
-                restored = true
-                if (!initialized) chat = chat.copy(options = book.options)
-            }
-            if (!connected) {
-                config = debugConfig
-                val saved = if (rememberLogin) SavedLogin(vm.app, config.isNotEmpty()) else null
-                loginRecovery = false
-                if (saved?.exists == true) phase = "正在恢复登录"
-                try {
-                    saved.during(SavedLogin.Operation.Start) {
-                        val runtime = CodexRuntime.open(vm.app, config, saved)
-                        core = runtime
-                        watcher = scope.launch { observe(runtime) }
-                        refreshAccount(runtime)
-                        check(core === runtime && runtime.alive) { "Codex 已停止，请重新连接" }
-                        connected = true
-                    }
-                } catch (e: CancellationException) {
-                    saved?.closed()
-                    throw e
-                } catch (e: Exception) {
-                    loginRecovery = saved?.exists == true
-                    disconnect()
-                    saved?.closed()
-                    throw e
-                }
-            } else if (approved) {
-                confirmAccount(checkNotNull(core), "chatgpt")
-            } else if (request == null) {
-                val runtime = checkNotNull(core)
-                runtime.savedLogin.during(SavedLogin.Operation.Use) { refreshAccount(runtime) }
-            }
-            loadModels()
-        }
-    }
+    val canSend get() =
+        !busy && !streaming && connected && restored && account != null &&
+            chat.options.model in catalog && draft.isNotBlank()
+    val needsReset get() = chat.targets.targets.any { it.find(vm.inventory.hosts) == null }
+    private fun visible() = vm.interactive && vm.page == Page.Assistant
 
     private fun action(label: String, block: suspend () -> Unit) {
-        if (busy || streaming || vm.locked) return
+        if (busy || streaming || !vm.interactive) return
         val ticket = generation
         busy = true
         phase = label
@@ -150,262 +91,204 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (generation == ticket) message = e.present()
+                if (generation == ticket) message = e.assistantMessage()
             } finally {
                 if (generation == ticket) {
-                    busy = false
                     phase = ""
+                    busy = false
                     operation = null
-                    resumeLogin()
                 }
             }
         }
     }
 
-    private suspend fun observe(runtime: CodexRuntime) {
-        try {
-            for (event in runtime.events) {
-                if (runtime !== core) return
-                val p = event.optJSONObject("params") ?: JSONObject()
-                when (event.optString("method")) {
-                    "account/login/completed" -> {
-                        val request = login ?: continue
-                        if (request.expired(SystemClock.elapsedRealtime())) {
-                            expireLogin()
-                            return
-                        }
-                        when (request.complete(p)) {
-                            true -> {
-                                if (!vm.interactive) runtime.savedLogin?.holdCallback()
-                                resumeLogin()
-                            }
-                            false -> {
-                                clearLogin()
-                                message = "网页登录未完成或已取消，可重新登录"
-                            }
-                            null -> Unit
-                        }
-                    }
-                    "account/rateLimits/updated" ->
-                        if (account != null && !vm.locked) quota = quotaLabel(p)
-                    else ->
-                        if (round?.push(event) != true && event.has("id"))
-                            runtime.reply(event.get("id"), null)
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            runtime.close()
-        } finally {
-            if (core === runtime) {
-                round?.disconnect()
-                stop()
-                disconnect()
-                if (!vm.locked) message = "Codex 已停止，请重新连接"
-            }
-        }
+    private suspend fun loadRecords() {
+        val ticket = generation
+        val items = withContext(Dispatchers.IO) { journal.list() }
+        if (generation == ticket && restored && vm.interactive) records = items
     }
 
-    fun remember(value: Boolean) {
-        if (
-            busy || streaming || account != null || login != null || !vm.interactive ||
-                !connected || rememberLogin == value
-        ) return
-        prefs.edit { putBoolean("rememberLogin", value) }
-        rememberLogin = value
-        disconnect()
-        open(config)
-    }
-
-    fun forgetLogin() = action("清除本机登录") {
-        if (!loginRecovery || connected) return@action
-        SavedLogin(vm.app, config.isNotEmpty()).forget()
+    private fun identity(info: AssistantIdentity) {
+        if (actor != null && info.actor != actor) clearChat()
+        account = info.label
+        actor = info.actor
+        connected = true
+        catalog = info.models
         loginRecovery = false
-        message = "已清除本机登录，请重新连接"
-    }
-
-    private suspend fun confirmAccount(runtime: CodexRuntime, expected: String) {
-        try {
-            runtime.savedLogin.during(SavedLogin.Operation.Confirm) {
-                refreshAccount(runtime, expected)
+        if (info.actor != null) {
+            when {
+                catalog.isEmpty() -> message = "模型列表暂不可用，请在账号面板刷新。"
+                chat.options.model.isBlank() ->
+                    chat = chat.copy(options = chat.options.copy(model = catalog.first()))
+                chat.options.model !in catalog -> message = "此前的模型已不可用，请在「模型与目标」中重新选择。"
             }
-        } catch (e: Exception) {
-            if (core === runtime) disconnect()
-            throw e
         }
     }
 
-    private suspend fun refreshAccount(runtime: CodexRuntime, expected: String? = null) {
-        val result = runtime.request("account/read", obj("refreshToken" to false))
-        val user = result.optJSONObject("account")
-        if (expected != null && user?.opt("type") != expected) {
-            error(if (expected == "chatgpt") "暂时无法确认 ChatGPT 账号，请重新连接后再试" else "未能载入 API Key")
+    fun open(connection: Connection = Connection.openAI(rememberLogin)) {
+        if (!vm.interactive) return
+        runtime.foreground(visible())
+        if (busy || streaming) return
+        if (login != null && !callbackReady) {
+            connected = true
+            return
         }
-        val current = accountLabel(user)
-        if (current == null && runtime.savedLogin?.exists == true) {
-            if (core === runtime && connected) {
-                disconnect()
-                loginRecovery = true
-            }
-            error("已保存的登录不可用，请重新连接或清除本机登录后重试")
+        if (connected && restored && !callbackReady) {
+            scope.launch { runCatching { loadRecords() } }
+            return
         }
-        account =
-            if (
-                BuildConfig.DEBUG &&
-                    !result.optBoolean("requiresOpenaiAuth", true) &&
-                    current == null
-            )
-                "本地测试"
-            else current
-    }
-
-    private suspend fun loadModels() {
-        val runtime = checkNotNull(core)
-        // While the browser is open, a callback may write a new login at any time.
-        val loaded =
-            if (account == null) runtime.catalog()
-            else runtime.savedLogin.during(SavedLogin.Operation.Use) { runtime.catalog() }
-        catalog = loaded
-        chat = chat.copy(options = loaded.checked(chat.options))
-    }
-
-    fun refresh() =
-        action("刷新账号") {
-            val runtime = checkNotNull(core)
-            runtime.savedLogin.during(SavedLogin.Operation.Use) { refreshAccount(runtime) }
-            loadModels()
-        }
-
-    fun checkQuota() =
-        action("查询额度") {
-            val runtime = checkNotNull(core)
-            quota = runtime.savedLogin.during(SavedLogin.Operation.Use) {
-                quotaLabel(runtime.request("account/rateLimits/read")).ifBlank {
-                    "当前账户未提供额度数据"
+        action(if (callbackReady) "正在确认网页登录" else "连接移动运行时") {
+            if (!restored) {
+                book = storage.withLock {
+                    withContext(Dispatchers.IO) { AssistantBook.read(vault.load()) }
                 }
+                restored = true
+                loadRecords()
+                if (!initialized) chat = chat.copy(options = book.options)
             }
-        }
-
-    private fun clearLogin() {
-        login = null
-        loginTimer?.cancel()
-        loginTimer = null
-    }
-
-    private fun disconnect() {
-        clearLogin()
-        watcher?.cancel()
-        watcher = null
-        core?.close()
-        core = null
-        connected = false
-        account = null
-        catalog = null
-        quota = ""
-    }
-
-    fun browserLogin() {
-        if (!vm.interactive || account != null || login != null) return
-        action("正在准备网页登录") {
-            val runtime = checkNotNull(core)
             try {
-                val result = runtime.request("account/login/start", obj("type" to "chatgpt"))
-                val pending = CoreLogin.read(result, SystemClock.elapsedRealtime())
-                login = pending
-                loginTimer = scope.launch {
-                    delay(CoreLogin.TIMEOUT_MS)
-                    if (login === pending) expireLogin()
-                }
+                val info = runtime.open(connection, ::visible)
+                login = null
+                callbackReady = false
+                identity(info)
             } catch (e: Exception) {
-                // A failed start may have left Core waiting on a callback we cannot use.
-                if (core === runtime) disconnect()
+                if (e !is CancellationException) {
+                    disconnect()
+                    loginRecovery = rememberLogin
+                }
                 throw e
             }
         }
     }
 
-    private fun expireLogin() {
-        disconnect()
-        message = "网页登录已超时，请重新连接后再试"
+    private fun disconnect() {
+        loginWait?.cancel()
+        loginWait = null
+        login = null
+        callbackReady = false
+        connected = false
+        actor = null
+        account = null
+        catalog = emptyList()
+        runtime.close()
     }
 
-    fun launchLogin(pending: CoreLogin, reopen: Boolean = false, launch: (String) -> Unit) {
-        if (login !== pending || !vm.interactive || vm.page != Page.Assistant) return
-        if (pending.expired(SystemClock.elapsedRealtime())) return expireLogin()
-        val url = pending.takeUrl(reopen) ?: return
+    fun remember(value: Boolean) {
+        if (!visible() || busy || streaming || login != null || account != null || rememberLogin == value) return
+        rememberLogin = value
+        prefs.edit { putBoolean("remember", value) }
+        disconnect()
+        open()
+    }
+
+    fun forgetLogin() {
+        if (!loginRecovery || busy || streaming || !visible()) return
+        // Opening an official connection without persistence is CMR's explicit forget operation.
+        rememberLogin = false
+        prefs.edit { putBoolean("remember", false) }
+        loginRecovery = false
+        disconnect()
+        open()
+    }
+
+    fun refresh() = action("刷新账号和模型") {
         try {
-            launch(url)
+            identity(runtime.refresh())
+        } catch (e: Exception) {
+            if (e !is CancellationException) {
+                clearChat()
+                disconnect()
+                loginRecovery = rememberLogin
+            }
+            throw e
+        }
+    }
+
+    fun browserLogin() {
+        if (!visible() || account != null || login != null) return
+        action("正在准备网页登录") {
+            val attempt = runtime.beginLogin()
+            launched = false
+            login = attempt
+            loginWait = scope.launch {
+                try {
+                    runtime.awaitLogin(attempt)
+                    if (login === attempt) {
+                        callbackReady = true
+                        if (visible()) open()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (login === attempt) {
+                        disconnect()
+                        message = e.assistantMessage()
+                    }
+                }
+            }
+        }
+    }
+
+    fun launchLogin(attempt: BrowserSignIn, launch: (String) -> Unit) {
+        if (login !== attempt || !visible() || launched || callbackReady) return
+        launched = true
+        try {
+            launch(runtime.takeLink(attempt))
         } catch (_: RuntimeException) {
             cancelLogin("无法打开登录页，请检查默认浏览器后重试")
         }
     }
 
-    // A callback may arrive while the browser is still on top or while the vault is
-    // locked. Only refresh the account once this app is active and unlocked again.
-    private fun resumeLogin() {
-        if (login?.approved == true && vm.interactive) open()
+    fun cancelLogin(failure: String = "") {
+        if (login == null || busy) return
+        loginWait?.cancel()
+        login = null
+        callbackReady = false
+        val ticket = generation
+        action("取消网页登录") {
+            try {
+                runtime.logout()
+            } finally {
+                if (generation == ticket) {
+                    disconnect()
+                    message = failure
+                }
+            }
+        }
     }
 
-    fun cancelLogin(failure: String = "") =
-        action("取消网页登录") {
-            val id = login?.id ?: return@action
-            clearLogin()
-            val runtime = checkNotNull(core)
-            try {
-                val result = runtime.request("account/login/cancel", obj("loginId" to id), 5_000)
-                // A completion racing with cancel must not leave an authenticated Core.
-                if (result.opt("status") != "canceled") disconnect()
-            } catch (e: Exception) {
-                if (core === runtime) disconnect()
-                throw e
-            }
-            message = failure
+    fun apiLogin(value: String) = action("连接账号") {
+        require(visible() && account == null && login == null &&
+            value.length in 10..1024 && value.all { it.code in 33..126 }) { "请核对 API Key 格式" }
+        try {
+            identity(runtime.useApiKey(value))
+        } catch (e: Exception) {
+            if (e !is CancellationException) disconnect()
+            throw e
         }
+    }
 
-    fun apiLogin(value: String) =
-        action("连接账号") {
-            require(
-                account == null &&
-                    login == null &&
-                    value.length in 10..1024 &&
-                    value.all { it.code in 33..126 }
-            ) {
-                "请核对 API Key 格式"
+    fun logout() = action("退出账号") {
+        val ticket = generation
+        try {
+            runtime.logout()
+        } finally {
+            if (generation == ticket) {
+                clearChat()
+                disconnect()
             }
-            val runtime = checkNotNull(core)
-            try {
-                runtime.request("account/login/start", obj("type" to "apiKey", "apiKey" to value))
-                confirmAccount(runtime, "apiKey")
-            } catch (e: Exception) {
-                if (core === runtime) disconnect()
-                throw e
-            }
-            loadModels()
         }
+    }
 
-    fun logout() =
-        action("退出账号") {
-            val runtime = checkNotNull(core)
-            try {
-                withContext(NonCancellable) {
-                    runtime.savedLogin.during(SavedLogin.Operation.Logout) {
-                        try {
-                            runtime.request("account/logout", timeout = 10_000)
-                        } catch (_: Exception) {
-                            error("已退出本机账号，未能确认服务端退出状态")
-                        }
-                    }
-                }
-            } finally {
-                if (core === runtime) {
-                    clearChat()
-                    disconnect()
-                }
-            }
-        }
+    private fun releaseConversation() {
+        grant?.revoke()
+        grant = null
+        previous?.let(runtime::unload)
+        previous = null
+    }
 
     private fun clearChat() {
+        releaseConversation()
         hasInspectionDraft = false
         chat = Discussion(options = chat.options)
         draft = ""
@@ -442,12 +325,12 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         }
         clearChat()
         if (hosts.isNotEmpty())
-            chat = chat.copy(targets = CoreScope(hosts.map { it.binding() }, Access.Monitor))
+            chat = chat.copy(targets = DiagnosticTargets(hosts.map { it.binding() }, Access.Monitor))
         draft = summary
         vm.navigate(Page.Assistant)
     }
 
-    fun choose(target: CoreScope, options: CoreOptions) {
+    fun choose(target: DiagnosticTargets, options: AssistantOptions) {
         if (busy || streaming || (chat.turns.isNotEmpty() && target != chat.targets)) return
         if (hasInspectionDraft && target.targets != chat.targets.targets) {
             message = "巡检草稿中的 S1 已绑定主机，请新建对话后更换"
@@ -457,7 +340,12 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
             message = "目标已变化，请重新选择"
             return
         }
-        chat = chat.copy(targets = target, options = catalog?.checked(options) ?: options)
+        if (options.model !in catalog) {
+            message = "模型不可用，请重新选择"
+            return
+        }
+        if (chat.options != options || target != chat.targets) releaseConversation()
+        chat = chat.copy(targets = target, options = options)
         initialized = true
         message = ""
     }
@@ -490,7 +378,7 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         if (previewJob != null || !canInspect(source, host) || text.length !in 1..12000)
             return false
         clearChat()
-        chat = chat.copy(targets = CoreScope(listOf(host.binding()), Access.Monitor))
+        chat = chat.copy(targets = DiagnosticTargets(listOf(host.binding()), Access.Monitor))
         draft = text
         hasInspectionDraft = true
         return true
@@ -499,7 +387,9 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
     fun restore(item: Discussion) {
         if (busy || streaming || item !in book.history) return
         clearChat()
-        chat = item.copy(options = catalog?.checked(item.options) ?: item.options)
+        // The book contains user-visible text. It never provides runtime identifiers or authority.
+        chat = chat.copy(turns = item.turns, at = item.at)
+        message = "已打开历史文字。下一次发送将开始仅对话的新目标。"
     }
 
     private suspend fun save(change: (AssistantBook) -> AssistantBook) {
@@ -518,172 +408,279 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
             if (chat.id == item.id) clearChat()
         }
 
-    private suspend fun review(value: Consent): String? {
-        check(pending == null && vm.interactive && vm.page == Page.Assistant)
-        pending = value
-        return try {
-            withTimeoutOrNull(120_000L) { value.response.await() }
-        } finally {
-            if (pending === value) pending = null
-            value.response.cancel()
+    fun respond(item: Consent, allow: Boolean, edited: String? = null) {
+        val tools = workspace ?: return
+        if (item !== pending || deciding || activeId != item.goal || !visible() ||
+            vm.writing || needsReset || !vm.current(item.target) || !vm.available(item.target)) return
+        val prepared = edited?.let(::reviewedDraft)
+        if (edited != null && (allow || item.kind != ConsentKind.Share || prepared == null ||
+                draft.isNotBlank())) return
+        deciding = true
+        decision = scope.launch {
+            try {
+                withContext(Dispatchers.IO) { tools.decide(item, allow, edited != null) }
+                if (item !== pending || !visible() || vm.writing || needsReset) return@launch
+                val accepted = runtime.answer(item, allow)
+                if (accepted && prepared != null) {
+                    draft = prepared
+                    message = "原结果已拒绝回传。修改版已放入草稿，请核对后另行发送。"
+                }
+                if (!accepted) message = "本次审批已过期，没有沿用到其他操作。"
+                if (pending === item) pending = null
+                loadRecords()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (pending === item) {
+                    runCatching { runtime.answer(item, false) }
+                    pending = null
+                    message = "操作记录未能安全写入，已拒绝本次请求。请先核对操作记录。"
+                }
+            } finally {
+                if (decision === currentCoroutineContext().job) {
+                    deciding = false
+                    decision = null
+                }
+            }
         }
     }
 
-    fun respond(item: Consent, answer: String?) {
-        if (item !== pending) return
-        if (
-            answer != null &&
-                (!vm.interactive ||
-                    vm.page != Page.Assistant ||
-                    vm.writing ||
-                    needsReset ||
-                    (item.target != null && !vm.current(item.target)))
-        ) {
-            item.response.complete(null)
-            return
+    // The encrypted business receipt is durable before we tell CMR. A crash at either
+    // boundary can only trigger another read-only inspection, never another SSH action.
+    private suspend fun reconcile(note: OperationNote, current: () -> Boolean): Boolean {
+        if (!current() || !note.needsInspection) return false
+        val receipt = if (note.status == Dispatch.Approved) {
+            withContext(Dispatchers.IO) { journal.closeUnusedApproval(note) } ?: return false
+        } else note
+        return try {
+            if (runtime.inspect(receipt, current)) {
+                withContext(Dispatchers.IO) { journal.acknowledge(setOf(receipt.operation)) }
+                true
+            } else false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // CMR may already have the receipt. Never remove a runtime guard on failure.
+            false
         }
-        item.response.complete(answer)
+    }
+
+    fun resolve(note: OperationNote, executed: Boolean) {
+        if (!visible() || !note.uncertain || note !in records || actor == null) return
+        val ticket = generation
+        action("核对远端回执") {
+            val checked = note.copy(status = if (executed) Dispatch.Checked else Dispatch.NotRun,
+                checkedAt = nowSeconds())
+            withContext(Dispatchers.IO) {
+                journal.update(note.operation) {
+                    check(it == note && ticket == generation && visible()) { "记录已更新，请重新核对" }
+                    checked
+                }
+            }
+            val shared = reconcile(checked) { visible() && ticket == generation }
+            loadRecords()
+            message = if (shared) "核对结果已记录。原目标不会恢复，也未重新发送命令。"
+                else "人工核对结果已记入本机。原目标未恢复，未重发命令。"
+        }
     }
 
     fun send() {
-        if (!canSend || !vm.interactive || vm.page != Page.Assistant || vm.writing) return
-        val runtime = core ?: return
+        if (!canSend || !visible() || vm.writing) return
+        val owner = actor ?: return
         val target = chat
         val text = draft.trim()
-        if (text.length > 12000) {
+        if (text.length > 12_000) {
             message = "单条消息最多 12000 字"
             return
         }
-        if (needsReset) {
-            message = "会话中的连接已变化，请新建对话"
-            return
-        }
-        if (target.options != catalog?.checked(target.options)) {
-            message = "模型列表已变化，请重新选择"
-            return
-        }
-        if (
-            target.targets.targets.any { it.find(vm.inventory.hosts)?.let(vm::available) != true }
-        ) {
-            message = "请先在目标设置中解锁所有主机"
+        val selected = target.targets.effective(target.options.plan)
+        val hosts = selected.targets.mapNotNull { it.find(vm.inventory.hosts) }
+        if (hosts.size != selected.targets.size || hosts.any { !vm.available(it) }) {
+            message = "连接已变化或需要解锁，请先核对所有主机。"
             return
         }
         val ticket = generation
-        fun current() =
-            generation == ticket &&
-                vm.interactive &&
-                vm.page == Page.Assistant &&
-                !vm.writing &&
-                core === runtime &&
-                chat.id == target.id &&
-                !needsReset &&
-                streaming
+        val authorization = grant ?: DiagnosticGrant(owner, selected, hosts, target.turns) {
+            generation == ticket && actor == owner && visible() && !vm.writing &&
+                hosts.all { vm.current(it) && vm.available(it) }
+        }.also { grant = it }
+        if (authorization.current() == null) {
+            releaseConversation()
+            message = "工作空间已失效，请再次核对目标。"
+            return
+        }
         message = ""
         draft = ""
         tokens = 0
         reply = ""
         prompt = text
         streaming = true
-        phase = "准备受限会话"
-        val progress = { s: String -> if (current()) phase = s }
-        val tools =
-            AssistantTools(
-                vm,
-                target.targets.effective(target.options.plan),
-                ::current,
-                ::review,
-                { decision -> save { it.log(decision) } },
-                progress,
-            )
-        val task =
-            AssistantTurn(
-                runtime,
-                target,
-                text,
-                tools,
-                ::current,
-                ::review,
-                { if (current()) reply = it },
-                progress,
-                { if (current()) tokens = it },
-            )
-        round = task
+        phase = "准备诊断目标"
+        val earlier = previous
         running = scope.launch {
+            var id: String? = null
+            var finished = false
             try {
-                val result = runtime.savedLogin.during(SavedLogin.Operation.Use) { task.run() }
-                if (current()) {
-                    val next = target.append(text, result)
+                loadRecords()
+                if (selected.access == Access.Confirm && earlier == null) {
+                    val principal = stableDigest(owner)
+                    val unsynced = records.filter { note ->
+                        note.actor == principal && note.needsInspection &&
+                            note.resource == authorization.scope.resource
+                    }
+                    for (note in unsynced) reconcile(note) { authorization.current() != null }
+                    if (unsynced.isNotEmpty()) loadRecords()
+                }
+                val tools = OperationsWorkspace(
+                    authorization, selected, target.options.plan, journal, HostOperations(vm),
+                    records.filter { it.uncertain },
+                )
+                workspace = tools
+                val space = tools.workspace()
+                id = runtime.submit(space, target.options.model, text, earlier)
+                activeId = id
+                previous = null
+                var last: Goal? = null
+                runtime.observe(id) { goal ->
+                    last = goal
+                    tokens = goal.tokens.toLong()
+                    reply = goal.answer
+                    val question = goal.review
+                    pending = when {
+                        question == null -> null
+                        pending?.review?.ticket == question.ticket -> pending
+                        else -> tools.consent(goal.id, question)
+                    }
+                    paused = goal.state == Goal.State.PAUSED
+                    phase = when (goal.state) {
+                        Goal.State.AWAITING_APPROVAL ->
+                            if (pending?.kind == ConsentKind.Share) "等待回传决定" else "等待本机批准"
+                        Goal.State.PAUSED -> assistantError(goal.reason)
+                        else -> "诊断中 · ${goal.calls} 次工具请求 · ${goal.tokens} tokens"
+                    }
+                    !goal.state.terminal() && goal.state != Goal.State.UNCERTAIN
+                }
+                val result = checkNotNull(last)
+                val settled = result.operations.filter { it.status != Goal.Operation.Status.PENDING }
+                if (settled.isNotEmpty()) withContext(Dispatchers.IO) {
+                    journal.acknowledge(settled.map { it.id }.toSet())
+                }
+                if (result.state == Goal.State.FINISHED && authorization.current() != null) {
+                    finished = true
+                    previous = id
+                    val next = target.append(text, result.answer)
                     chat = next
                     hasInspectionDraft = false
-                    reply = ""
-                    prompt = ""
+                    if (tools.explanation.isNotEmpty()) message = tools.explanation
+                    else if (hosts.isNotEmpty() && !result.businessVerified && message.isEmpty())
+                        message = "本轮没有核实成功的主机操作。请以操作记录为准。"
                     try {
                         save { it.save(next) }
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
-                        message = "回复已显示，本轮未能保存到加密历史"
+                        message = "回复已显示，本轮未能保存到加密历史。"
                     }
+                } else {
+                    message = tools.explanation.ifEmpty { assistantError(result.reason) }
+                    if (result.calls == 0 && draft.isEmpty()) draft = text
                 }
+                loadRecords()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (current()) message = e.present()
+                message = e.assistantMessage()
+                if (id == null && draft.isBlank()) draft = text
             } finally {
-                if (round === task) {
-                    if (prompt.isNotEmpty() && draft.isEmpty()) draft = prompt
-                    prompt = ""
-                    reply = ""
-                    pending = null
-                    streaming = false
-                    running = null
-                    round = null
-                    phase = ""
+                if (running === currentCoroutineContext().job) {
+                    if (!finished) {
+                        releaseConversation()
+                        id?.let { runtime.stop(it) }
+                    }
+                    resetGoal()
                 }
             }
         }
     }
 
-    fun stop() {
+    fun resume() {
+        val id = activeId ?: return
+        val tools = workspace ?: return
+        if (!paused || !visible() || needsReset || !streaming) return
+        paused = false
+        phase = "恢复当前目标"
+        scope.launch {
+            try {
+                runtime.resume(id, tools.workspace())
+            } catch (e: Exception) {
+                if (activeId == id) {
+                    stop()
+                    message = "无法继续原目标，请核对权限与操作记录。"
+                }
+            }
+        }
+    }
+
+    private fun resetGoal() {
+        activeId = null
+        pending = null
+        workspace = null
+        paused = false
+        deciding = false
+        running = null
+        reply = ""
+        prompt = ""
+        streaming = false
+        phase = ""
+    }
+
+    fun stop(revoke: Boolean = false) {
         previewJob?.cancel()
         if (!streaming) return
+        grant?.revoke()
+        decision?.cancel()
+        decision = null
         running?.cancel()
-        pending?.response?.cancel()
-        pending = null
-        phase = "正在停止"
-        message = "本轮已停止。已提交的远端操作可能仍在运行，请先核实。"
+        activeId?.let { runtime.stop(it, revoke) }
+        releaseConversation()
+        resetGoal()
+        message = "已停止本轮。已交付的命令可能仍在运行，请核对操作记录。"
+        if (restored && visible()) scope.launch { runCatching { loadRecords() } }
+    }
+
+    fun leave() {
+        stop(true)
+        releaseConversation()
+        runtime.foreground(false)
     }
 
     fun changed(hosts: List<Host>) {
-        if (chat.targets.targets.any { binding -> hosts.any { it.id == binding.id } }) {
-            stop()
+        if (chat.targets.targets.any { target -> hosts.any { it.id == target.id } }) {
+            stop(true)
+            releaseConversation()
             message = "目标已变更，本次授权已失效。请新建对话。"
         }
     }
 
     fun lock(keepBrowserLogin: Boolean = false) {
         generation++
+        restored = false
+        leave()
         loginRecovery = false
-        previewJob?.cancel()
         previewJob = null
-        running?.cancel()
-        pending?.response?.cancel()
-        pending = null
         operation?.cancel()
         operation = null
-        round = null
-        running = null
         busy = false
-        streaming = false
         phase = ""
         clearChat()
         book = AssistantBook()
+        records = emptyList()
         chat = Discussion()
         initialized = false
-        restored = false
         account = null
-        catalog = null
-        quota = ""
-        if (!keepBrowserLogin || login == null) disconnect()
+        actor = null
+        connected = false
+        catalog = emptyList()
+        if (!keepBrowserLogin || login == null || callbackReady) disconnect()
     }
 }

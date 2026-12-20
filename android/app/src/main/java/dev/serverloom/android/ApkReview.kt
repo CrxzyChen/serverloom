@@ -76,8 +76,6 @@ internal fun reviewApk(
         return stop(ApkStatus.DifferentApp, "请选择当前应用的安装包。不要卸载现有版本。")
     if (current.signers.isEmpty() || apk.signers != current.signers)
         return stop(ApkStatus.Signer, "请停止安装，从项目发布页重新获取 APK。")
-    if (abi !in file.abis || file.minSdk > sdk)
-        return stop(ApkStatus.Unsupported, "请核对 Android 系统版本和处理器架构，优先尝试通用包。")
     val version = AndroidVersion.parse(apk.version)
     val installed = AndroidVersion.parse(current.version)
     if (version == null || installed == null || apk.code <= 0)
@@ -85,10 +83,13 @@ internal fun reviewApk(
     val label = "${apk.version} · 构建 ${apk.code}"
     fun result(status: ApkStatus, detail: String) =
         ApkReview(status, detail, file.sha256, file.size, label)
-    if (apk.code == current.code && version == installed)
-        return result(ApkStatus.Same, "包名、签名证书和版本号一致，无需覆盖安装。")
+    // A downgrade remains a downgrade even if the old APK used a different native layout.
     if (apk.code < current.code || version < installed)
         return result(ApkStatus.Older, "请保留当前版本，避免降级或卸载后丢失本机数据。")
+    if (abi !in file.abis || file.minSdk > sdk)
+        return stop(ApkStatus.Unsupported, "请核对 Android 系统版本和处理器架构，优先尝试通用包。")
+    if (apk.code == current.code && version == installed)
+        return result(ApkStatus.Same, "包名、签名证书和版本号一致，无需覆盖安装。")
     if (apk.code == current.code || version == installed || (release != null && release.version != apk.version))
         return result(ApkStatus.Version, "请核对所选 APK 是否对应本次更新的版本和构建号。")
     if (release != null) {
@@ -176,9 +177,10 @@ internal suspend fun inspectApk(
                     ApkStatus.Invalid, "系统无法核验 APK 的格式或签名，请从可信来源重新获取。", digest, size
                 )
             ensureActive()
+            val required = BuildConfig.CMR_LIBRARIES.split(',') + "libgojni.so"
             val abis = ZipFile(snapshot).use { zip ->
                 setOf("arm64-v8a", "x86_64").filterTo(mutableSetOf()) { arch ->
-                    listOf("libgojni.so", "libcodex.so", "libslssl.so", "libslcrypto.so").all {
+                    required.all {
                         (zip.getEntry("lib/$arch/$it")?.size ?: 0) > 0
                     }
                 }

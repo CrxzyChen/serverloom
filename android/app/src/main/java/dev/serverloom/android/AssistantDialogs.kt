@@ -65,7 +65,7 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
     var showModels by remember { mutableStateOf(false) }
     var filter by remember { mutableStateOf("") }
     val catalog = ai.catalog
-    val selected = catalog?.models?.firstOrNull { it.id == model.model }
+    val selected = catalog.firstOrNull { it == model.model }
     val pinned = chat.turns.isNotEmpty()
     val fixedTargets = pinned || ai.hasInspectionDraft
     val hosts = vm.inventory.hosts.assistantMatches(filter)
@@ -79,45 +79,32 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
                     OutlinedButton(
                         { showModels = true },
                         Modifier.fillMaxWidth(),
-                        enabled = selected != null,
+                        enabled = catalog.isNotEmpty(),
                     ) {
-                        Text(selected?.label ?: "模型列表未就绪", Modifier.weight(1f))
+                        Text(selected ?: if (catalog.isEmpty()) "请刷新模型列表" else "请选择模型", Modifier.weight(1f))
                         Icon(Icons.Outlined.ArrowDropDown, null)
                     }
                     DropdownMenu(showModels, { showModels = false }) {
-                        catalog?.models?.forEach { m ->
+                        catalog.forEach { m ->
                             DropdownMenuItem(
-                                { Text(m.label) },
+                                { Text(m) },
                                 {
-                                    model = model.copy(model = m.id, effort = m.standard)
+                                    model = model.copy(model = m)
                                     showModels = false
                                 },
                             )
                         }
                     }
                 }
-                Note("推理强度")
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    selected?.efforts?.forEach { effort ->
-                        FilterChip(
-                            model.effort == effort,
-                            { model = model.copy(effort = effort) },
-                            { Text(effort) },
-                        )
-                    }
-                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Section("规划模式")
-                        Note("只制定计划，暂停命令和文件工具。")
+                        Note("只制定计划，关闭命令和文件工具。")
                     }
                     Switch(
                         model.plan,
                         { model = model.copy(plan = it) },
-                        enabled = catalog?.canPlan == true,
+                        enabled = !pinned,
                     )
                 }
                 HorizontalDivider(Modifier.padding(vertical = 10.dp), color = Hair)
@@ -142,9 +129,9 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
                 }
                 Note(
                     when {
-                        access == Access.Isolated -> "仅发送你输入的内容和这段对话的历史。"
-                        access == Access.Monitor || model.plan -> "允许查询选中主机的状态和历史摘要。只发送代号、时间、阈值和指标。"
-                        else -> "允许查询脱敏指标。每次执行 SSH、列目录或读取文件都需审批，回传输出还需你审阅。"
+                        access == Access.Isolated -> "仅发送你输入的内容和已选的对话文字。"
+                        access == Access.Monitor || model.plan -> "只读所选主机的状态和历史。先确认查询，再审阅要发送的摘要。"
+                        else -> "每次查询指标、执行命令、列目录或读取文本都需确认。回传内容另行审批。"
                     },
                     if (access == Access.Confirm && !model.plan) Warning else Muted,
                 )
@@ -203,7 +190,7 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
         }
         Button(
             {
-                ai.choose(CoreScope(picked, access), model)
+                ai.choose(DiagnosticTargets(picked, access), model)
                 close()
             },
             Modifier.fillMaxWidth(),
@@ -219,9 +206,10 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
 }
 
 @Composable
-internal fun AssistantHistory(vm: LoomModel, close: () -> Unit) {
+internal fun AssistantHistory(vm: LoomModel, showAudit: Boolean, close: () -> Unit) {
     val ai = vm.assistant
-    var audit by remember { mutableStateOf(false) }
+    var audit by remember { mutableStateOf(showAudit) }
+    var check by remember { mutableStateOf<Pair<OperationNote, Boolean>?>(null) }
     var remove by remember { mutableStateOf<Discussion?>(null) }
     var resume by remember { mutableStateOf<Discussion?>(null) }
     AssistantSheet("本机记录", close) {
@@ -230,12 +218,35 @@ internal fun AssistantHistory(vm: LoomModel, close: () -> Unit) {
             FilterChip(audit, { audit = true }, { Text("操作记录") })
         }
         if (audit) {
-            Note("保留最近 200 条。摘要为操作内容的 SHA-256，记录不保存命令和输出原文。")
-            if (ai.book.audit.isEmpty()) Note("暂无服务器工具调用。")
+            Note("本机仅保存操作摘要、授权决定和回执。待核实记录会一直保留。")
+            if (ai.book.audit.isEmpty() && ai.records.isEmpty()) Note("暂无服务器工具调用。")
             LazyColumn(
                 Modifier.weight(1f, fill = false),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                items(ai.records.sortedByDescending { it.uncertain }, key = { it.operation }) { row ->
+                    val name = row.target.find(vm.inventory.hosts)?.name ?: "原连接已变更"
+                    Column {
+                        Section("$name · ${row.title}")
+                        Note("${row.at.moment(true)} · ${row.status.text}",
+                            if (row.uncertain || row.status == Dispatch.Nonzero) Warning else Accent)
+                        Note("${row.disclosure.text} · 账号标识 ${row.actor.take(8)}")
+                        Note("连接 ${row.target.id.take(8)} · 修订 ${row.target.revision.take(8)}")
+                        Note("目标 ${row.goal.take(8)} · 操作 ${row.operation.take(10)}")
+                        if (row.checkedAt > 0) Note("核实时间  ${row.checkedAt.moment(true)}")
+                        SelectionContainer { Text("操作摘要  ${row.digest}", color = Muted, fontFamily = Mono, fontSize = 11.sp) }
+                        if (row.uncertain) {
+                            Note("请先手动检查远端。不能确定时保留待核实状态。", Warning)
+                            if (ai.account != null) {
+                                Row {
+                                    TextButton({ check = row to true }, enabled = !ai.busy) { Text("已确认执行") }
+                                    TextButton({ check = row to false }, enabled = !ai.busy) { Text("已确认未执行") }
+                                }
+                            } else Note("登录并解锁后可登记人工核对结果。")
+                        }
+                    }
+                    HorizontalDivider(color = Hair)
+                }
                 items(ai.book.audit) { decision ->
                     val name = decision.target.find(vm.inventory.hosts)?.name ?: "原连接已变更"
                     Column {
@@ -282,6 +293,18 @@ internal fun AssistantHistory(vm: LoomModel, close: () -> Unit) {
             }
         }
     }
+    check?.let { (row, executed) ->
+        Confirm(
+            if (executed) "已在远端核实执行？" else "已在远端核实未执行？",
+            "${row.target.find(vm.inventory.hosts)?.name ?: "原连接已变更"} · ${row.at.moment(true)}\n" +
+                "仅登记核对结果并解除拦截。不会重发命令，也不会恢复旧目标。",
+            "记录结果", { check = null },
+        ) {
+            check = null
+            ai.resolve(row, executed)
+            close()
+        }
+    }
     remove?.let { item ->
         Confirm("从本机移除对话？", "操作记录会保留，已发送给模型服务的内容不受影响。", "移除", { remove = null }) {
             ai.forget(item)
@@ -291,7 +314,7 @@ internal fun AssistantHistory(vm: LoomModel, close: () -> Unit) {
     resume?.let { item ->
         Confirm(
             "打开对话？",
-            "查看历史不会联网发送。再次发送时会带上这 ${item.turns.size} 轮对话的文本，审批不会沿用。" +
+            "仅载入历史文字，不恢复主机与权限。再次发送会把近期对话文字作为上下文交给当前账号。" +
                 if (ai.draft.isNotBlank()) "当前草稿将被替换。" else "",
             "打开",
             { resume = null },
@@ -306,16 +329,14 @@ internal fun AssistantHistory(vm: LoomModel, close: () -> Unit) {
 @Composable
 internal fun ApprovalSheet(ai: Assistant, item: Consent) {
     val share = item.kind == ConsentKind.Share
-    val question = item.kind == ConsentKind.Question
     val execute = item.kind == ConsentKind.Execute
-    val deny = { ai.respond(item, null) }
+    val deny = { ai.respond(item, false) }
     val context = LocalContext.current
     var reply by remember { mutableStateOf(if (share) item.content else "") }
     var confirmed by remember { mutableStateOf(false) }
     AssistantSheet(
         when {
             share -> "审阅回传内容"
-            question -> "回答 Codex"
             else -> "待审批 · 仅限一次"
         },
         deny,
@@ -325,7 +346,7 @@ internal fun ApprovalSheet(ai: Assistant, item: Consent) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Label(item.title, if (execute) Warning else Accent)
-            item.target?.let { h ->
+            item.target.let { h ->
                 Section(h.name)
                 SelectionContainer {
                     Text(h.address, fontFamily = Mono, color = Ink, fontSize = 14.sp)
@@ -333,7 +354,7 @@ internal fun ApprovalSheet(ai: Assistant, item: Consent) {
                 if (!share) Note(h.pins.joinToString("\n"))
             }
             if (share) {
-                Note("请检查并删除敏感内容。下方文本会发送给模型，自动遮盖可能遗漏机密。", Warning)
+                Note("请检查全部内容，自动遮盖可能遗漏机密。编辑后仅存入本轮草稿，原结果不会回传。", Warning)
                 OutlinedTextField(
                     reply,
                     { reply = it.take(24576) },
@@ -344,22 +365,10 @@ internal fun ApprovalSheet(ai: Assistant, item: Consent) {
                     label = { Text("可编辑的输出") },
                 )
                 TextButton({ copyText(context, reply) }) { Text("复制输出") }
-            } else if (question) {
-                Text(item.content)
-                Note("请勿在回答中填写口令或密钥。")
-                item.options.forEach { choice ->
-                    OutlinedButton({ reply = choice }, Modifier.fillMaxWidth()) { Text(choice) }
-                }
-                OutlinedTextField(
-                    reply,
-                    { reply = it.take(1500) },
-                    label = { Text("回答") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
             } else {
                 Note(
                     if (execute) "命令将按当前 SSH 用户权限执行，可能修改远端。断开连接不保证命令终止。"
-                    else "将连接此主机并读取以下路径。回传前可再次审阅。",
+                    else "仅允许这次读取。是否回传结果将另行确认。",
                     Warning,
                 )
                 SelectionContainer {
@@ -385,20 +394,23 @@ internal fun ApprovalSheet(ai: Assistant, item: Consent) {
             Note("2 分钟内有效。切到后台会取消本轮。")
         }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(deny) { Text(if (share) "不分享" else if (question) "跳过" else "拒绝") }
+            TextButton(deny, enabled = !ai.deciding) { Text(if (share) "不分享" else "拒绝") }
             Spacer(Modifier.weight(1f))
+            val changed = share && reply != item.content
+            val validEdit = !changed || remember(reply) { reviewedDraft(reply) != null }
+            if (changed && ai.draft.isNotBlank()) Note("本轮已有草稿", Warning)
+            else if (!validEdit && reply.isNotBlank()) Note("请缩短草稿", Warning)
             Button(
-                { ai.respond(item, if (share || question) reply else "approved") },
-                enabled = (!execute || confirmed) && (!(share || question) || reply.isNotBlank()),
+                { if (changed) ai.respond(item, false, reply) else ai.respond(item, true) },
+                enabled = !ai.deciding && (!execute || confirmed) &&
+                    (!share || reply.isNotBlank()) && validEdit && (!changed || ai.draft.isBlank()),
             ) {
-                Text(
-                    when {
-                        share -> "发送审阅内容"
-                        question -> "提交回答"
-                        execute -> "执行一次"
-                        else -> "允许读取"
-                    }
-                )
+                Text(when {
+                    changed -> "仅放入草稿"
+                    share -> "发送审阅内容"
+                    execute -> "执行一次"
+                    else -> "允许读取"
+                })
             }
         }
     }

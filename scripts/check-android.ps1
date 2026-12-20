@@ -104,6 +104,12 @@ try {
     if ($paths -match '(\.servers|\.slpair|\.pem|\.dpapi|\.p12|\.key|\.cer|\.jks|\.vault)$|^assets/(?:test|fixture|isolated)|google-services\.json') {
         throw 'Unexpected credential or test fixture in APK.'
     }
+    if ($paths -match '/(?:libcodex|libslssl|libslcrypto)\.so$|^assets/(?:codex/|.*models\.json$)') {
+        throw 'Unexpected standalone engine in APK.'
+    }
+    foreach ($path in 'assets/cmr/NOTICE.txt','assets/cmr/CODEX-NOTICE.txt','assets/cmr/Apache-2.0.txt') {
+        if (!$archive.GetEntry($path)) { throw "Missing CMR notice $path" }
+    }
     $abis = @('arm64-v8a')
     if (-not $Arm64Only) { $abis += 'x86_64' }
     $found = @($paths | Where-Object { $_ -match '^lib/[^/]+/[^/]+\.so$' } | ForEach-Object { $_.Split('/')[1] } | Sort-Object -Unique)
@@ -123,9 +129,9 @@ try {
     foreach ($entry in $archive.Entries) {
         if ($entry.FullName.EndsWith('.so')) { Assert-AndroidLibrary $entry }
     }
-    $lock = Get-Content -LiteralPath "$PSScriptRoot/../android/codex-runtime.json" -Raw | ConvertFrom-Json -AsHashtable
+    $lock = Get-Content -LiteralPath "$PSScriptRoot/../android/cmr.lock.json" -Raw | ConvertFrom-Json -AsHashtable
     foreach ($abi in $abis) {
-        foreach ($pair in $lock.targets[$abi].outputs.GetEnumerator()) {
+        foreach ($pair in $lock.abis[$abi].GetEnumerator()) {
             $name = "lib/$abi/" + $pair.Key
             $entry = $archive.GetEntry($name)
             if (-not $entry -or @($paths | Where-Object { $_ -ceq $name }).Count -ne 1) { throw "Missing or duplicate $name" }
@@ -134,7 +140,7 @@ try {
             finally { $stream.Dispose() }
             if ($hash -ne $pair.Value) { throw "Unexpected runtime binary $name" }
         }
-        Write-Output "Verified Android Codex $($lock.version) and OpenSSL for $abi"
+        Write-Output "Verified CMR $($lock.version) for $abi"
     }
 } finally { $archive.Dispose() }
 Write-Output ('APK SHA256 ' + (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant())

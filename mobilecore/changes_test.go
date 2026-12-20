@@ -38,6 +38,20 @@ func TestCommandIsBoundedAndSingleUse(t *testing.T) {
 	}
 }
 
+func TestLostCommandReceiptDoesNotRetry(t *testing.T) {
+	h := host(t)
+	if _, err := connected(t, h, "demo").RunApproved("fixture-drop"); err == nil {
+		t.Fatal("disconnect reported success")
+	}
+	if h.Commands.Load() != 1 {
+		t.Fatal("unexpected execution count")
+	}
+	count, err := connected(t, h, "demo").RunApproved("fixture-count")
+	if err != nil || !strings.Contains(count, `"stdout":"1"`) || h.Commands.Load() != 1 {
+		t.Fatal("receipt inspection changed the counter")
+	}
+}
+
 const token1 = "13450000-0000-4000-8000-000000000011"
 const token2 = "13450000-0000-4000-8000-000000000022"
 const token3 = "13450000-0000-4000-8000-000000000033"

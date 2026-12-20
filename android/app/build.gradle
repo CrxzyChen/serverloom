@@ -3,6 +3,33 @@ plugins {
     id 'org.jetbrains.kotlin.plugin.compose'
 }
 
+def cmr = new groovy.json.JsonSlurper().parse(rootProject.file('cmr.lock.json'))
+def cmrLibraries = cmr.abis.values().collect { it.keySet().toList().sort() }.unique()
+if (cmrLibraries.size() != 1 || !cmrLibraries.first().every { it ==~ /lib[a-z0-9_]+\.so/ }) {
+    throw new GradleException('CMR ABIs must provide the same native library set.')
+}
+def sdkDir = providers.gradleProperty('cmrSdkDir').orElse(providers.environmentVariable('CMR_SDK_DIR'))
+def cmrRuntime = new File(sdkDir.isPresent() ? rootProject.file(sdkDir.get()) : file('libs'), cmr.artifact)
+def verifyCmr = tasks.register('verifyCmr') {
+    inputs.file(cmrRuntime)
+    inputs.property('expected', cmr.sha256)
+    doLast {
+        def digest = java.security.MessageDigest.getInstance('SHA-256')
+        cmrRuntime.withInputStream { input ->
+            byte[] block = new byte[1024 * 1024]
+            int n
+            while ((n = input.read(block)) > 0) digest.update(block, 0, n)
+        }
+        if (digest.digest().encodeHex().toString() != cmr.sha256) {
+            throw new GradleException("Unexpected CMR AAR. Supply the verified ${cmr.version} distribution.")
+        }
+        if (!fileTree('src/main/jniLibs').isEmpty()) {
+            throw new GradleException('Use a clean staging directory. CMR ships its own native files.')
+        }
+    }
+}
+tasks.named('preBuild').configure { dependsOn verifyCmr }
+
 def abiPackages = providers.gradleProperty('serverloomAbiPackages').getOrElse('false').toBoolean()
 android {
     namespace 'dev.serverloom.android'
@@ -11,11 +38,10 @@ android {
         applicationId 'dev.serverloom.android'
         minSdk 29
         targetSdk 37
-        versionCode 115
-        versionName '0.1.0-beta.11'
-        def core = new groovy.json.JsonSlurper().parse(rootProject.file('codex-runtime.json'))
-        buildConfigField 'String', 'CODEX_VERSION', '"' + core.version + '"'
-        buildConfigField 'String', 'CODEX_CATALOG_SHA256', '"' + core.catalogSHA256 + '"'
+        versionCode 116
+        versionName '0.1.0-beta.12'
+        buildConfigField 'String', 'CMR_VERSION', '"' + cmr.version + '"'
+        buildConfigField 'String', 'CMR_LIBRARIES', '"' + cmrLibraries.first().join(',') + '"'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         if (!abiPackages) {
             ndk { abiFilters 'arm64-v8a', 'x86_64' }
@@ -46,12 +72,12 @@ android {
     }
     packaging {
         jniLibs {
-            // ProcessBuilder executes the immutable copy installed by Android.
+            // CMR loads only the native files extracted by the system installer.
             useLegacyPackaging = true
             // A transitive graphics library ships extra 32-bit ABIs. The
             // universal APK must only advertise devices with both runtimes.
             excludes += ['**/armeabi-v7a/**', '**/x86/**']
-            keepDebugSymbols += ['**/libcodex.so', '**/libslssl.so', '**/libslcrypto.so']
+            keepDebugSymbols += ['**/libcm*.so']
         }
         resources { excludes += ['META-INF/AL2.0', 'META-INF/LGPL2.1'] }
     }
@@ -60,6 +86,7 @@ android {
 
 dependencies {
     implementation files('libs/mobilecore.aar')
+    implementation files(cmrRuntime)
     implementation platform('androidx.compose:compose-bom:2025.10.01')
     implementation 'androidx.compose.ui:ui'
     implementation 'androidx.compose.ui:ui-tooling-preview'

@@ -52,9 +52,10 @@ internal fun Context.needsUniversalPackage(): Boolean =
         applicationInfo.nativeLibraryDir?.substringAfterLast('/') == "arm64"
 
 class LoomApp : Application() {
+    internal val assistantRuntime by lazy { AssistantRuntime(this) }
+
     override fun onCreate() {
         super.onCreate()
-        SavedLogin.discardAbandoned(this)
         getSystemService(NotificationManager::class.java)
             .createNotificationChannel(
                 NotificationChannel(

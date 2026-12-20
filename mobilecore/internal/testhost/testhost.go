@@ -143,11 +143,12 @@ func (h *Host) serve(c net.Conn, config *ssh.ServerConfig) {
 		if err != nil {
 			continue
 		}
-		go h.handle(conn.User(), channel, requests)
+		go h.handle(conn, channel, requests)
 	}
 }
-func (h *Host) handle(user string, c ssh.Channel, reqs <-chan *ssh.Request) {
+func (h *Host) handle(conn *ssh.ServerConn, c ssh.Channel, reqs <-chan *ssh.Request) {
 	defer c.Close()
+	user := conn.User()
 	for r := range reqs {
 		var arg struct{ Value string }
 		_ = ssh.Unmarshal(r.Payload, &arg)
@@ -197,6 +198,13 @@ func (h *Host) handle(user string, c ssh.Channel, reqs <-chan *ssh.Request) {
 			} else if arg.Value == "fixture-over" {
 				h.Commands.Add(1)
 				io.WriteString(c, strings.Repeat("x", 26000))
+			} else if arg.Value == "fixture-drop" {
+				// Apply the synthetic action and sever the transport before exit status.
+				h.Commands.Add(1)
+				_ = conn.Close()
+				return
+			} else if arg.Value == "fixture-count" {
+				fmt.Fprint(c, h.Commands.Load())
 			} else if arg.Value == serviceview.Docker() || arg.Value == serviceview.Systemd() {
 				h.ServiceReads.Add(1)
 				code := h.serviceStatus(user, arg.Value == serviceview.Docker(), c)

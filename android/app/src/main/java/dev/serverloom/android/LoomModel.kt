@@ -53,7 +53,9 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
         vault.exists ||
             Vault(app, "notifications").exists ||
             Vault(app, "assistant").exists ||
-            Vault(app, LOGIN_VAULT).exists ||
+            Vault(app, OPERATION_VAULT).exists ||
+            app.getSharedPreferences(ASSISTANT_PREFERENCES, android.content.Context.MODE_PRIVATE)
+                .getBoolean("remember", false) ||
             Vault(app, FILE_DRAFTS).exists ||
             Vault(app, JOURNAL).exists ||
             Vault(app, "patrol").exists ||
@@ -106,7 +108,7 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
     private var background: Job? = null
     private var chartJob: Job? = null
     private var lockPending = false
-    private var isForeground = true
+    @Volatile private var isForeground = true
     val interactive
         get() = isForeground && ready && !locked
 
@@ -211,7 +213,7 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
         services.follows.pause()
         isForeground = false
         alerts.cancelProbe()
-        assistant.stop()
+        assistant.leave()
         files.drafts.flush()
         if (files.changing || files.following) files.cancel()
         stopGroup()
@@ -274,7 +276,7 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
     fun navigate(next: Page, host: Host? = null) {
         services.close()
         if (next != Page.Events) alerts.focusNotice()
-        if (page == Page.Assistant && next != Page.Assistant) assistant.stop()
+        if (page == Page.Assistant && next != Page.Assistant) assistant.leave()
         if (page != next) notice = ""
         if (page == Page.Files && next != Page.Files) files.close()
         if (page == Page.Import && next != Page.Import) clearImport()

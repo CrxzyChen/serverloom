@@ -1,5 +1,37 @@
 package dev.serverloom.android
 
+internal enum class Access(val title: String) {
+    Isolated("仅对话"),
+    Monitor("只读巡检"),
+    Confirm("逐次审批"),
+}
+
+internal data class AssistantOptions(
+    val model: String = "",
+    val plan: Boolean = false,
+)
+
+internal data class DiagnosticTargets(
+    val targets: List<Binding> = emptyList(),
+    val access: Access = Access.Isolated,
+) {
+    init {
+        require((access == Access.Isolated) == targets.isEmpty())
+        require(targets.size <= 8 && targets.distinctBy { it.id }.size == targets.size)
+    }
+
+    val aliases
+        get() = targets.indices.map { "S${it+1}" }
+
+    fun effective(plan: Boolean) =
+        if (plan && access == Access.Confirm) copy(access = Access.Monitor) else this
+
+    fun host(alias: String, hosts: List<Host>): Host {
+        val index = aliases.indexOf(alias)
+        return targets.getOrNull(index)?.find(hosts) ?: error("目标未获授权或连接信息已变更")
+    }
+}
+
 // Only match literal IPv4 addresses. Never resolve DNS or consult a model to choose a host.
 private fun ipv4(value: String): Boolean {
     val prefix = value.endsWith('.')

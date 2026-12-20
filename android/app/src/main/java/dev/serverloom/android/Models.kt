@@ -7,6 +7,15 @@ import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal fun obj(vararg fields: Pair<String, Any?>): JSONObject =
+    JSONObject().apply { fields.forEach { (key, value) -> put(key, value ?: JSONObject.NULL) } }
+
+internal data class Binding(val id: String, val revision: String) {
+    fun find(hosts: List<Host>) = hosts.find { it.id == id && it.revision == revision }
+}
+
+internal fun Host.binding() = Binding(id, revision)
+
 internal fun nowSeconds() = System.currentTimeMillis() / 1000
 
 internal fun newId() = UUID.randomUUID().toString()

@@ -35,7 +35,7 @@ class InstalledReleaseTest {
     }
 
     private fun find(label: String, picker: Boolean = false, prefix: Boolean = false): AccessibilityNodeInfo {
-        val end = SystemClock.elapsedRealtime() + if (label.startsWith("Core ")) 60_000 else 14_000
+        val end = SystemClock.elapsedRealtime() + if (label.startsWith("CMR ")) 60_000 else 14_000
         val allowed =
             if (picker) setOf("com.android.documentsui", "com.google.android.documentsui")
             else setOf(release)
@@ -412,6 +412,7 @@ class InstalledReleaseTest {
                     "deny",
                     "lan",
                     "assistant",
+                    "audit",
                     "loginSave",
                     "loginRead",
                     "translated",
@@ -583,17 +584,18 @@ class InstalledReleaseTest {
                 val network = instrumentation.targetContext
                     .getSystemService(android.net.ConnectivityManager::class.java)
                 check(network.activeNetwork == null)
-                find(name)
+                find("edge-01")
                 tap("助手")
                 if (mode == "loginSave") {
-                    find("Core ${BuildConfig.CODEX_VERSION} · 已就绪")
-                    find("在此设备记住登录")
+                    find("CMR ${BuildConfig.CMR_VERSION} · 已就绪")
+                    tap("在此设备记住登录")
+                    find("CMR ${BuildConfig.CMR_VERSION} · 已就绪")
                     tap("使用 API Key")
                     fill("OpenAI API Key", "offline-fixture-" + newId())
                     tap("载入密钥")
                 }
-                find("Core ${BuildConfig.CODEX_VERSION} · 已登录")
-                tap("账号和额度")
+                find("CMR ${BuildConfig.CMR_VERSION} · 已登录")
+                tap("账号和用量")
                 find("已登录 · 本机已保存")
                 find("OpenAI API Key")
                 if (mode == "loginRead") {
@@ -602,9 +604,18 @@ class InstalledReleaseTest {
                 }
                 return
             }
+            if (mode == "audit") {
+                find("edge-01")
+                tap("助手")
+                find("CMR ${BuildConfig.CMR_VERSION} · 已就绪")
+                tap("对话与审批记录")
+                tap("操作记录")
+                find("edge-01 · 手动巡检")
+                return
+            }
             if (mode == "assistant") {
                 tap("助手")
-                find("Core ${BuildConfig.CODEX_VERSION} · 已就绪")
+                find("CMR ${BuildConfig.CMR_VERSION} · 已就绪")
                 find("在此设备记住登录")
                 find("使用 ChatGPT 登录")
                 tap("使用 API Key")

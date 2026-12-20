@@ -4,7 +4,7 @@
 param(
     [string]$WorkDir,
     [string]$Gradle,
-    [string]$Python = 'python',
+    [string]$CmrSdkDir = $env:CMR_SDK_DIR,
     [switch]$Sign,
     [switch]$InitializeSigning
 )
@@ -21,8 +21,11 @@ if ((Test-Path -LiteralPath $stage) -or $stage -match '[^\x00-\x7F]') {
 }
 if ($stage.StartsWith($repo + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Use a directory outside this checkout.' }
 if (-not $env:ANDROID_HOME -or -not $env:JAVA_HOME) { throw 'Set ANDROID_HOME and JAVA_HOME.' }
-& $Python -c "import hashlib,sys;sys.exit(0 if sys.version_info >= (3,11) and hasattr(hashlib,'file_digest') else 1)"
-if ($LASTEXITCODE) { throw 'Set -Python to a Python 3.11+ executable with hashlib.file_digest.' }
+if (-not $CmrSdkDir) { throw 'Set CMR_SDK_DIR or specify -CmrSdkDir with the CMR release directory.' }
+$CmrSdkDir = (Get-Item -LiteralPath $CmrSdkDir).FullName
+$cmr = Get-Content -LiteralPath "$repo/android/cmr.lock.json" -Raw | ConvertFrom-Json
+$cmrAar = Join-Path $CmrSdkDir $cmr.artifact
+if ((Get-FileHash -LiteralPath $cmrAar -Algorithm SHA256).Hash -ne $cmr.sha256) { throw 'Unexpected CMR runtime AAR.' }
 $ndk = Join-Path $env:ANDROID_HOME 'ndk/29.0.14206865'
 foreach ($file in @("$ndk/source.properties","$env:ANDROID_HOME/build-tools/36.0.0/apksigner.bat","$env:JAVA_HOME/bin/java.exe","$repo/node_modules/@xterm/xterm/package.json")) {
     if (-not (Test-Path -LiteralPath $file)) { throw "Missing build dependency $file" }
@@ -30,7 +33,7 @@ foreach ($file in @("$ndk/source.properties","$env:ANDROID_HOME/build-tools/36.0
 function Assert-AndroidStep([string]$Name) {
     if ($LASTEXITCODE -ne 0) { throw "Failed step $Name ($LASTEXITCODE)" }
 }
-$vars = @('ANDROID_NDK_HOME','ANDROID_SDK_ROOT','GOTOOLCHAIN','GOSUMDB','GOBIN','PATH','TEMP','TMP','GOCACHE')
+$vars = @('ANDROID_NDK_HOME','ANDROID_SDK_ROOT','GOTOOLCHAIN','GOSUMDB','GOBIN','PATH','TEMP','TMP','GOCACHE','CMR_SDK_DIR')
 $original = @{}
 foreach($name in $vars){ $original[$name] = [Environment]::GetEnvironmentVariable($name) }
 Push-Location -LiteralPath $repo
@@ -58,6 +61,8 @@ try {
         [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to)) | Out-Null
         Copy-Item -LiteralPath (Join-Path $repo $relative) -Destination $to
     }
+    node scripts/check-android-cmr.mjs
+    Assert-AndroidStep 'CMR boundary'
     node scripts/privacy-check.mjs
     Assert-AndroidStep 'privacy'
     go -C mobilecore mod verify
@@ -75,8 +80,17 @@ try {
     } finally { Pop-Location }
     node scripts/android-assets.mjs "$app/src/main/assets/generated"
     Assert-AndroidStep 'offline terminal'
-    & $Python scripts/android-core.py $app
-    Assert-AndroidStep 'pinned Android Codex runtime'
+    # Stage exactly the verified SDK. This project never downloads or patches a model engine.
+    $env:CMR_SDK_DIR = Join-Path $app 'libs'
+    [IO.File]::Copy($cmrAar, (Join-Path $env:CMR_SDK_DIR $cmr.artifact), $false)
+    $zip = [IO.Compression.ZipFile]::OpenRead($cmrAar)
+    try {
+        foreach ($notice in 'NOTICE.txt','CODEX-NOTICE.txt','Apache-2.0.txt') {
+            $entry = $zip.GetEntry("assets/cmr/$notice")
+            if (-not $entry) { throw "Missing CMR notice $notice" }
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, "$stage/$notice")
+        }
+    } finally { $zip.Dispose() }
     if (-not $Gradle) { $Gradle = Join-Path $project 'gradlew.bat' }
     & $Gradle -p $project --console=plain :app:runtimeLibraries
     Assert-AndroidStep 'runtime dependency list'

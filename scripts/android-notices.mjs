@@ -16,22 +16,17 @@ if (!libraries.includes('com.google.protobuf:protobuf-java:4.33.6') ||
 const go = (...args) => execFileSync('go', ['-C', join(repo, 'mobilecore'), ...args], {encoding:'utf8'}).trim()
 const mit = await read(join(repo, 'node_modules/@xterm/xterm/LICENSE'))
 if (!mit.includes('Permission is hereby granted')) throw Error('Review MIT license text')
-const core = JSON.parse(await read(join(repo, 'android/codex-runtime.json')))
-if (core.version !== '0.177.4') {
-  throw Error('Review Android runtime source and notices for the new Codex version.')
-}
+const cmr = JSON.parse(await read(join(repo, 'android/cmr.lock.json')))
+const stage = resolve(app, '../..')
 const lines = [
   'NodeTern Android and optional Windows relay',
   await read(join(repo, 'LICENSE')),
-  'OpenAI Codex 0.177.4 · https://github.com/openai/codex/tree/rust-v0.177.4',
-  'Android builds by Termux (codex 0.177.4-1 and OpenSSL 4.1.1). NodeTern changed the ELF library names and lookup paths for APK installation.',
-  'https://github.com/termux/termux-packages/tree/master/packages/codex',
-  await read(join(repo, 'resources/third-party/CODEX-NOTICE.txt')),
+  `Codex Mobile Runtime ${cmr.version} · SHA-256 ${cmr.sha256}`,
+  await read(join(stage, 'NOTICE.txt')),
+  await read(join(stage, 'CODEX-NOTICE.txt')),
   'MIT License for the Ratatui-derived code above',
   mit.slice(mit.indexOf('Permission is hereby granted')),
-  'OpenSSL 4.1.1 · Copyright The OpenSSL Project Authors · Apache License 2.0',
-  'https://github.com/openssl/openssl/tree/openssl-4.1.1',
-  await read(join(repo, 'resources/third-party/CODEX-LICENSE.txt')),
+  await read(join(stage, 'Apache-2.0.txt')),
   'Android runtime components (Apache License 2.0 unless noted)',
   ...libraries.map(s => s.startsWith('com.google.protobuf:') ? s + ' (BSD 3-Clause)' : s),
   'AndroidX and Compose © The Android Open Source Project',

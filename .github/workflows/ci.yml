@@ -47,6 +47,8 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Check the Android CMR boundary
+        run: node scripts/check-android-cmr.mjs
       - run: npm ci
       - run: npm test
       - run: npm run build

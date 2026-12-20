@@ -51,6 +51,14 @@ class ApkReviewTest {
         assertEquals(ApkStatus.Version, status(apk.copy(identity = next.copy(version = "0.1.0-foo"))))
     }
 
+    @Test fun anOlderNativeLayoutCannotBeMistakenForAnUpgradeOrWrongPhone() {
+        val older = apk.copy(identity = current.copy(code = current.code - 1), abis = emptySet())
+        assertEquals(ApkStatus.Older, status(older))
+        assertEquals(ApkStatus.Signer, status(older.copy(identity = older.identity.copy(signers = emptySet()))))
+        assertEquals(ApkStatus.Unsupported, status(apk.copy(abis = emptySet())))
+        assertEquals(ApkStatus.Unsupported, status(apk.copy(identity = current, abis = emptySet())))
+    }
+
     @Test fun bothArmAndUniversalFilesCanMatchButNotViaAnEmulatedBridge() {
         val both = offer.copy(assets = listOf(asset.copy(armOnly = true), asset))
         val phone = apk.copy(abis = setOf("arm64-v8a"))

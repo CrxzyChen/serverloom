@@ -35,6 +35,7 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
     val idle = !ai.streaming && !ai.busy
     var settings by remember { mutableStateOf(false) }
     var history by remember { mutableStateOf(false) }
+    var showAudit by remember { mutableStateOf(false) }
     var account by remember { mutableStateOf(false) }
     var inspect by remember(chat.id) { mutableStateOf(false) }
     var confirmNew by remember { mutableStateOf(false) }
@@ -78,7 +79,7 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
     }
     Top(
         "Codex 助手",
-        "Core ${BuildConfig.CODEX_VERSION} · " +
+        "CMR ${BuildConfig.CMR_VERSION} · " +
             when {
                 ai.connected && ai.account != null -> "已登录"
                 login != null -> "等待网页登录"
@@ -88,9 +89,9 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
             },
     ) {
         IconButton({ account = true }, enabled = idle && ai.connected) {
-            Icon(Icons.Outlined.AccountCircle, "账号和额度")
+            Icon(Icons.Outlined.AccountCircle, "账号和用量")
         }
-        IconButton({ history = true }, enabled = idle) { Icon(Icons.Outlined.History, "对话与审批记录") }
+        IconButton({ showAudit = false; history = true }, enabled = idle) { Icon(Icons.Outlined.History, "对话与审批记录") }
         IconButton(
             { if (ai.draft.isBlank()) ai.newChat() else confirmNew = true },
             enabled = idle,
@@ -101,7 +102,14 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
     if (ai.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     val showEditor = ai.connected && ai.account != null
     val isolated = chat.targets.access == Access.Isolated
-    if (ai.connected) {
+    val outstanding = ai.records.count { it.uncertain }
+    if (outstanding > 0 && idle) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Note("仍有 ${outstanding} 条命令待核实，已暂停相关主机的命令执行。", Warning, Modifier.weight(1f))
+            TextButton({ showAudit = true; history = true }) { Text("核对记录") }
+        }
+    }
+    if (showEditor) {
         Row(
             Modifier.fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 4.dp)
@@ -127,7 +135,6 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
                 Text(
                     listOfNotNull(
                             chat.options.model.takeIf { it.isNotBlank() },
-                            chat.options.effort.takeIf { it.isNotBlank() },
                             if (chat.options.plan) "规划" else "普通",
                         )
                         .joinToString(" · "),
@@ -170,7 +177,9 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
             item("receiving") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Note(ai.phase, Accent)
-                    if (ai.reply.isNotEmpty()) MessageBubble(ai.reply, false, streaming = true)
+                    if (ai.paused) {
+                        OutlinedButton(ai::resume) { Text("继续当前目标") }
+                    } else if (ai.reply.isNotEmpty()) MessageBubble(ai.reply, false, streaming = true)
                     else LinearProgressIndicator(Modifier.fillMaxWidth())
                 }
             }
@@ -179,9 +188,9 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
                 item {
                     EmptyState(
                         Icons.Outlined.Memory,
-                        if (ai.loginRecovery) "暂未恢复登录" else "手机上的 Codex Core",
-                        if (ai.loginRecovery) "本机仍保留加密登录。请检查网络后重新连接，或清除本机登录再换用其他账号。"
-                        else "由内置核心处理会话和审批，模型推理需要联网。使用助手时无需启动电脑。",
+                        if (ai.loginRecovery) "暂未恢复登录" else "巡燕诊断助手",
+                        if (ai.loginRecovery) "请检查网络后重新连接。也可以清除本机登录后重新授权。"
+                        else "使用 Codex Mobile Runtime 处理目标和审批。模型需要联网，手动连接和巡检独立可用。",
                     ) {
                         if (ai.busy) Note(ai.phase, Accent)
                         else {
@@ -254,7 +263,7 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
             )
             if (ai.streaming)
                 FilledIconButton(
-                    ai::stop,
+                    { ai.stop() },
                     Modifier.size(50.dp),
                     colors = IconButtonDefaults.filledIconButtonColors(containerColor = Bad),
                 ) {
@@ -276,9 +285,9 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
     attachment?.let { DraftReview(vm, it, "本机 UTF-8 文本", chat.id) { attachment = null } }
     if (settings) AssistantSettings(vm) { settings = false }
     if (inspect && showEditor && isolated) InspectionPicker(vm) { inspect = false }
-    if (history) AssistantHistory(vm) { history = false }
+    if (history) AssistantHistory(vm, showAudit) { history = false }
     if (account)
-        AssistantSheet("账号和额度", { account = false }) {
+        AssistantSheet("账号和用量", { account = false }) {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 AccountPanel(vm)
                 if (ai.message.isNotBlank()) Note(ai.message, Warning)
@@ -318,8 +327,8 @@ private fun WelcomeChat(vm: LoomModel, open: () -> Unit) {
         Note(
             when (mode) {
                 Access.Isolated -> "当前只发送对话内容。点「选主机巡检」可按名称或 IP 前缀查找服务器，先在手机上查看最新读数。"
-                Access.Monitor -> "模型可按代号读取所选主机的脱敏状态和历史指标。查询会建立 SSH 连接，不开放命令与文件工具。"
-                Access.Confirm -> "模型可读取脱敏指标。命令和文件请求需逐次批准，执行后另行审阅是否分享输出。"
+                Access.Monitor -> "仅开放所选主机的状态和历史指标。查询前确认 SSH 读取，之后再决定是否发送摘要。"
+                Access.Confirm -> "监控、文件和命令逐次确认。先核对主机和操作，再决定是否把结果发给模型。"
             },
             if (mode == Access.Confirm) Warning else Muted,
         )
@@ -390,9 +399,19 @@ private fun AccountPanel(vm: LoomModel) {
             current != null -> {
                 Label(if (ai.rememberLogin) "已登录 · 本机已保存" else "已登录 · 仅本次", Good)
                 Section(current)
-                if (ai.quota.isNotBlank()) Note(ai.quota, Accent)
-                if (current.startsWith("ChatGPT"))
-                    TextButton(ai::checkQuota, enabled = !ai.busy) { Text("查询使用额度") }
+                if (ai.tokens > 0) Note("本轮用量  ${ai.tokens} tokens", Accent)
+                val usagePage = when (current) {
+                    "ChatGPT" -> "https://chatgpt.com/codex/settings/usage"
+                    "OpenAI API Key" -> "https://platform.openai.com/usage"
+                    else -> null
+                }
+                if (usagePage != null) {
+                    TextButton({
+                        try { openLoginPage(context, usagePage) }
+                        catch (_: RuntimeException) { ai.message = "无法打开浏览器，请检查默认应用。" }
+                    }, enabled = !ai.busy) { Text("在浏览器查看账号用量") }
+                    Note("请核对浏览器登录的账号。巡燕不会通过链接传递登录凭据。")
+                }
                 OutlinedButton(ai::refresh, Modifier.fillMaxWidth(), enabled = !ai.busy) {
                     Text("刷新账号和模型")
                 }
@@ -402,13 +421,7 @@ private fun AccountPanel(vm: LoomModel) {
                 Label("等待浏览器授权", Warning)
                 Section("在这台手机上完成登录")
                 Note("请在浏览器的 OpenAI 页面完成授权，然后返回巡燕。应用会自动确认登录，等待时间最多 5 分钟。")
-                OutlinedButton(
-                    { ai.launchLogin(login, reopen = true) { openLoginPage(context, it) } },
-                    Modifier.fillMaxWidth(),
-                    enabled = !ai.busy,
-                ) {
-                    Text("重新打开登录页")
-                }
+                Note("如果浏览器未打开，请取消后重新登录。每次链接仅能打开一次。")
                 TextButton({ ai.cancelLogin() }, enabled = !ai.busy) { Text("取消登录") }
             }
             else -> {
@@ -416,7 +429,7 @@ private fun AccountPanel(vm: LoomModel) {
                 var secret by remember { mutableStateOf("") }
                 Symbol(Icons.Outlined.AutoAwesome)
                 Section("登录 Codex")
-                Note("用浏览器登录 ChatGPT，或输入单独计费的 API Key。")
+                Note("首次使用新版助手需重新授权。用浏览器登录 ChatGPT，或输入单独计费的 API Key。")
                 Row(
                     Modifier.fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -474,7 +487,7 @@ private fun AccountPanel(vm: LoomModel) {
         HorizontalDivider(color = Hair)
         Note(
             if (ai.rememberLogin)
-                "登录凭据在本机加密保存。解锁后打开助手会自动恢复账号。退出账号会清除本机登录，保留对话历史。"
+                "长期登录副本由设备密钥加密。解锁后打开助手会尝试恢复。退出账号会清除当前登录，保留本机对话。"
             else "仅本次登录。锁屏或进入后台 1 分钟后需重新登录。等待网页授权时可切到浏览器。"
         )
     }
