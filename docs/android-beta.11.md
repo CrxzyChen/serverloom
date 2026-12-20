@@ -1,6 +1,6 @@
 # NodeTern 巡燕 · Android 0.1.0-beta.11
 
-构建 115 支持在本机记住助手登录。可直接覆盖安装同签名的旧版，保留主机、SSH 身份和对话记录。
+**[下载 Android Beta.11 预发布版](https://github.com/CrxzyChen/serverloom/releases/tag/v0.1.0-beta.11) · 构建 115**　助手可以记住登录，按 IP 前缀选主机并预览磁盘读数。服务器列表支持左滑管理，已导入的主机可单独补充 SSH 私钥。请直接覆盖安装同签名的旧版，保留主机、SSH 身份和对话记录。
 
 ## 让手机记住助手登录
 
@@ -69,8 +69,15 @@
 
 ## 安装与核对
 
-Android 10 及以上的 64 位设备请选择一个安装包。ARM64 手机可用 `NodeTern-Android-0.1.0-beta.11-arm64.apk`，架构不确定或使用 x86_64 设备时用通用包 `NodeTern-Android-0.1.0-beta.11.apk`。从同签名旧版直接覆盖安装，包名为 `dev.serverloom.android`。
+Android 10 及以上的 64 位设备任选一个安装包。两个包功能相同。
 
-APK 文件摘要见各自的 `.sha256` 文件。签名证书 SHA-256 为 `196dfedc447d2b6c3749683e9b3ff096242f1cfb0bcf7f5eaa21ebabe9c5f0ac`。若出现签名冲突，请保留原应用并核对来源。
+| 设备 | 安装包 | 校验 |
+| --- | --- | --- |
+| ARM64 手机 | [手机 APK，约 119 MiB](https://github.com/CrxzyChen/serverloom/releases/download/v0.1.0-beta.11/NodeTern-Android-0.1.0-beta.11-arm64.apk) | [SHA-256](https://github.com/CrxzyChen/serverloom/releases/download/v0.1.0-beta.11/NodeTern-Android-0.1.0-beta.11-arm64.apk.sha256) |
+| 不确定架构，或使用 x86_64 | [通用 APK，约 242 MiB](https://github.com/CrxzyChen/serverloom/releases/download/v0.1.0-beta.11/NodeTern-Android-0.1.0-beta.11.apk) | [SHA-256](https://github.com/CrxzyChen/serverloom/releases/download/v0.1.0-beta.11/NodeTern-Android-0.1.0-beta.11.apk.sha256) |
+
+从 Beta.10 升级时，在 **设置 → 版本与更新** 开启 **接收 Beta 公测版**，点 **检查更新**。通过浏览器下载后，在 **核对本地 APK** 中选择文件，核对包名、签名、版本、架构和摘要。最后用系统安装器打开 APK，保留旧应用并覆盖安装。卸载会丢失本机密钥和记录。
+
+包名为 `dev.serverloom.android`。[两个 APK 的 SHA-256 清单](https://github.com/CrxzyChen/serverloom/releases/download/v0.1.0-beta.11/SHA256SUMS-Android.txt)可用于核对下载文件。签名证书 SHA-256 为 `196dfedc447d2b6c3749683e9b3ff096242f1cfb0bcf7f5eaa21ebabe9c5f0ac`。若出现签名冲突，请保留原应用并核对来源。
 
 截图来自隔离模拟器和合成连接。其他功能可参阅 [Android 使用指南](https://github.com/CrxzyChen/serverloom/blob/v0.1.0-beta.10/docs/android-beta.10.md)。

@@ -2,7 +2,8 @@ name: Build release
 on:
   workflow_dispatch:
   push:
-    tags: ['v*']
+    # Android-only tags use the APK version, independent of the Windows package.
+    tags: ['v*', '!v0.1.0-beta.*']
 permissions:
   contents: read
 jobs:

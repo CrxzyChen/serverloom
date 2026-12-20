@@ -4,9 +4,9 @@
 
 **Manage servers, work over SSH and SFTP, and investigate alerts on Windows and Android.**
 
-[Download Android Beta.10 / 安卓下载](https://github.com/CrxzyChen/serverloom/releases/tag/v0.1.0-beta.10) · [Download Windows Beta.9 / 电脑下载](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.9)
+[Download Android Beta.11 / 安卓下载](https://github.com/CrxzyChen/serverloom/releases/tag/v0.1.0-beta.11) · [Download Windows Beta.9 / 电脑下载](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.9)
 
-**Android Beta.10 · 构建 111**　点 **助手 → 使用 ChatGPT 登录**，在同一台手机的浏览器中完成授权，切回巡燕后自动确认账号。保留 API Key 登录。[图文指南](docs/android-beta.10.md#用浏览器登录-chatgpt)
+**Android Beta.11 · 构建 115**　助手可在本机记住登录，也可以按 IP 前缀选主机、预览磁盘读数。左滑主机卡片可编辑或删除连接。从电脑导入的主机缺少私钥时，可直接为原连接补充。[图文指南](docs/android-beta.11.md)
 
 Both platforms support service monitoring, incident tracking and maintenance windows. [服务监控与验收说明](docs/beta.9.md) · [构建空间](docs/build-space.md).
 
@@ -14,7 +14,7 @@ NodeTern was previously called ServerLoom. The new name starts with Windows x64 
 
 > The Windows Beta is unsigned. Start with a non-production server. Remote commands run with the permissions of your SSH account. NodeTern is an independent project and has no affiliation with OpenAI.
 
-**Android 0.1.0-beta.10** supports Android 10+ on arm64 and x86-64. Sign in to ChatGPT in your phone’s browser and return to NodeTern, or use an API key. It runs Codex Core 0.177.4 on the phone, with online inference, scoped server diagnostics and individual approval for SSH commands. You can schedule checks on the phone, follow logs, edit remote text with a backup and use multiple SSH sessions while the PC is off. Windows alert forwarding is optional. See the [Android guide / 安卓试用说明](docs/android-beta.10.md), [desktop feature comparison](docs/roadmap.md) and [build and test instructions](android/README.md).
+**Android 0.1.0-beta.11** supports Android 10+ on arm64 and x86-64. Sign in to ChatGPT in your phone’s browser or use an API key. The assistant can remember your sign-in on this device. Select a server locally by IP prefix and review its disk readings before sharing them with Codex. NodeTern runs Codex Core 0.177.4 on the phone, with online inference and individual approval for SSH commands. You can schedule checks, follow logs, edit remote text with a backup and use multiple SSH sessions while the PC is off. See the [Android guide / 安卓试用说明](docs/android-beta.11.md), [desktop feature comparison](docs/roadmap.md) and [build and test instructions](android/README.md).
 
 ## Windows download
 

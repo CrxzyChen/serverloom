@@ -1,8 +1,8 @@
 # NodeTern 巡燕迭代计划
 
-2026 年 12 月 19 日 · Windows x64 桌面端、Android 与 Linux 采集器
+2026 年 12 月 20 日 · Windows x64 桌面端、Android 与 Linux 采集器
 
-[Android Beta.10 预发布版](android-beta.10.md)改用手机浏览器登录 ChatGPT。授权完成后切回巡燕，助手自动核对账号。[下载 Android Beta.10](https://github.com/CrxzyChen/serverloom/releases/tag/v0.1.0-beta.10)。Windows 继续使用 Beta.9。
+[Android Beta.11 预发布版](android-beta.11.md)支持记住助手登录、按 IP 前缀选择主机、预览磁盘读数、左滑管理主机及补充 SSH 私钥。[下载 Android Beta.11](https://github.com/CrxzyChen/serverloom/releases/tag/v0.1.0-beta.11)。Windows 继续使用 Beta.9。
 
 **[Beta.9 预发布版](beta.9.md)展示服务监控是否按时取得有效读数。** 电脑与手机都支持中断记录、告警处理进度、维护静默、监控历史和批量管理。已开启的 Beta.8 监控保留原设置，普通星标仍需明确授权。[从 GitHub 下载 Beta.9](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.9)。
 
@@ -13,6 +13,10 @@ Windows 可信签名只考虑免费方案。现有 EXE 可评估 [SignPath Found
 安装版覆盖升级、中断恢复、实际更新通道与手机休眠期间的后台巡检仍需在相应环境验证。建议先在非生产环境试用预发布版。
 
 ## 开发进度
+
+### Beta.11 · Android 0.1.0-beta.11 构建 115
+
+[图文指南](android-beta.11.md)介绍如何在本机加密保存登录、断网后重新连接、退出账号。助手可按 IP 前缀在手机上筛选主机，用户确认后再只读检查，预览后自行决定是否发送给模型。服务器列表支持左滑编辑和确认删除。导入时遗漏私钥的连接可单独补齐，保留原有备注和已核验的指纹。
 
 ### Beta.10 · Android 0.1.0-beta.10 构建 111
 

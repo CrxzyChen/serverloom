@@ -14,7 +14,7 @@ NodeTern keeps the Windows application ID `dev.serverloom.desktop`, user profile
 - The desktop and pinned public Codex runtime are updated together. Authentication, SSH credentials, attachments, conversations and task data remain in the application user-data directory.
 - GitHub publication must be completed before real update discovery can succeed. No GitHub access token is shipped in the client.
 
-Android Beta.10 uses the tag `v0.1.0-beta.10` and ships two APKs. The Windows installer checks the newest eligible tag in GitHub’s Atom feed for `beta.yml`. The manifest attached to this Android release keeps the Windows version, tag, filename, size and SHA-512 on [Windows Beta.9](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.9). Portable clients skip the Android release.
+Android Beta.11 uses the tag `v0.1.0-beta.11` and ships two APKs. The Windows installer checks the newest eligible tag in GitHub’s Atom feed for `beta.yml`. The manifest attached to this Android release keeps the Windows version, tag, filename, size and SHA-512 on [Windows Beta.9](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.9). Portable clients skip the Android release.
 
 ## Download and review
 
@@ -22,7 +22,7 @@ Installed builds respect the updater's system and rollout eligibility decision a
 
 The client hashes the downloaded installer and checks its size, then repeats those checks after the queue and backup are prepared. A changed or missing file stops the handoff, releases the scheduler and requires a new check. The next check creates a fresh updater instance so a cached file is revalidated. A new unsaved edit during final preparation also stops the handoff. The caller must confirm again after saving. File integrity and Windows publisher identity are separate checks.
 
-Android uses the same public release index only on request. The APK filename supplies the Android version independently of the desktop tag. See the [Android guide](android-beta.10.md) for channel selection, local file review and manual installation.
+Android uses the same public release index only on request. The APK filename supplies the Android version independently of the desktop tag. See the [Android guide](android-beta.11.md#安装与核对) for channel selection, local file review and manual installation.
 
 ## Task coordination
 
@@ -48,7 +48,7 @@ npm run release:rehearse
 
 The `release-update` directory contains the NSIS installer, `.exe.blockmap`, portable ZIP, channel YAML files and SHA256SUMS. Run the checker on Windows with PowerShell 7.2 or newer and the corresponding `win-unpacked` directory still present. Every required channel must name exactly one installer. Both the modern and legacy metadata must agree with its version, path, size and SHA-512. The checker validates the block map structure and covered length and compares every portable file to the unpacked build by SHA-256. The optional NSIS elevation helper can be absent from the ZIP.
 
-The release workflow builds on a version tag matching `package.json`, then creates a **draft** with all allowlisted assets. Preview tags are marked prerelease. A maintainer reviews artifacts and publishes the draft only after all uploads succeed. `workflow_dispatch` builds downloadable CI artifacts without creating a release. Do not upload unpacked build diagnostics or private test artifacts. Source privacy checks and runtime provenance verification run before packaging.
+The Windows release workflow builds on a version tag matching `package.json`, then creates a **draft** with all allowlisted assets. Android-only tags matching `v0.1.0-beta.*` skip Windows packaging and still trigger CI. Preview tags are marked prerelease. A maintainer reviews artifacts and publishes the draft only after all uploads succeed. `workflow_dispatch` builds downloadable CI artifacts without creating a release. Do not upload unpacked build diagnostics or private test artifacts. Source privacy checks and runtime provenance verification run before packaging.
 
 ### Windows code signing
 
