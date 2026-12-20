@@ -378,8 +378,10 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
     }
 
     fun remove(h: Host) {
+        if (!current(h)) return
         write(inventory.copy(hosts = inventory.hosts.filterNot { it.id == h.id })) {
             navigate(Page.Fleet)
+            notice = "已删除本机连接「${h.name}」"
         }
     }
 

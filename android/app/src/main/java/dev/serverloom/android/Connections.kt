@@ -336,11 +336,7 @@ internal fun EditScreen(vm: LoomModel) {
                 Text("移除本机连接", color = Bad)
             }
     }
-    if (remove)
-        Confirm("移除 ${source.name}？", "将移除本机保存的私钥并关闭该机的会话，远端主机配置保持原样。", "移除", { remove = false }) {
-            remove = false
-            vm.remove(source)
-        }
+    if (remove) RemoveHostDialog(vm, source) { remove = false }
     if (replace)
         Confirm(
             "确认变更 SSH 目标",
@@ -401,6 +397,33 @@ internal fun EditScreen(vm: LoomModel) {
             dismissButton = { TextButton({ probe = null }) { Text("取消") } },
         )
     }
+}
+
+@Composable
+internal fun RemoveHostDialog(vm: LoomModel, host: Host, dismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text("删除「${host.name}」？") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(host.address, color = Ink)
+                Text("将删除本机连接并关闭相关会话。远端服务器和文件不受影响。")
+                if (host.keyBox.isNotEmpty()) Text("本机为此连接保存的私钥也会删除，请先确认有其他登录方式。", color = Warning)
+            }
+        },
+        confirmButton = {
+            TextButton(
+                {
+                    dismiss()
+                    vm.remove(host)
+                },
+                enabled = !vm.writing && vm.current(host),
+            ) {
+                Text("删除本机连接", color = Bad)
+            }
+        },
+        dismissButton = { TextButton(dismiss) { Text("取消") } },
+    )
 }
 
 @Composable

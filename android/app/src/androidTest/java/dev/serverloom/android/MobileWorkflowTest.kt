@@ -316,6 +316,104 @@ class MobileWorkflowTest {
     }
 
     @Test
+    fun swipeHostActions() {
+        Assume.assumeTrue(
+            InstrumentationRegistry.getArguments().getString("loomHostSwipe") == "yes"
+        )
+        check(BuildConfig.DEBUG && Build.MODEL.contains("sdk", ignoreCase = true))
+        ui { vm = ViewModelProvider(compose.activity)[LoomModel::class.java] }
+        waitFor { vm.ready }
+        check(ui { vm.inventory.hosts.isEmpty() })
+        val names = listOf("上海 · 网关", "杭州 · 应用", "成都 · 数据库", "北京 · 备份")
+        val hosts =
+            List(9) { i ->
+                Host(
+                    name = names.getOrElse(i) { "测试节点 ${i + 1}" },
+                    host = "node-${i + 1}.example.invalid",
+                    user = "ops",
+                    group = if (i < 3) "生产组" else "测试组",
+                )
+            }
+        hosts.forEach { host ->
+            ui { vm.saveHost(host, "") }
+            waitFor { !vm.writing && vm.current(host) }
+        }
+        ui { vm.navigate(Page.Fleet) }
+        val first = hosts[0]
+        val second = hosts[1]
+        fun card(h: Host) = compose.onNodeWithText(h.name)
+        fun reveal(h: Host) {
+            card(h).performTouchInput { swipeLeft() }
+            compose.onAllNodesWithText("删除").assertCountEquals(1)
+            compose.onNodeWithText("编辑").assertIsDisplayed().assertIsEnabled()
+        }
+        fun closed() {
+            compose.onNodeWithText("删除").assertDoesNotExist()
+            compose.onNodeWithText("编辑").assertDoesNotExist()
+        }
+
+        closed()
+        card(first).performTouchInput {
+            swipe(center, center.copy(x = center.x - width * .1f), durationMillis = 450)
+        }
+        closed()
+        reveal(first)
+        assertEquals(hosts, ui { vm.inventory.hosts })
+        card(first).performTouchInput { swipeRight() }
+        closed()
+        reveal(first)
+        card(first).performClick()
+        closed()
+        assertEquals(Page.Fleet, ui { vm.page })
+        reveal(first)
+        ui { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        closed()
+        reveal(first)
+        compose.onNodeWithText("测试组", substring = false).performClick()
+        closed()
+        compose.onNodeWithText("全部 ${hosts.size}").performClick()
+
+        reveal(first)
+        reveal(second)
+        snap("hostSwipe")
+        compose.onNodeWithText("编辑").performClick()
+        assertEquals(Page.Edit, ui { vm.page })
+        assertEquals(second, ui { vm.target })
+        ui {
+            vm.back()
+            vm.back()
+        }
+        closed()
+        compose.onNodeWithContentDescription("收藏 ${first.name}").performClick()
+        waitFor { first.binding() in vm.alerts.local.favorites }
+        compose.onNodeWithContentDescription("取消收藏 ${first.name}").assertExists()
+        card(first).performClick()
+        assertEquals(first, ui { vm.target })
+        ui { vm.back() }
+
+        card(second).performTouchInput { longClick() }
+        compose.onNodeWithText("删除").performClick()
+        compose.onNodeWithText("删除「${second.name}」？").assertExists()
+        compose.onNode(hasText(second.address) and hasAnyAncestor(isDialog())).assertExists()
+        snap("hostDelete")
+        compose.onNodeWithText("取消").performClick()
+        assertEquals(hosts, ui { vm.inventory.hosts })
+        closed()
+        reveal(second)
+        compose.onNodeWithText("删除").performClick()
+        compose.onNodeWithText("删除本机连接").performClick()
+        waitFor { !vm.writing && !vm.current(second) }
+        val remaining = hosts.filterNot { it == second }
+        assertEquals(remaining, ui { vm.inventory.hosts })
+        assertEquals(remaining, Inventory.read(vm.vault.load()!!).hosts)
+        closed()
+        reveal(first)
+        card(hosts[2]).performTouchInput { swipeUp() }
+        closed()
+        assertEquals(Page.Fleet, ui { vm.page })
+    }
+
+    @Test
     fun supplementKeyFromOverview() {
         Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("loomKeyRecovery") == "yes")
         check(BuildConfig.DEBUG && Build.MODEL.contains("sdk", ignoreCase = true))

@@ -1,6 +1,7 @@
 package dev.serverloom.android
 
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -194,8 +195,15 @@ internal fun FleetScreen(vm: LoomModel) {
     val actions = remember(book) { book.actions.groupBy { it.ref } }
     var filter by remember(vm.group, vm.search, vm.favoritesOnly) { mutableStateOf(FleetFilter.All) }
     val shown = rows.filter { filter == FleetFilter.All || it.bucket == filter }
+    var expanded by remember(vm.group, vm.search, vm.favoritesOnly, filter, searching) {
+        mutableStateOf<Binding?>(null)
+    }
+    var removing by remember { mutableStateOf<Host?>(null) }
+    removing?.let { host -> RemoveHostDialog(vm, host) { removing = null } }
+    BackHandler(enabled = expanded != null) { expanded = null }
     var chosen by remember { mutableStateOf<Incident?>(null) }
     fun open(e: Incident) {
+        expanded = null
         chosen = e
         if (!e.read && e in vm.alerts.items) vm.alerts.markRead(e.key)
     }
@@ -233,6 +241,10 @@ internal fun FleetScreen(vm: LoomModel) {
             home = true) { follows.noticeBatch = "h-$it" }
     val list = androidx.compose.foundation.lazy.rememberLazyListState()
     LaunchedEffect(vm.group, vm.search, vm.favoritesOnly, filter) { list.scrollToItem(0) }
+    LaunchedEffect(list.isScrollInProgress, showAdd, following, vm.groupRunning, vm.writing) {
+        if (list.isScrollInProgress || showAdd || following || vm.groupRunning || vm.writing)
+            expanded = null
+    }
     LazyColumn(
         Modifier.fillMaxSize(), state = list,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 3.dp, bottom = 16.dp),
@@ -317,13 +329,21 @@ internal fun FleetScreen(vm: LoomModel) {
                 row.bucket == FleetFilter.Review -> Warning
                 else -> Good
             }
-            Column(
-                Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Panel)
-                    .clickable { vm.openOverview(h) }
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+            val revealed = expanded == h.binding()
+            SwipeHostCard(
+                host = h,
+                expanded = revealed,
+                enabled = !vm.writing,
+                onExpand = { expanded = if (it) h.binding() else null },
+                onOpen = { if (expanded != null) expanded = null else vm.openOverview(h) },
+                onEdit = {
+                    expanded = null
+                    vm.navigate(Page.Edit, h)
+                },
+                onDelete = {
+                    expanded = null
+                    removing = h
+                },
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -349,7 +369,7 @@ internal fun FleetScreen(vm: LoomModel) {
                             else -> s?.label(limits, now) ?: "待检查"
                         }, tone,
                     )
-                    IconButton({ vm.alerts.favorite(h) }, enabled = !vm.alerts.syncing && !vm.writing) {
+                    IconButton({ expanded = null; vm.alerts.favorite(h) }, enabled = !vm.alerts.syncing && !vm.writing) {
                         Icon(if (row.favorite) Icons.Outlined.Star else Icons.Outlined.StarOutline,
                             (if (row.favorite) "取消收藏 " else "收藏 ") + h.name,
                             tint = if (row.favorite) Warning else Muted)
@@ -379,7 +399,7 @@ internal fun FleetScreen(vm: LoomModel) {
                         else -> "检查于 ${s.at.moment()} · ${s.detail}"
                     })
                 } else if (s != null) Note(s.detail.ifBlank { s.label(limits, now) + " · " + s.at.moment() })
-                else Note(h.missing ?: "点按查看主机")
+                else Note(h.missing ?: "点按查看主机 · 左滑更多")
                 for (issue in row.cases) {
                     val e = issue.event
                     val history = actions[issue.ref].orEmpty()
