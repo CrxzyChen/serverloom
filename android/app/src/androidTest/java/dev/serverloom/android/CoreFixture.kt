@@ -15,10 +15,12 @@ internal class CoreFixture(val respond: (Int, JSONObject) -> JSONObject) : Close
     private val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
     val bodies = CopyOnWriteArrayList<String>()
     val errors = CopyOnWriteArrayList<Throwable>()
+    @Volatile var workspaceOnline = true
     private val done = AtomicBoolean(false)
     val config =
         """
         model_provider = "fixture"
+        chatgpt_base_url = "http://127.0.0.1:${server.localPort}/backend-api"
         [model_providers.fixture]
         name = "Local test"
         base_url = "http://127.0.0.1:${server.localPort}/v1"
@@ -42,6 +44,28 @@ internal class CoreFixture(val respond: (Int, JSONObject) -> JSONObject) : Close
                             header.append(ch.toChar())
                         }
                         val out = socket.getOutputStream()
+                        if (
+                            workspaceOnline &&
+                                (header.startsWith("GET /backend-api/wham/accounts/check ") ||
+                                    header.startsWith("GET /api/codex/accounts/check "))
+                        ) {
+                            val account =
+                                obj(
+                                    "id" to "test-workspace",
+                                    "workspace_backend_origin" to "https://chatgpt.com",
+                                    "account_routing_override" to "NO_CONSTRAINT",
+                                )
+                            val body =
+                                obj("accounts" to JSONArray().put(account)).toString().toByteArray()
+                            out.write(
+                                ("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +
+                                        "Content-Length: ${body.size}\r\nConnection: close\r\n\r\n")
+                                    .toByteArray()
+                            )
+                            out.write(body)
+                            out.flush()
+                            return@use
+                        }
                         if (!header.startsWith("POST /v1/responses ")) {
                             out.write(
                                 "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"

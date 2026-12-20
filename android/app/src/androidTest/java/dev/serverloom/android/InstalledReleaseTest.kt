@@ -412,6 +412,8 @@ class InstalledReleaseTest {
                     "deny",
                     "lan",
                     "assistant",
+                    "loginSave",
+                    "loginRead",
                     "translated",
                     "draftSave",
                     "draftRead",
@@ -576,9 +578,34 @@ class InstalledReleaseTest {
                 find("SSH 终端")
                 return
             }
+            if (mode == "loginSave" || mode == "loginRead") {
+                // Only the isolated offline emulator with this test's seeded SSH identity.
+                val network = instrumentation.targetContext
+                    .getSystemService(android.net.ConnectivityManager::class.java)
+                check(network.activeNetwork == null)
+                find(name)
+                tap("助手")
+                if (mode == "loginSave") {
+                    find("Core ${BuildConfig.CODEX_VERSION} · 已就绪")
+                    find("在此设备记住登录")
+                    tap("使用 API Key")
+                    fill("OpenAI API Key", "offline-fixture-" + newId())
+                    tap("载入密钥")
+                }
+                find("Core ${BuildConfig.CODEX_VERSION} · 已登录")
+                tap("账号和额度")
+                find("已登录 · 本机已保存")
+                find("OpenAI API Key")
+                if (mode == "loginRead") {
+                    tap("退出账号")
+                    find("重新连接")
+                }
+                return
+            }
             if (mode == "assistant") {
                 tap("助手")
                 find("Core ${BuildConfig.CODEX_VERSION} · 已就绪")
+                find("在此设备记住登录")
                 find("使用 ChatGPT 登录")
                 tap("使用 API Key")
                 find("OpenAI API Key")

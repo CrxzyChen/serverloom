@@ -85,8 +85,7 @@ internal class Vault(private val context: Context, private val store: String) {
     fun openIdentity(host: Host) = crypt(host.keyBox.un64(), "ssh/${host.id}", false)
 
     fun load(): JSONObject? {
-        if (!exists) return null
-        val plain = crypt(file.readFully(), "records", false)
+        val plain = loadBytes() ?: return null
         return try {
             JSONObject(String(plain, Charsets.UTF_8))
         } finally {
@@ -96,12 +95,17 @@ internal class Vault(private val context: Context, private val store: String) {
 
     fun save(value: JSONObject) {
         val data = value.toString().toByteArray()
-        val wrapped =
-            try {
-                crypt(data, "records", true)
-            } finally {
-                data.fill(0)
-            }
+        try {
+            saveBytes(data)
+        } finally {
+            data.fill(0)
+        }
+    }
+
+    fun loadBytes(): ByteArray? = if (exists) crypt(file.readFully(), "records", false) else null
+
+    fun saveBytes(data: ByteArray) {
+        val wrapped = crypt(data, "records", true)
         val out = file.startWrite()
         try {
             out.write(wrapped)
@@ -111,6 +115,11 @@ internal class Vault(private val context: Context, private val store: String) {
             throw e
         }
         check(file.readFully().contentEquals(wrapped)) { "存储未完成，请检查剩余空间" }
+    }
+
+    fun forget() {
+        file.delete()
+        check(!exists) { "未能清除本机登录，请重试" }
     }
 
     fun attachKey(host: Host, raw: ByteArray, passphrase: String): Host {

@@ -27,6 +27,7 @@ internal class CodexRuntime
 private constructor(
     val workspace: File,
     private val child: Process,
+    val savedLogin: SavedLogin?,
 ) : Closeable {
     private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeLock = Mutex()
@@ -104,6 +105,7 @@ private constructor(
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
         runCatching { child.destroyForcibly() }
+        savedLogin?.closed()
         waiting.values.forEach { it.completeExceptionally(IllegalStateException("Codex 连接中断")) }
         events.close()
         io.cancel()
@@ -138,7 +140,6 @@ private constructor(
     companion object {
         private val defaults =
             """
-            cli_auth_credentials_store = "ephemeral"
             web_search = "disabled"
             check_for_update_on_startup = false
             approval_policy = "never"
@@ -160,7 +161,11 @@ private constructor(
 
         // The release variant supplies no custom provider. Instrumentation may
         // inject a loopback provider in its separate test application sandbox.
-        suspend fun open(context: Context, debugConfig: String = ""): CodexRuntime {
+        suspend fun open(
+            context: Context,
+            debugConfig: String = "",
+            savedLogin: SavedLogin? = null,
+        ): CodexRuntime {
             var launched: CodexRuntime? = null
             try {
                 val runtime =
@@ -170,7 +175,7 @@ private constructor(
                         val binary = File(libs, "libcodex.so")
                         check(binary.canExecute()) { "未找到可执行的内置 Codex，请核对安装包与架构" }
                         val home =
-                            File(
+                            savedLogin?.home ?: File(
                                 context.noBackupFilesDir,
                                 if (debugConfig.isEmpty()) "codex" else "codex-test",
                             )
@@ -209,13 +214,15 @@ private constructor(
                             put("RUST_LOG", "off")
                         }
                         val catalog = restrictedCatalog(builder, home)
+                        val mode = if (savedLogin == null) "ephemeral" else "file"
                         File(home, "config.toml")
                             .writeText(
                                 "model_catalog_json = '${catalog.absolutePath}'\n" +
+                                    "cli_auth_credentials_store = '$mode'\n" +
                                     defaults.replace("[history]", debugConfig + "\n[history]") +
                                     "\n"
                             )
-                        CodexRuntime(workspace, builder.start()).also { launched = it }
+                        CodexRuntime(workspace, builder.start(), savedLogin).also { launched = it }
                     }
                 runtime.handshake()
                 return runtime
@@ -341,6 +348,8 @@ internal fun coreFailure(error: JSONObject?): String {
             "登录已失效或密钥不可用，请重新登录"
         "429" in reason || "usagelimit" in reason || "quota" in reason -> "请求过多或额度已用完，请稍后重试"
         "403" in reason || "forbidden" in reason -> "服务拒绝访问，请检查账号权限与网络"
+        "workspace routing" in reason || "workspace_routing" in reason ->
+            "暂时无法核对 ChatGPT 工作区，请检查网络后重试"
         "login server" in reason || "callback" in reason -> "无法启动网页登录，请稍后重试"
         "contextwindow" in reason -> "对话已达上下文上限，请新建对话"
         "network" in reason ||

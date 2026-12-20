@@ -117,7 +117,7 @@ internal fun SettingsScreen(vm: LoomModel) {
                 "NodeTern 巡燕 · Android ${BuildConfig.VERSION_NAME} · 构建 ${BuildConfig.VERSION_CODE} · 协议 1\n终端通过 SSH 账户操作远端。关闭会话不保证终止已提交的命令。"
             )
             Note(
-                "内置 Codex Core ${BuildConfig.CODEX_VERSION} · Termux Android 构建。模型需要联网，登录只在内存中保留。锁屏或后台停留 1 分钟会结束助手会话。"
+                "内置 Codex Core ${BuildConfig.CODEX_VERSION} · Termux Android 构建。模型需要联网。锁屏或在后台停留 1 分钟会结束当前会话。如已勾选「在此设备记住登录」，解锁后打开助手会自动恢复账号。"
             )
             Note("仅对话模式无法调用服务器工具。绑定服务器后，巡检可发送脱敏读数。SSH 命令和文件读取需逐次审批。")
             TextButton({ vm.navigate(Page.Assistant) }) { Text("打开 Codex 助手") }

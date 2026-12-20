@@ -53,6 +53,7 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
         vault.exists ||
             Vault(app, "notifications").exists ||
             Vault(app, "assistant").exists ||
+            Vault(app, LOGIN_VAULT).exists ||
             Vault(app, FILE_DRAFTS).exists ||
             Vault(app, JOURNAL).exists ||
             Vault(app, "patrol").exists ||
@@ -171,6 +172,7 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
                 inventory = data
                 statuses.putAll(cached)
                 ready = true
+                if (page == Page.Assistant) assistant.open()
                 services.follows.load()
                 alerts.refresh()
                 withContext(Dispatchers.IO) {
@@ -226,7 +228,7 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
         isForeground = true
         background?.cancel()
         if (ready && !locked) {
-            if (assistant.connected && (page == Page.Assistant || assistant.login != null)) assistant.open()
+            if (page == Page.Assistant || assistant.login != null) assistant.open()
             alerts.refresh()
         }
     }
@@ -282,6 +284,9 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
         if (next in listOf(Page.Fleet, Page.Events, Page.Sessions, Page.Settings, Page.Assistant))
             targetId = null
         page = next
+        // A lock and rapid return can occur in the same Compose frame. In that case
+        // the old screen never leaves composition and a launch effect would not rerun.
+        if (next == Page.Assistant) assistant.open()
         if (next == Page.Updates) updates.restore()
         if (next == Page.Events || next == Page.Patrol) alerts.refresh()
     }

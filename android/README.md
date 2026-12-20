@@ -1,8 +1,8 @@
 # NodeTern 巡燕 · Android 工程
 
-桌面启动名称由系统语言决定。中文显示「巡燕」，其他语言显示「NodeTern」。构建 114 沿用 `dev.serverloom.android` 及原签名库。修改图标请在仓库根目录执行 `npm run brand:render`，参见[图标规范](../docs/brand.md)。
+桌面启动名称由系统语言决定。中文显示「巡燕」，其他语言显示「NodeTern」。构建 115 沿用 `dev.serverloom.android` 及原签名库。修改图标请在仓库根目录执行 `npm run brand:render`，参见[图标规范](../docs/brand.md)。
 
-[Android Beta.11 使用指南](../docs/android-beta.11.md)说明如何从助手按 IP 前缀选主机并检查磁盘、左滑编辑或删除主机，以及如何为已有主机补充 SSH 私钥。导入的主机公钥会传给 SSH 核心，只有与已固定指纹匹配的公钥才能影响协商顺序。主机认证仍要求实际指纹命中已固定列表。
+[Android Beta.11 使用指南](../docs/android-beta.11.md)说明如何记住和清除助手登录、按 IP 前缀选主机并检查磁盘、左滑编辑或删除主机，以及如何为已有主机补充 SSH 私钥。导入的主机公钥会传给 SSH 核心，只有与已固定指纹匹配的公钥才能影响协商顺序。主机认证仍要求实际指纹命中已固定列表。
 
 [Android Beta.10 预发布版指南](../docs/android-beta.10.md)介绍浏览器登录、监控中断、后台诊断、维护静默、批量管理、按主机关注、后台服务监控、异常与恢复通知、变化记录、Docker 与 systemd 服务状态、运维总览、处理备注、只读复查、版本检查、安装包核对、手机直连、AI 诊断、定时巡检、文件编辑和桌面告警配对。[路线图](../docs/roadmap.md)列出与 Windows 版的能力对照，[初版方案](../docs/android.md)保留立项记录。
 
@@ -20,9 +20,13 @@
 
 连接、离线快照、通知、手机计划和助手记录按用途隔离，使用 Keystore、AES-GCM 和 AtomicFile 保存在应用的 noBackup 目录。后台收件箱只读取消息配对。额外启用手机巡检时，Worker 读取已授权的连接并校验版本和指纹。只接受无需交互解锁的身份，连接变化时暂停。SSH 私钥签名时有短暂的进程内明文。
 
-助手启动 APK 原生库目录中的 Codex app-server，通过标准输入输出通信。账号只在 Core 进程中保留，应用单独加密保存对话和操作摘要。每轮使用临时线程，恢复时只重放允许的消息。模型目录必须与锁文件中的原始摘要一致，每次启动重新应用工具限制。内置 Shell、补丁和委托工具均关闭。服务器工具在应用侧根据权限、目标代号和连接版本校验。操作与输出分享分别审批，手机后台计划不接收模型下发的命令。
+助手启动 APK 原生库目录中的 Codex app-server，通过标准输入输出通信。对话和操作摘要独立加密保存。每轮使用临时线程，恢复时只重放允许的消息。模型目录必须与锁文件中的原始摘要一致，每次启动重新应用工具限制。内置 Shell、补丁和委托工具均关闭。服务器工具在应用侧根据权限、目标代号和连接版本校验。操作与输出分享分别审批，手机后台计划不接收模型下发的命令。
 
 ChatGPT 登录通过 [Codex App Server](https://learn.chatgpt.com/docs/app-server) 的 `account/login/start` 发起，类型为 `chatgpt`。应用核对授权页和本机回调地址后，用系统浏览器打开 Core 返回的原始链接。监听回调、校验 OAuth 状态和交换凭据由 Core 处理。收到匹配本次请求的 `account/login/completed` 后，应用在前台解锁状态下通过 `account/read` 确认账号，再刷新模型。链接只保留在内存中。取消、锁屏或 5 分钟超时会结束等待。
+
+构建 115 默认勾选「在此设备记住登录」，适用于 ChatGPT 和 API Key。偏好只存布尔值。关闭时使用 [Codex 的内存凭据模式](https://developers.openai.com/codex/auth/)，不会保存本次凭据。开启时 `SavedLogin.kt` 在账号确认后将 Core 的凭据文档作为字节串，用独立的 [Android Keystore](https://developer.android.com/privacy-and-security/keystore) 密钥和 AES-GCM 加密，原子写入 `noBackupFilesDir/assistant-login.vault`。解锁后进入助手才恢复。后台巡检、导出和对话历史都不会读取该凭据。
+
+Core 自行处理网页登录和令牌刷新。`file` 模式会在应用私有的 `noBackupFilesDir/codex-session` 中短暂使用明文 `auth.json`。浏览器回调完成后若仍在后台，客户端先将待确认的文档转到内存。启动、账号操作和对话期间按需还原，结束时加密写回变化并移除工作副本。异常终止可能留下副本，下次应用启动时丢弃，恢复只信任加密存档。锁屏和后台超时继续结束普通会话及审批。断网恢复失败时保留密文，允许重试或确认后清除。主动退出先清除本机登录，再请求 Core 退出。
 
 终端仅允许加载包内的 HTML、JS 和 CSS。构建时从锁定的 npm 依赖生成兼容 Android 10 的 xterm 资产。WebView 通过指定来源的 WebMessagePort 传递输入、选区、尺寸和写入确认。页面完成握手后才建立 SSH，重建页面只回放输出缓冲区。文件管理器不请求全盘访问权限。
 
@@ -72,8 +76,8 @@ $work = node scripts/build-space.mjs plan android
 $work = node scripts/build-space.mjs plan android
 & ./scripts/build-android.ps1 -WorkDir $work -Sign
 $cert = '196dfedc447d2b6c3749683e9b3ff096242f1cfb0bcf7f5eaa21ebabe9c5f0ac'
-& ./scripts/check-android.ps1 -Apk "$work/packages/NodeTern-Android-0.1.0-beta.11.apk" -ExpectedCertificate $cert -ExpectedVersion 0.1.0-beta.11 -ExpectedVersionCode 114 -RequireCertBasename
-& ./scripts/check-android.ps1 -Apk "$work/packages/NodeTern-Android-0.1.0-beta.11-arm64.apk" -ExpectedCertificate $cert -ExpectedVersion 0.1.0-beta.11 -ExpectedVersionCode 114 -RequireCertBasename -Arm64Only
+& ./scripts/check-android.ps1 -Apk "$work/packages/NodeTern-Android-0.1.0-beta.11.apk" -ExpectedCertificate $cert -ExpectedVersion 0.1.0-beta.11 -ExpectedVersionCode 115 -RequireCertBasename
+& ./scripts/check-android.ps1 -Apk "$work/packages/NodeTern-Android-0.1.0-beta.11-arm64.apk" -ExpectedCertificate $cert -ExpectedVersion 0.1.0-beta.11 -ExpectedVersionCode 115 -RequireCertBasename -Arm64Only
 & ./scripts/package-android.ps1 -Packages "$work/packages" -OutputDirectory "$work/delivery" -ExpectedCertificate $cert
 ```
 
@@ -156,7 +160,30 @@ $runner = 'dev.serverloom.android.debug.test/androidx.test.runner.AndroidJUnitRu
 
 4. 分组检查每次输出末尾的 `OK` 和实际执行的用例。仪器测试需显式开关，漏掉参数时可能跳过。Core 测试使用真实原生进程、回环模型服务和虚构的测试凭据。`assistant` 验证成品的 Core 版本和登录入口。`direct` 通过系统选择器打开刚生成的测试包，检查签名版真实入口。`resume` 仅用于同一合成台账与同一模拟服务的后续回归。升级测试用独立空模拟器，先安装同签名 Beta.8，运行 `seed` 生成本地测试身份，再用 `adb install -r` 覆盖安装并运行 `upgrade`。
 
-构建 114 的 `AssistantWorkflowTest` 还验证从「仅对话」按 IPv4 前缀筛选、无匹配时保留原问题、多台匹配时手选、未安装采集器提示、本机分区预览、新对话绑定和历史查询。测试使用 `127.` 前缀和回环 SSH 样本。核对预览期间模型请求数不变，发送后只提供所选主机代号和脱敏指标。单独运行签名版构建 113 的 `seed` 后覆盖到 114，可用 `upgrade` 验证原测试身份。
+验证构建 115 的登录恢复时，只在专用空白模拟器运行以下调试测试。先验证锁屏、实际等待一次后台超时、关闭记住登录、凭据轮换、异常中断与清除确认。后四步使用合成的 ChatGPT 账号文档和回环工作区服务，在每步之间结束调试进程。依次验证保存、模拟工作区不可用、恢复并主动退出、再次启动仍为已退出。无需真实账号或外网。每步确认测试输出为成功后再继续。
+
+```powershell
+$login = 'dev.serverloom.android.SavedLoginTest'
+$methods = @('rememberAcrossLockAndForgetOnLogout', 'optOutDoesNotSurviveLock', 'failedAndStaleOperationsCannotResurrectCredentials', 'unavailableLoginNeedsConfirmationToForget', 'backgroundExpiryKeepsOnlySavedLogin')
+$cases = ($methods | ForEach-Object { "$login#$_" }) -join ','
+& $adb -s $serial shell am instrument -w -e class $cases -e loomLoginWait yes $runner
+foreach ($phase in 'save','offline','restore','signedOut') {
+    & $adb -s $serial shell am force-stop dev.serverloom.android.debug
+    & $adb -s $serial shell am instrument -w -e class "$login#restartManagedAccount" -e loomLoginPhase $phase $runner
+}
+```
+
+构建 114 的 `AssistantWorkflowTest` 还验证从「仅对话」按 IPv4 前缀筛选、无匹配时保留原问题、多台匹配时手选、未安装采集器提示、本机分区预览、新对话绑定和历史查询。测试使用 `127.` 前缀和回环 SSH 样本。核对预览期间模型请求数不变，发送后只提供所选主机代号和脱敏指标。单独运行签名版构建 114 的 `seed` 后覆盖到 115，可用 `upgrade` 验证原测试身份。
+
+在通过上述 `seed` 和 `upgrade` 的专用模拟器上断开所有外部网络，运行以下签名版测试。只在 `QA-loopback` 身份存在时填入随机生成的无效测试字符串。通过界面检查本地登录的保存和清除，不向服务发送推理请求。
+
+```powershell
+foreach ($step in 'loginSave','loginRead','assistant') {
+    & $adb -s $serial shell am force-stop dev.serverloom.android
+    & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease $step $runner
+}
+```
+
 验证主机左滑时，请在不含任何连接的专用模拟器上安装上述调试版和测试 APK，单独执行下列用例。测试使用虚构主机，不需要 SSH 样本。它检查短滑回弹、左右滑动、长按、返回键、筛选、收藏、编辑目标、取消与确认删除、台账落盘和纵向滚动。
 
 ```powershell

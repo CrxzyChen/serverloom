@@ -54,6 +54,7 @@ internal fun Context.needsUniversalPackage(): Boolean =
 class LoomApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        SavedLogin.discardAbandoned(this)
         getSystemService(NotificationManager::class.java)
             .createNotificationChannel(
                 NotificationChannel(

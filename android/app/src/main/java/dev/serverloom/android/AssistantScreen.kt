@@ -7,6 +7,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -18,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -36,6 +38,7 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
     var account by remember { mutableStateOf(false) }
     var inspect by remember(chat.id) { mutableStateOf(false) }
     var confirmNew by remember { mutableStateOf(false) }
+    var confirmForget by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf<String?>(null) }
     var attachment by remember(chat.id) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -65,7 +68,6 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
                 }
             }
         }
-    LaunchedEffect(ai) { ai.open() }
     LaunchedEffect(ai.connected) { if (!ai.connected) account = false }
     val context = LocalContext.current
     val login = ai.login
@@ -177,11 +179,16 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
                 item {
                     EmptyState(
                         Icons.Outlined.Memory,
-                        "手机上的 Codex Core",
-                        "由内置核心处理会话和审批，模型推理需要联网。使用助手时无需启动电脑。",
+                        if (ai.loginRecovery) "暂未恢复登录" else "手机上的 Codex Core",
+                        if (ai.loginRecovery) "本机仍保留加密登录。请检查网络后重新连接，或清除本机登录再换用其他账号。"
+                        else "由内置核心处理会话和审批，模型推理需要联网。使用助手时无需启动电脑。",
                     ) {
                         if (ai.busy) Note(ai.phase, Accent)
-                        else Button({ ai.open() }) { Text("重新连接") }
+                        else {
+                            Button({ ai.open() }) { Text("重新连接") }
+                            if (ai.loginRecovery)
+                                TextButton({ confirmForget = true }) { Text("清除本机登录", color = Bad) }
+                        }
                     }
                 }
             } else if (ai.account == null) {
@@ -282,6 +289,11 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
             ai.newChat()
             confirmNew = false
         }
+    if (confirmForget && ai.loginRecovery)
+        Confirm("清除本机登录？", "下次使用需要重新登录。对话和服务器连接会保留。", "确认清除", { confirmForget = false }) {
+            confirmForget = false
+            ai.forgetLogin()
+        }
     ai.pending?.let { approval -> key(approval) { ApprovalSheet(ai, approval) } }
 }
 
@@ -376,7 +388,7 @@ private fun AccountPanel(vm: LoomModel) {
     PanelBox {
         when {
             current != null -> {
-                Label("已登录", Good)
+                Label(if (ai.rememberLogin) "已登录 · 本机已保存" else "已登录 · 仅本次", Good)
                 Section(current)
                 if (ai.quota.isNotBlank()) Note(ai.quota, Accent)
                 if (current.startsWith("ChatGPT"))
@@ -404,7 +416,22 @@ private fun AccountPanel(vm: LoomModel) {
                 var secret by remember { mutableStateOf("") }
                 Symbol(Icons.Outlined.AutoAwesome)
                 Section("登录 Codex")
-                Note("使用浏览器登录 ChatGPT，或使用按 API 账户计费的密钥。")
+                Note("用浏览器登录 ChatGPT，或输入单独计费的 API Key。")
+                Row(
+                    Modifier.fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .toggleable(
+                            value = ai.rememberLogin,
+                            enabled = !ai.busy,
+                            role = Role.Checkbox,
+                            onValueChange = ai::remember,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Checkbox(ai.rememberLogin, null, enabled = !ai.busy)
+                    Spacer(Modifier.width(10.dp))
+                    Text("在此设备记住登录")
+                }
                 Button(
                     {
                         secret = ""
@@ -445,6 +472,10 @@ private fun AccountPanel(vm: LoomModel) {
             }
         }
         HorizontalDivider(color = Hair)
-        Note("登录仅保留在内存中。锁屏会取消登录。除等待网页授权外，应用进入后台 1 分钟后会结束会话。对话历史在本机加密保存。")
+        Note(
+            if (ai.rememberLogin)
+                "登录凭据在本机加密保存。解锁后打开助手会自动恢复账号。退出账号会清除本机登录，保留对话历史。"
+            else "仅本次登录。锁屏或进入后台 1 分钟后需重新登录。等待网页授权时可切到浏览器。"
+        )
     }
 }

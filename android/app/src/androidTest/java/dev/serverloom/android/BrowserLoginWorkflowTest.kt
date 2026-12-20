@@ -140,7 +140,9 @@ class BrowserLoginWorkflowTest {
             assertEquals("OpenAI API Key", ai.account)
             ai.draft = "test only"
             assertTrue(ai.canSend)
+            ai.logout()
         }
+        waitFor { !ai.busy && !ai.connected }
     }
 
     @Test fun aCompletionAloneCannotCreateAnAccount() = withBrowser { browser ->
