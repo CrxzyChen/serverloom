@@ -186,6 +186,8 @@ internal fun diagnostic(status: Status, limits: List<Metric>, now: Long, patrol:
     appendLine("检查时间  " + status.at.moment(true))
     appendLine("采样时间  " + status.sample.moment(true))
     appendLine("状态  " + status.label(safe, now))
+    if (status.state == "fault" && status.detail == "磁盘余量不足，采集已暂停")
+        appendLine("采集器报告磁盘余量不足，已暂停采样。不能据此推算使用率或目录占用。")
     if (status.expired(now)) appendLine("以下是旧读数，不能代表当前状态。")
     appendLine()
     safe.forEach { m ->

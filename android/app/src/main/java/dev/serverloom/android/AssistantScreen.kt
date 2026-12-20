@@ -34,6 +34,7 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
     var settings by remember { mutableStateOf(false) }
     var history by remember { mutableStateOf(false) }
     var account by remember { mutableStateOf(false) }
+    var inspect by remember(chat.id) { mutableStateOf(false) }
     var confirmNew by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf<String?>(null) }
     var attachment by remember(chat.id) { mutableStateOf<String?>(null) }
@@ -96,6 +97,8 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
         }
     }
     if (ai.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    val showEditor = ai.connected && ai.account != null
+    val isolated = chat.targets.access == Access.Isolated
     if (ai.connected) {
         Row(
             Modifier.fillMaxWidth()
@@ -132,12 +135,18 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (isolated && showEditor) {
+                FilledTonalButton(
+                    { inspect = true },
+                    enabled = idle,
+                    contentPadding = PaddingValues(horizontal = 12.dp),
+                ) { Text("选主机巡检") }
+            }
             Icon(Icons.Outlined.Tune, "模型与目标", tint = Muted, modifier = Modifier.size(21.dp))
         }
     }
 
     val list = rememberLazyListState()
-    val showEditor = ai.connected && ai.account != null
     val visibleItems = chat.turns.size * 2 + (if (ai.streaming) 2 else 0)
     LaunchedEffect(chat.id, visibleItems) {
         // Schedule positioning for the next layout. Forcing a synchronous
@@ -246,7 +255,10 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
                 }
             else
                 FilledIconButton(
-                    ai::send,
+                    {
+                        if (isolated && inspectionAddress(ai.draft) != null) inspect = true
+                        else ai.send()
+                    },
                     Modifier.size(50.dp),
                     enabled = ai.canSend && !ai.needsReset,
                 ) {
@@ -256,6 +268,7 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
     }
     attachment?.let { DraftReview(vm, it, "本机 UTF-8 文本", chat.id) { attachment = null } }
     if (settings) AssistantSettings(vm) { settings = false }
+    if (inspect && showEditor && isolated) InspectionPicker(vm) { inspect = false }
     if (history) AssistantHistory(vm) { history = false }
     if (account)
         AssistantSheet("账号和额度", { account = false }) {
@@ -292,7 +305,7 @@ private fun WelcomeChat(vm: LoomModel, open: () -> Unit) {
         )
         Note(
             when (mode) {
-                Access.Isolated -> "只发送输入及当前对话的历史。可以先在服务器详情中预览脱敏摘要，再带到这里分析。"
+                Access.Isolated -> "当前只发送对话内容。点「选主机巡检」可按名称或 IP 前缀查找服务器，先在手机上查看最新读数。"
                 Access.Monitor -> "模型可按代号读取所选主机的脱敏状态和历史指标。查询会建立 SSH 连接，不开放命令与文件工具。"
                 Access.Confirm -> "模型可读取脱敏指标。命令和文件请求需逐次批准，执行后另行审阅是否分享输出。"
             },

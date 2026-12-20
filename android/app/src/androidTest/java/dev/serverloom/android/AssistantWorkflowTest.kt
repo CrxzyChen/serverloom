@@ -58,8 +58,7 @@ class AssistantWorkflowTest {
         }
     }
 
-    @Test
-    fun inspectApproveWithholdResumeAndCancel() {
+    private fun loadFixture(): Host {
         Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("loomFixture") == "yes")
         check(BuildConfig.DEBUG && Build.MODEL.contains("sdk", true))
         main { vm = ViewModelProvider(compose.activity)[LoomModel::class.java] }
@@ -75,6 +74,161 @@ class AssistantWorkflowTest {
         }
         val host = vm.inventory.hosts.first { it.user == "demo" }
         check(host.host == "127.0.0.1" && host.port == 34227)
+        return host
+    }
+
+    @Test
+    fun selectPreviewAndInspectWithoutSharingTheInventory() {
+        val host = loadFixture()
+        val missing = vm.inventory.hosts.first { it.user == "missing" }
+        val limited = vm.inventory.hosts.first { it.user == "limited" }
+        val prompt = "IP 地址以 `127.` 开头的那台服务器"
+        val check = "只读检查并预览"
+        val field = "搜索名称、地址或分组"
+        fun preview() {
+            compose.onNodeWithText(check).performClick()
+            compose.waitUntil(15_000L) {
+                compose.onAllNodesWithText("本机巡检结果").fetchSemanticsNodes().isNotEmpty()
+            }
+        }
+        CoreFixture { n, _ ->
+            when (n) {
+                1 -> CoreFixture.message(n, "仅对话没有检查主机。")
+                2 ->
+                    CoreFixture.call(
+                        n,
+                        "servers_monitor_query",
+                        obj("id" to "S1", "op" to "history", "metric" to "disk", "hours" to 6),
+                    )
+                3 -> CoreFixture.message(n, "已核对 S1 的磁盘趋势。")
+                else -> CoreFixture.message(n, "仅对话")
+            }
+        }
+            .use { fixture ->
+                main { ai.open(fixture.config) }
+                waitFor("core") { !ai.busy && ai.connected && ai.account != null }
+                main {
+                    vm.navigate(Page.Assistant)
+                    ai.newChat()
+                    ai.draft = "磁盘空间不足，请帮我查一下。old-note"
+                    ai.send()
+                }
+                waitFor("first exchange") { !ai.streaming && ai.chat.turns.size == 1 }
+                val old = ai.chat
+                val calls = ai.book.audit.size
+                assertEquals(Access.Isolated, old.targets.access)
+                main { ai.draft = "查 IP 以 80. 开头的那台服务器" }
+                compose.onNodeWithContentDescription("发送给 Codex").performClick()
+                compose.onNodeWithText("没有匹配的主机", substring = true).assertExists()
+                compose.onNodeWithText(check).assertIsNotEnabled()
+                compose.onNodeWithContentDescription("关闭").performClick()
+                assertTrue("80." in ai.draft)
+                main { ai.draft = prompt }
+                compose.onNodeWithContentDescription("发送给 Codex").performClick()
+                compose.onNodeWithText(field).assertTextContains("127.")
+                compose.onNodeWithText(check).assertIsNotEnabled()
+                compose.onNodeWithText(host.name).performClick()
+                compose.onNodeWithText(check).assertIsEnabled()
+                snap("inspection-picker")
+                compose.onNodeWithText(field).performTextReplacement(missing.name)
+                compose.onNodeWithText(check).assertIsNotEnabled()
+                assertEquals(calls, ai.book.audit.size)
+                assertEquals(1, fixture.bodies.size)
+                compose.onNodeWithText(missing.address).performClick()
+                preview()
+                compose.onNodeWithText("未安装采集器", substring = true).assertExists()
+                compose.onNodeWithText("重新选择主机").performClick()
+                compose.onNodeWithText(field).performTextReplacement(limited.name)
+                compose.onNodeWithText(limited.address).performClick()
+                preview()
+                compose.onNodeWithText("磁盘余量不足，采集已暂停").assertExists()
+                compose.onNodeWithText("采集器报告磁盘余量不足", substring = true).assertExists()
+                compose.onNodeWithText("94%", substring = true).assertDoesNotExist()
+                snap("inspection-paused")
+                compose.onNodeWithContentDescription("关闭").performClick()
+                assertEquals(old, ai.chat)
+                assertEquals(prompt, ai.draft)
+                compose.onNodeWithText("选主机巡检").performClick()
+                compose.onNodeWithText(host.name).performClick()
+                preview()
+                compose.onNodeWithText("/data").assertExists()
+                compose.onNodeWithText("46%").assertExists()
+                compose.onNodeWithText("94%").assertExists()
+                snap("inspection-preview")
+                assertEquals(1, fixture.bodies.size)
+                assertEquals(old, ai.chat)
+                compose.onNodeWithText("带到新对话").performClick()
+                assertNotEquals(old.id, ai.chat.id)
+                assertTrue(ai.chat.turns.isEmpty())
+                assertTrue(old in ai.book.history)
+                assertEquals(CoreScope(listOf(host.binding()), Access.Monitor), ai.chat.targets)
+                main {
+                    ai.choose(CoreScope(listOf(missing.binding()), Access.Monitor), ai.chat.options)
+                    assertEquals(listOf(host.binding()), ai.chat.targets.targets)
+                    ai.choose(ai.chat.targets.copy(access = Access.Confirm), ai.chat.options)
+                    assertEquals(Access.Confirm, ai.chat.targets.access)
+                    ai.choose(ai.chat.targets.copy(access = Access.Monitor), ai.chat.options)
+                }
+                assertTrue("94%" in ai.draft && "S1" in ai.draft && "6 小时" in ai.draft)
+                // /data is a fixture mount, but also the root of Android application paths
+                // in Core's own instructions. Verify the exact text prepared by the app.
+                assertFalse("127." in ai.draft || "old-note" in ai.draft || "/data" in ai.draft)
+                assertEquals(1, fixture.bodies.size)
+                compose.onNodeWithContentDescription("发送给 Codex").performClick()
+                waitFor("history") { !ai.streaming && ai.chat.turns.isNotEmpty() }
+                assertEquals(3, fixture.bodies.size)
+                assertTrue("94%" in fixture.bodies[1] && "分段均值" in fixture.bodies[2])
+                fixture.bodies.drop(1).forEachIndexed { request, body ->
+                    listOf(
+                            "old-note",
+                            "127.0.0.1",
+                            host.keyBox,
+                            host.name,
+                            host.pins.first(),
+                            "servers_exec",
+                            "servers_file_read",
+                            "servers_files_list",
+                        )
+                        .forEachIndexed { field, privateValue ->
+                            assertFalse(
+                                "request $request contained private field $field",
+                                privateValue in body,
+                            )
+                        }
+                }
+                assertEquals(host.binding(), ai.book.audit.first().target)
+                main {
+                    ai.restore(old)
+                    ai.draft = prompt
+                }
+                compose.onNodeWithContentDescription("发送给 Codex").performClick()
+                compose.onNodeWithText("仅发送原文，不查主机").performClick()
+                waitFor("plain chat") { !ai.streaming && ai.chat.turns.size == 2 }
+                assertEquals(Access.Isolated, ai.chat.targets.access)
+                assertEquals(prompt, ai.chat.turns.last().prompt)
+                assertEquals(4, fixture.bodies.size)
+                assertTrue(fixture.errors.isEmpty())
+                compose.onNodeWithText("选主机巡检").performClick()
+                compose.onNodeWithText(field).assertTextContains("127.")
+                compose.onNodeWithContentDescription("关闭").performClick()
+                val rejected = listOf(
+                    host.copy(revision = newId()),
+                    host.copy(keyBox = ""),
+                    host.copy(encrypted = true),
+                )
+                main {
+                    for (invalid in rejected) {
+                        assertFalse(ai.useInspection(ai.chat, invalid, "S1"))
+                    }
+                    assertEquals(Access.Isolated, ai.chat.targets.access)
+                }
+                main { vm.lock() }
+            }
+    }
+
+    @Test
+    fun inspectApproveWithholdResumeAndCancel() {
+        val host = loadFixture()
         val question = "查询 S1 的磁盘占用和内存趋势，再核实运行时间。"
         val answer = "### 磁盘占用超限\nS1 的使用率已达到 **94%**。建议先核实近期写入量，再检查日志轮转策略。\n\n```sh\ndf -h /\n```"
         CoreFixture { n, _ ->

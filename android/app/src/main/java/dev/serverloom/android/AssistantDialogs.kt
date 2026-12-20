@@ -67,10 +67,8 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
     val catalog = ai.catalog
     val selected = catalog?.models?.firstOrNull { it.id == model.model }
     val pinned = chat.turns.isNotEmpty()
-    val hosts =
-        vm.inventory.hosts.filter {
-            filter.isBlank() || it.name.contains(filter, true) || it.group.contains(filter, true)
-        }
+    val fixedTargets = pinned || ai.hasInspectionDraft
+    val hosts = vm.inventory.hosts.assistantMatches(filter)
     AssistantSheet("模型与目标", close) {
         LazyColumn(
             Modifier.weight(1f, fill = false),
@@ -125,6 +123,7 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
                 HorizontalDivider(Modifier.padding(vertical = 10.dp), color = Hair)
                 Section("授权范围")
                 if (pinned) Note("已有消息。若需更换主机或权限，请新建对话。", Warning)
+                if (ai.hasInspectionDraft) Note("S1 对应刚检查的主机。如需更换主机，请新建对话。")
                 Row(
                     Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -137,7 +136,7 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
                                 if (mode == Access.Isolated) picked = emptyList()
                             },
                             { Text(mode.title) },
-                            enabled = !pinned,
+                            enabled = !pinned && !(ai.hasInspectionDraft && mode == Access.Isolated),
                         )
                     }
                 }
@@ -155,22 +154,23 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
                     if (vm.inventory.hosts.isEmpty()) Note("台账为空，请先从服务器页添加或导入连接。", Warning)
                     else {
                         Section("选择主机  ${picked.size} / 8")
-                        if (vm.inventory.hosts.size > 5 && !pinned)
+                        if (!fixedTargets)
                             OutlinedTextField(
                                 filter,
                                 { filter = it.take(80) },
                                 Modifier.fillMaxWidth(),
                                 singleLine = true,
-                                label = { Text("搜索名称或分组") },
+                                label = { Text("搜索名称、地址或分组") },
                             )
+                        if (hosts.isEmpty()) Note("没有匹配的主机，请核对地址或修改搜索条件。")
                     }
                 }
-                items(hosts.filter { !pinned || it.binding() in picked }, key = { it.id }) { h ->
+                items(hosts.filter { !fixedTargets || it.binding() in picked }, key = { it.id }) { h ->
                     val bound = h.binding()
                     val index = picked.indexOf(bound)
                     val available = vm.available(h)
                     val canChange =
-                        !pinned && (index >= 0 || (picked.size < 8 && h.missing == null))
+                        !fixedTargets && (index >= 0 || (picked.size < 8 && h.missing == null))
                     val toggle = {
                         if (index >= 0) picked = picked - bound else picked = picked + bound
                     }
@@ -190,7 +190,8 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
-                            Note(h.missing ?: h.address)
+                            Note(h.address)
+                            h.missing?.let { Note(it, Warning) }
                         }
                         if (h.missing == null && !available)
                             TextButton({ vm.requireAuth(h) {} }) { Text("解锁") }

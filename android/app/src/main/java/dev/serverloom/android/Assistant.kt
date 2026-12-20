@@ -15,6 +15,7 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
     private var operation: Job? = null
     private var watcher: Job? = null
     private var loginTimer: Job? = null
+    private var previewJob: Job? = null
     private var running: Job? = null
     private var round: AssistantTurn? = null
     private var restored = false
@@ -51,6 +52,8 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         private set
 
     var draft by mutableStateOf("")
+    var hasInspectionDraft by mutableStateOf(false)
+        private set
     var message by mutableStateOf("")
     var quota by mutableStateOf("")
         private set
@@ -313,6 +316,7 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         }
 
     private fun clearChat() {
+        hasInspectionDraft = false
         chat = Discussion(options = chat.options)
         draft = ""
         reply = ""
@@ -355,6 +359,10 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
 
     fun choose(target: CoreScope, options: CoreOptions) {
         if (busy || streaming || (chat.turns.isNotEmpty() && target != chat.targets)) return
+        if (hasInspectionDraft && target.targets != chat.targets.targets) {
+            message = "巡检草稿中的 S1 已绑定主机，请新建对话后更换"
+            return
+        }
         if (target.targets.any { it.find(vm.inventory.hosts) == null }) {
             message = "目标已变化，请重新选择"
             return
@@ -362,6 +370,40 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         chat = chat.copy(targets = target, options = catalog?.checked(options) ?: options)
         initialized = true
         message = ""
+    }
+
+    private fun canInspect(source: Discussion, host: Host) =
+        !busy && !streaming && connected && account != null && restored &&
+            vm.interactive && vm.page == Page.Assistant && !vm.writing && chat == source &&
+            source.targets.access == Access.Isolated && vm.current(host) && vm.available(host)
+
+    // A manual request from the local picker. The isolated thread never gets tools,
+    // a list of hosts, or any inspection output.
+    suspend fun previewInspection(source: Discussion, host: Host): Status {
+        check(previewJob == null && canInspect(source, host)) { "连接或对话已变化，请重新选择" }
+        val job = currentCoroutineContext().job
+        previewJob = job
+        try {
+            save { it.log(Decision.of(host, "手动巡检", "请求本机预览", "status")) }
+            job.ensureActive()
+            check(canInspect(source, host)) { "连接或对话已变化，请重新选择" }
+            val result = vm.readStatus(host)
+            job.ensureActive()
+            check(canInspect(source, host)) { "连接或对话已变化，请重新选择" }
+            return result
+        } finally {
+            if (previewJob === job) previewJob = null
+        }
+    }
+
+    fun useInspection(source: Discussion, host: Host, text: String): Boolean {
+        if (previewJob != null || !canInspect(source, host) || text.length !in 1..12000)
+            return false
+        clearChat()
+        chat = chat.copy(targets = CoreScope(listOf(host.binding()), Access.Monitor))
+        draft = text
+        hasInspectionDraft = true
+        return true
     }
 
     fun restore(item: Discussion) {
@@ -482,6 +524,7 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
                 if (current()) {
                     val next = target.append(text, result)
                     chat = next
+                    hasInspectionDraft = false
                     reply = ""
                     prompt = ""
                     try {
@@ -512,6 +555,7 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
     }
 
     fun stop() {
+        previewJob?.cancel()
         if (!streaming) return
         running?.cancel()
         pending?.response?.cancel()
@@ -529,6 +573,8 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
 
     fun lock(keepBrowserLogin: Boolean = false) {
         generation++
+        previewJob?.cancel()
+        previewJob = null
         running?.cancel()
         pending?.response?.cancel()
         pending = null

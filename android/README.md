@@ -1,8 +1,8 @@
 # NodeTern 巡燕 · Android 工程
 
-桌面启动名称由系统语言决定。中文显示「巡燕」，其他语言显示「NodeTern」。构建 113 沿用 `dev.serverloom.android` 及原签名库。修改图标请在仓库根目录执行 `npm run brand:render`，参见[图标规范](../docs/brand.md)。
+桌面启动名称由系统语言决定。中文显示「巡燕」，其他语言显示「NodeTern」。构建 114 沿用 `dev.serverloom.android` 及原签名库。修改图标请在仓库根目录执行 `npm run brand:render`，参见[图标规范](../docs/brand.md)。
 
-[Android Beta.11 连接指南](../docs/android-beta.11.md)说明如何左滑编辑或删除主机，以及如何为已有主机补充 SSH 私钥。导入的主机公钥会传给 SSH 核心，只有与已固定指纹匹配的公钥才能影响协商顺序。主机认证仍要求实际指纹命中已固定列表。
+[Android Beta.11 使用指南](../docs/android-beta.11.md)说明如何从助手按 IP 前缀选主机并检查磁盘、左滑编辑或删除主机，以及如何为已有主机补充 SSH 私钥。导入的主机公钥会传给 SSH 核心，只有与已固定指纹匹配的公钥才能影响协商顺序。主机认证仍要求实际指纹命中已固定列表。
 
 [Android Beta.10 预发布版指南](../docs/android-beta.10.md)介绍浏览器登录、监控中断、后台诊断、维护静默、批量管理、按主机关注、后台服务监控、异常与恢复通知、变化记录、Docker 与 systemd 服务状态、运维总览、处理备注、只读复查、版本检查、安装包核对、手机直连、AI 诊断、定时巡检、文件编辑和桌面告警配对。[路线图](../docs/roadmap.md)列出与 Windows 版的能力对照，[初版方案](../docs/android.md)保留立项记录。
 
@@ -72,8 +72,8 @@ $work = node scripts/build-space.mjs plan android
 $work = node scripts/build-space.mjs plan android
 & ./scripts/build-android.ps1 -WorkDir $work -Sign
 $cert = '196dfedc447d2b6c3749683e9b3ff096242f1cfb0bcf7f5eaa21ebabe9c5f0ac'
-& ./scripts/check-android.ps1 -Apk "$work/packages/NodeTern-Android-0.1.0-beta.11.apk" -ExpectedCertificate $cert -ExpectedVersion 0.1.0-beta.11 -ExpectedVersionCode 113 -RequireCertBasename
-& ./scripts/check-android.ps1 -Apk "$work/packages/NodeTern-Android-0.1.0-beta.11-arm64.apk" -ExpectedCertificate $cert -ExpectedVersion 0.1.0-beta.11 -ExpectedVersionCode 113 -RequireCertBasename -Arm64Only
+& ./scripts/check-android.ps1 -Apk "$work/packages/NodeTern-Android-0.1.0-beta.11.apk" -ExpectedCertificate $cert -ExpectedVersion 0.1.0-beta.11 -ExpectedVersionCode 114 -RequireCertBasename
+& ./scripts/check-android.ps1 -Apk "$work/packages/NodeTern-Android-0.1.0-beta.11-arm64.apk" -ExpectedCertificate $cert -ExpectedVersion 0.1.0-beta.11 -ExpectedVersionCode 114 -RequireCertBasename -Arm64Only
 & ./scripts/package-android.ps1 -Packages "$work/packages" -OutputDirectory "$work/delivery" -ExpectedCertificate $cert
 ```
 
@@ -155,6 +155,8 @@ $runner = 'dev.serverloom.android.debug.test/androidx.test.runner.AndroidJUnitRu
 ```
 
 4. 分组检查每次输出末尾的 `OK` 和实际执行的用例。仪器测试需显式开关，漏掉参数时可能跳过。Core 测试使用真实原生进程、回环模型服务和虚构的测试凭据。`assistant` 验证成品的 Core 版本和登录入口。`direct` 通过系统选择器打开刚生成的测试包，检查签名版真实入口。`resume` 仅用于同一合成台账与同一模拟服务的后续回归。升级测试用独立空模拟器，先安装同签名 Beta.8，运行 `seed` 生成本地测试身份，再用 `adb install -r` 覆盖安装并运行 `upgrade`。
+
+构建 114 的 `AssistantWorkflowTest` 还验证从「仅对话」按 IPv4 前缀筛选、无匹配时保留原问题、多台匹配时手选、未安装采集器提示、本机分区预览、新对话绑定和历史查询。测试使用 `127.` 前缀和回环 SSH 样本。核对预览期间模型请求数不变，发送后只提供所选主机代号和脱敏指标。单独运行签名版构建 113 的 `seed` 后覆盖到 114，可用 `upgrade` 验证原测试身份。
 验证主机左滑时，请在不含任何连接的专用模拟器上安装上述调试版和测试 APK，单独执行下列用例。测试使用虚构主机，不需要 SSH 样本。它检查短滑回弹、左右滑动、长按、返回键、筛选、收藏、编辑目标、取消与确认删除、台账落盘和纵向滚动。
 
 ```powershell
