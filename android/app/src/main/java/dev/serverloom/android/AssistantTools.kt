@@ -1,6 +1,6 @@
 package dev.serverloom.android
 
-import dev.cmr.sdk.Goal
+import dev.cmr.sdk.RuntimeStatus
 import dev.cmr.sdk.Workspace
 import dev.cmr.sdk.Workspace.Arg
 import dev.cmr.sdk.Workspace.Capability
@@ -11,11 +11,12 @@ internal enum class ConsentKind { Execute, Read, Share }
 
 // A display object tied to exactly one CMR review, never saved in history.
 internal class Consent(
-    val goal: String,
-    val review: Goal.Review,
+    val approval: RuntimeStatus.Approval,
     val action: HostAction,
     val target: Host,
 ) {
+    val goal get() = approval.goalId
+    val review get() = approval.review
     val kind = when {
         review.step == Workspace.Step.DISCLOSE -> ConsentKind.Share
         action.command -> ConsentKind.Execute

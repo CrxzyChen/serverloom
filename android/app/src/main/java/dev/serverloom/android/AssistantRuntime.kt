@@ -5,7 +5,10 @@ import dev.cmr.sdk.Account
 import dev.cmr.sdk.Cmr
 import dev.cmr.sdk.CmrException
 import dev.cmr.sdk.Connection
-import dev.cmr.sdk.Goal
+import dev.cmr.sdk.Diagnostic
+import dev.cmr.sdk.GoalSession
+import dev.cmr.sdk.ModelConnections
+import dev.cmr.sdk.RuntimeStatus
 import dev.cmr.sdk.Workspace
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -13,10 +16,24 @@ import kotlinx.coroutines.channels.Channel
 // An in-memory handle for the screen. Only the application owner holds the SDK attempt.
 internal class BrowserSignIn
 
+internal enum class ProbeKind(val label: String, val kind: Diagnostic.Kind) {
+    Text("文本", Diagnostic.Kind.TEXT),
+    Stream("流式输出", Diagnostic.Kind.STREAM),
+    Tools("工具", Diagnostic.Kind.TOOLS),
+    Image("图片", Diagnostic.Kind.IMAGE),
+}
+
+internal class ModelCheck(val category: ProbeKind, val request: Diagnostic.Request) {
+    val summary = "${request.model} · ${category.label} · 最多 ${request.limit.tokens} tokens，${request.limit.millis / 1000} 秒"
+}
+
 internal data class AssistantIdentity(
     val type: Account.Type,
     val actor: String?,
     val models: List<String>,
+    val selected: String,
+    val destination: String?,
+    val saved: List<SavedService>,
 ) {
     val label get() = when (type) {
         Account.Type.CHATGPT -> "ChatGPT"
@@ -27,6 +44,11 @@ internal data class AssistantIdentity(
 }
 
 internal fun assistantError(code: String) = when (code) {
+    "CLEARTEXT_BLOCKED" -> "此安装包未放行该私网 IP 的明文连接。请使用 HTTPS 或配置可信地址。"
+    "LOCAL_NETWORK_PERMISSION" -> "需要在系统设置中允许巡燕访问本地网络。"
+    "PROFILE_CHANGED" -> "地址或密钥已变化，请重新核对接收方和模型。"
+    "REQUIRED_CONTEXT" -> "已授权的必需资料无法完整装入，本次请求未发送。"
+    "MODEL_LIST_REQUIRED" -> "模型目录已过期，请刷新后重新选择。"
     "AUTH", "ACCOUNT_CHANGED" -> "账号已失效或发生变化，请重新登录。"
     "LOGIN_TIMEOUT", "LOGIN_STALE" -> "网页登录已过期，请重新登录。"
     "LOGIN_CANCELLED", "LOGIN_DENIED" -> "网页登录已取消或未获授权。"
@@ -45,103 +67,187 @@ internal fun assistantError(code: String) = when (code) {
 internal fun Exception.assistantMessage() =
     if (this is CmrException) assistantError(code) else present()
 
-/**
- * Application-owned CMR instance. Opens, account changes and shutdown run in order, even
- * when the screen's scope has already been cancelled. No Activity, URLs or keys are retained.
- */
-internal class AssistantRuntime(private val app: Context) {
+// Native review only. Neither a custom key nor a browser link belongs in saved UI state.
+internal class SavedService(val profile: ModelConnections.Profile) {
+    val url: String = checkNotNull(profile.baseUrl)
+    val model: String get() = profile.model
+    val needsKey: Boolean get() = profile.requiresApiKey
+}
+
+internal class ServiceReview(address: String, secret: String, val saved: SavedService?) {
+    val key = secret.ifEmpty { null }
+    val endpoint = Connection.responses(address.trim(), key)
+    val url: String = checkNotNull(endpoint.baseUrl())
+    val cleartext = endpoint.cleartext()
+    val local = endpoint.needsLanPermission()
+    init {
+        require(saved == null || (saved.url == url && saved.needsKey == endpoint.hasApiKey()))
+    }
+}
+
+/** Only the application owner can connect, change identity, or launch registered goals. */
+internal class AssistantRuntime(app: Context) {
     private val queue = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private val connections = ModelConnections(app)
     @Volatile private var engine: Cmr? = null
+    private var destination: String? = null
     private class PendingLogin(val attempt: Account.Attempt, val token: BrowserSignIn = BrowserSignIn())
     @Volatile private var browser: PendingLogin? = null
 
     private suspend fun <T> session(block: (Cmr) -> T) =
         queue.async { block(checkNotNull(engine) { "请重新连接助手" }) }.await()
 
-    private fun identity(cmr: Cmr): AssistantIdentity {
-        val account = cmr.account()
-        val type = account.type()
-        if (type == Account.Type.NONE) return AssistantIdentity(type, null, emptyList())
-        val models = runCatching { account.models().toList() }.getOrDefault(emptyList())
-        return AssistantIdentity(type, account.principal(), models)
-    }
+    private fun identity(state: ModelConnections.State): AssistantIdentity = AssistantIdentity(
+        state.type, state.principal.ifBlank { null }, state.models, state.model, destination,
+        connections.saved().filter { it.baseUrl != null }.map(::SavedService),
+    )
 
-    suspend fun open(connection: Connection, visible: () -> Boolean): AssistantIdentity = queue.async {
-        val cmr = engine ?: Cmr.open(app, connection).also { engine = it }
-        cmr.foreground(visible())
-        identity(cmr)
+    suspend fun open(
+        connection: Connection,
+        visible: () -> Boolean,
+        service: ServiceReview? = null,
+    ): AssistantIdentity = queue.async {
+        if (service != null) {
+            check(visible() && connection === service.endpoint)
+            check(engine?.status()?.active.isNullOrEmpty())
+            closeCurrent()
+        }
+        if (engine == null) {
+            val saved = service?.saved
+            if (saved == null) connections.connect(connection, true)
+            else connections.restore(saved.profile, service.key, true)
+            engine = connections.runtime()
+            destination = connection.baseUrl()
+        }
+        checkNotNull(engine).foreground(visible())
+        val state = connections.state()
+        // A directory outage must never block manual SSH inspection or pick a replacement model.
+        identity(if (state.catalogCurrent || state.type == Account.Type.NONE) state
+            else runCatching { connections.refresh(false) }.getOrDefault(state))
     }.await()
 
     fun foreground(visible: Boolean) {
         queue.launch { runCatching { engine?.foreground(visible) } }
     }
 
-    suspend fun refresh() = session { cmr ->
-        cmr.account().refresh(true)
-        identity(cmr)
+    suspend fun refresh() = session {
+        val owner = connections.state().principal
+        try {
+            identity(connections.refresh(destination == null))
+        } catch (failure: Exception) {
+            val state = connections.state()
+            if (failure is CancellationException || owner.isBlank() || owner != state.principal ||
+                (failure as? CmrException)?.code in setOf("AUTH", "ACCOUNT_CHANGED")) throw failure
+            // Preserve local drafts and manual inspection on a directory outage. No stale send.
+            identity(state).copy(models = emptyList(), selected = "")
+        }
+    }
+    suspend fun select(model: String) = session { identity(connections.choose(model)) }
+    suspend fun rememberService() = session {
+        check(destination != null)
+        connections.remember()
+        identity(connections.state())
     }
 
-    suspend fun useApiKey(key: String) = session { cmr ->
-        cmr.account().useApiKey(key)
-        identity(cmr)
+    suspend fun forget(service: SavedService) = session {
+        connections.forget(service.profile)
+        identity(connections.state())
     }
 
-    suspend fun beginLogin() = session { cmr ->
-        PendingLogin(cmr.account().browser()).also { browser = it }.token
+    // Login can finish successfully before the directory request fails (for example offline).
+    private fun authenticated(run: () -> ModelConnections.State): ModelConnections.State =
+        try {
+            run()
+        } catch (failure: Exception) {
+            val state = connections.state()
+            if (state.type == Account.Type.NONE || state.signingIn) throw failure
+            state
+        }
+
+    suspend fun useApiKey(key: String) = session { identity(authenticated { connections.useApiKey(key) }) }
+
+    suspend fun review(kind: ProbeKind) = session {
+        val state = connections.state()
+        check(state.ready)
+        ModelCheck(kind, it.prepareDiagnostic(state.model, kind.kind))
+    }
+
+    suspend fun probe(check: ModelCheck, approved: Boolean): String {
+        val cmr = session { it }
+        val result = withContext(Dispatchers.IO) { cmr.diagnose(check.request, approved) }
+        return when (result.status) {
+            Diagnostic.Status.PASSED -> "本次合成样例通过 · ${check.category.label} · ${result.tokens} tokens"
+            Diagnostic.Status.INCONCLUSIVE -> "本次样例未通过，能力仍未知。请核对服务和模型。"
+            else -> "已取消能力检查。"
+        }
+    }
+    suspend fun beginLogin() = session {
+        PendingLogin(connections.browser()).also { browser = it }.token
     }
 
     private fun pending(token: BrowserSignIn) = checkNotNull(browser?.takeIf { it.token === token })
-
     fun takeLink(token: BrowserSignIn): String = pending(token).attempt.takeLink().toASCIIString()
 
     suspend fun awaitLogin(token: BrowserSignIn) {
         val active = pending(token)
-        withContext(Dispatchers.IO) { active.attempt.await() }
+        withContext(Dispatchers.IO) { authenticated { connections.complete(active.attempt) } }
         session {
             check(browser === active)
             browser = null
         }
     }
 
-    suspend fun logout() = session { cmr ->
+    suspend fun logout() = session {
         try {
-            if (cmr.account().type() != Account.Type.CUSTOM) cmr.account().logout()
+            connections.logout()
         } finally {
             closeCurrent()
         }
     }
 
     private fun closeCurrent() {
-        val instance = engine
         engine = null
-        val pending = browser
+        destination = null
         browser = null
-        try {
-            pending?.attempt?.cancel()
-        } finally {
-            instance?.close()
-        }
+        connections.close()
     }
 
     fun close() {
         queue.launch { runCatching { closeCurrent() } }
     }
 
-    suspend fun submit(space: Workspace, model: String, text: String, previous: String?): String {
+    suspend fun startRegistered(
+        space: Workspace,
+        model: String,
+        text: String,
+        previous: String?,
+        register: (String) -> Unit,
+    ): String {
         val started = queue.async {
             val cmr = checkNotNull(engine)
-            check(cmr.account().principal() == space.scope.account)
-            val id = if (previous == null) cmr.submit(space, model, text)
+            val state = connections.state()
+            check(state.principal == space.scope.account)
+            check(state.ready && state.model == model) { "请刷新模型目录并重新选择模型" }
+            val id = if (previous == null) cmr.createGoal(space, model, text)
             else {
                 check(cmr.snapshot(previous).model == model) { "请新建对话后更换模型" }
-                cmr.follow(previous, space, text, false).also { runCatching { cmr.detach(previous) } }
+                cmr.createFollowUp(previous, space, text, false)
             }
+            try {
+                register(id)
+                cmr.start(id, space)
+            } catch (e: Exception) {
+                runCatching { cmr.stop(id) }
+                runCatching { cmr.detach(id) }
+                throw e
+            }
+            if (previous != null) runCatching { cmr.detach(previous) }
             cmr to id
         }
         try {
             return started.await().second
         } catch (e: CancellationException) {
-            // A lock may land between native submission and delivery of the ID to the screen.
+            // Locking can race the handoff to the screen. The grant has already been revoked.
             queue.launch {
                 val (cmr, id) = runCatching { started.await() }.getOrNull() ?: return@launch
                 runCatching { cmr.invalidate(id) }
@@ -151,31 +257,37 @@ internal class AssistantRuntime(private val app: Context) {
         }
     }
 
-    // Observers only signal a new sequence. Read the authoritative snapshot outside the
-    // CMR callback, so synchronous callbacks never wait on UI or re-enter the engine.
-    suspend fun observe(id: String, update: (Goal) -> Boolean) = withContext(Dispatchers.IO) {
-        val cmr = checkNotNull(engine)
-        val signal = Channel<Unit>(Channel.CONFLATED)
-        val first = cmr.snapshot(id)
-        val subscription = cmr.observe(id, first.sequence) { signal.trySend(Unit) }
-        try {
-            var snapshot = first
-            while (isActive && withContext(Dispatchers.Main.immediate) { update(snapshot) }) {
-                signal.receive()
-                snapshot = cmr.snapshot(id)
+    // Consume authoritative snapshots. A conflated UI update cannot authorize a stale review.
+    suspend fun watch(id: String, update: (GoalSession.Update, RuntimeStatus.Approval?) -> Boolean) =
+        withContext(Dispatchers.IO) {
+            val cmr = checkNotNull(engine)
+            val channel = Channel<GoalSession.Update>(Channel.CONFLATED)
+            val watch = cmr.watch(id, 0) { channel.trySend(it) }
+            try {
+                for (batch in channel) {
+                    val approval = if (batch.goal.review == null) null else
+                        cmr.status().approvals.firstOrNull()?.takeIf {
+                            it.goalId == id && it.review === batch.goal.review
+                        }
+                    if (!withContext(Dispatchers.Main.immediate) { update(batch, approval) }) break
+                }
+            } finally {
+                watch.close()
+                channel.close()
+                if (!isActive) runCatching { cmr.detach(id) }
             }
-        } finally {
-            subscription.close()
-            signal.close()
-            if (!isActive) runCatching { cmr.detach(id) }
         }
-    }
 
-    suspend fun answer(item: Consent, allow: Boolean) = session { cmr ->
-        cmr.answer(item.goal, item.review.ticket, allow)
-    }
+    suspend fun answer(item: Consent, allow: Boolean) = session { it.answer(item.approval, allow) }
 
-    suspend fun resume(id: String, space: Workspace) = session { it.resume(id, space, false) }
+    suspend fun resume(id: String, space: Workspace) = session { cmr ->
+        val plan = cmr.recover(id, space)
+        check(plan.action == Cmr.Recovery.Action.ASK_TO_RESUME)
+        val snapshot = connections.state()
+        val state = if (snapshot.catalogCurrent) snapshot else connections.refresh(false)
+        check(state.ready && state.model == plan.goal.model)
+        cmr.resume(id, space, false)
+    }
 
     fun stop(id: String, revoke: Boolean = false) {
         queue.launch {
@@ -189,35 +301,25 @@ internal class AssistantRuntime(private val app: Context) {
         queue.launch { runCatching { engine?.detach(id) } }
     }
 
-    /** This fresh scope can only attest the one user-checked receipt. It has no tools. */
+    /** The reader can attest one checked receipt. It has no SSH workspace or execution tools. */
     suspend fun inspect(note: OperationNote, visible: () -> Boolean) = session { cmr ->
         check(note.needsInspection)
-        val executed = note.executed
-        val principal = cmr.account().principal()
-        // A new login is a different CMR principal. It must never reattach an old goal.
-        if (stableDigest(principal) == note.actor && visible()) {
-            val scope = Workspace.Scope(principal, note.resource, newId(), newId())
-            val reader = object : Workspace.Host {
-                override fun current() = scope.takeIf { visible() }
-                override fun authorize(call: Workspace.Call, step: Workspace.Step, value: String) =
-                    Workspace.Permission.DENY
-                override fun perform(call: Workspace.Call) = Workspace.Receipt.rejected()
-                override fun allowInspection(operationId: String) =
-                    operationId == note.operation && visible()
-                override fun lookup(operationId: String): Workspace.Receipt {
-                    check(allowInspection(operationId))
-                    return if (executed) Workspace.Receipt.confirmed(note.target.revision, "Verified locally")
-                    else Workspace.Receipt.rejected()
-                }
+        val principal = connections.state().principal
+        if (principal.isBlank() || stableDigest(principal) != note.actor || !visible()) return@session false
+        val reader = object : Cmr.ReceiptReader {
+            override fun allowed(operationId: String) = operationId == note.operation && visible() &&
+                engine === cmr && connections.state().principal == principal
+            override fun lookup(operationId: String): Workspace.Receipt {
+                check(allowed(operationId))
+                return if (note.executed) Workspace.Receipt.confirmed(note.target.revision, "Verified locally")
+                else Workspace.Receipt.rejected()
             }
-            val readOnly = Workspace(reader, "只核对本机已有回执。", Workspace.Policy.FOREGROUND,
-                Workspace.Limit.standard(), setOf(Workspace.Capability.READ))
-            try {
-                cmr.inspectReceipts(note.goal, readOnly)
-                true
-            } finally {
-                runCatching { cmr.detach(note.goal) }
-            }
-        } else false
+        }
+        try {
+            cmr.inspectReceipts(note.goal, principal, note.resource, reader)
+            true
+        } finally {
+            runCatching { cmr.detach(note.goal) }
+        }
     }
 }

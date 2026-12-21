@@ -120,6 +120,21 @@ internal fun List<OperationNote>.record(next: OperationNote): List<OperationNote
 /** One serialized read-modify-write for every local decision, across all screens and accounts. */
 internal class OperationJournal(context: Context) {
     private val store = Vault(context.applicationContext, OPERATION_VAULT)
+    private val registrations = Vault(context.applicationContext, "diagnostic-goals")
+
+    // A registration can correlate a receipt with a conversation, never restore authority.
+    fun begin(
+        id: String, discussion: String, request: String, account: String, resource: String,
+        revision: String, grantDigest: String, calls: Int, characters: Int, tokens: Int, millis: Long,
+    ) = synchronized(gate) {
+        val recent = registrations.load()?.getJSONArray("goals")?.mapObjects { it }.orEmpty()
+        check(recent.none { it.getString("id") == id || it.getString("request") == request })
+        val item = obj("id" to id, "discussion" to discussion, "request" to request,
+            "account" to account, "resource" to resource, "revision" to revision,
+            "grantDigest" to grantDigest, "at" to nowSeconds(), "calls" to calls,
+            "characters" to characters, "tokens" to tokens, "millis" to millis)
+        registrations.save(obj("goals" to JSONArray(listOf(item) + recent.take(199))))
+    }
 
     private fun read(): List<OperationNote> {
         val book = store.load() ?: return emptyList()

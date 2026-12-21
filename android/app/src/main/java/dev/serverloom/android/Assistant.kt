@@ -41,6 +41,12 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         private set
     var catalog by mutableStateOf(emptyList<String>())
         private set
+    var destination by mutableStateOf<String?>(null)
+        private set
+    var services by mutableStateOf(emptyList<SavedService>())
+        private set
+    var selectedModel by mutableStateOf("")
+        private set
     var account by mutableStateOf<String?>(null)
         private set
     var rememberLogin by mutableStateOf(prefs.getBoolean("remember", false))
@@ -67,6 +73,10 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
     var hasInspectionDraft by mutableStateOf(false)
         private set
     var message by mutableStateOf("")
+    var checkRequest by mutableStateOf<ModelCheck?>(null)
+        private set
+    var progress by mutableStateOf("")
+        private set
     var tokens by mutableLongStateOf(0)
         private set
     var busy by mutableStateOf(false)
@@ -75,7 +85,7 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         private set
     val canSend get() =
         !busy && !streaming && connected && restored && account != null &&
-            chat.options.model in catalog && draft.isNotBlank()
+            selectedModel == chat.options.model && selectedModel in catalog && draft.isNotBlank()
     val needsReset get() = chat.targets.targets.any { it.find(vm.inventory.hosts) == null }
     private fun visible() = vm.interactive && vm.page == Page.Assistant
 
@@ -114,15 +124,62 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         actor = info.actor
         connected = true
         catalog = info.models
+        destination = info.destination
+        services = info.saved
+        selectedModel = info.selected
         loginRecovery = false
         if (info.actor != null) {
             when {
                 catalog.isEmpty() -> message = "模型列表暂不可用，请在账号面板刷新。"
-                chat.options.model.isBlank() ->
-                    chat = chat.copy(options = chat.options.copy(model = catalog.first()))
-                chat.options.model !in catalog -> message = "此前的模型已不可用，请在「模型与目标」中重新选择。"
+                selectedModel.isNotEmpty() ->
+                    chat = chat.copy(options = chat.options.copy(model = selectedModel))
+                else -> message = "请在「模型与目标」中确认本次使用的模型。"
             }
         }
+    }
+
+    fun connect(service: ServiceReview) {
+        if (!visible() || busy || streaming || login != null || (account != null && draft.isNotBlank())) {
+            message = "请先处理当前草稿或任务再切换接收方。"
+            return
+        }
+        action("读取自建服务模型目录") {
+            val unsent = draft
+            clearChat()
+            draft = unsent
+            try {
+                val info = runtime.open(service.endpoint, ::visible, service)
+                identity(info)
+            } catch (failure: Exception) {
+                disconnect()
+                throw failure
+            }
+        }
+    }
+
+    fun reviewModel(kind: ProbeKind) = action("准备能力检查") {
+        if (visible() && selectedModel.isNotEmpty()) {
+            val review = runtime.review(kind)
+            if (visible()) checkRequest = review
+        }
+    }
+
+    fun testModel(item: ModelCheck, agree: Boolean) {
+        if (checkRequest !== item || !visible() || busy || streaming) return
+        checkRequest = null
+        action("检查模型能力") { message = runtime.probe(item, agree) }
+    }
+
+    fun saveService() = action("保存自建服务") {
+        check(visible() && destination != null && selectedModel.isNotEmpty())
+        identity(runtime.rememberService())
+        message = "已保存地址和模型。自建密钥仅在当前进程中使用。"
+    }
+
+    fun forgetService(service: SavedService) = action("移除接收方") {
+        check(visible() && service in services)
+        identity(runtime.forget(service))
+        message = "已移除这条连接配置。"
     }
 
     fun open(connection: Connection = Connection.openAI(rememberLogin)) {
@@ -170,6 +227,9 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         actor = null
         account = null
         catalog = emptyList()
+        destination = null
+        services = emptyList()
+        selectedModel = ""
         runtime.close()
     }
 
@@ -295,6 +355,7 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         reply = ""
         prompt = ""
         tokens = 0
+        progress = ""
         message = ""
         initialized = true
     }
@@ -345,9 +406,17 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
             return
         }
         if (chat.options != options || target != chat.targets) releaseConversation()
-        chat = chat.copy(targets = target, options = options)
-        initialized = true
-        message = ""
+        if (selectedModel != options.model) {
+            action("确认本次模型") {
+                identity(runtime.select(options.model))
+                chat = chat.copy(targets = target, options = options)
+                initialized = true
+            }
+        } else {
+            chat = chat.copy(targets = target, options = options)
+            initialized = true
+            message = ""
+        }
     }
 
     private fun canInspect(source: Discussion, host: Host) =
@@ -515,6 +584,7 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         reply = ""
         prompt = text
         streaming = true
+        progress = ""
         phase = "准备诊断目标"
         val earlier = previous
         running = scope.launch {
@@ -537,26 +607,50 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
                 )
                 workspace = tools
                 val space = tools.workspace()
-                id = runtime.submit(space, target.options.model, text, earlier)
+                val request = newId()
+                id = runtime.startRegistered(space, target.options.model, text, earlier) { goalId ->
+                    tools.register(goalId, target.id, request, space)
+                }
                 activeId = id
                 previous = null
                 var last: Goal? = null
-                runtime.observe(id) { goal ->
+                runtime.watch(id) { update, approval ->
+                    val goal = update.goal
+                    if (goal.rootId == null || authorization.current() == null) {
+                        pending = null
+                        error("本轮授权已失效")
+                    }
+                    if (update.reset) pending = null
                     last = goal
                     tokens = goal.tokens.toLong()
+                    val report = goal.context
+                    val verified = goal.operations.count { it.status == Goal.Operation.Status.CONFIRMED }
+                    progress = buildList {
+                        if (report != null) {
+                            add("输入估算 ${report.estimatedTokens} tokens")
+                            if (report.entries.isNotEmpty()) {
+                                val included = report.entries.count { it.status == dev.cmr.sdk.ContextReport.Status.INCLUDED }
+                                val excerpts = report.entries.count { it.status == dev.cmr.sdk.ContextReport.Status.EXCERPTED }
+                                add("资料完整 $included · 摘录 $excerpts · 跳过 ${report.entries.size - included - excerpts}")
+                            }
+                            if (report.historyTrimmed) add("历史已裁剪")
+                        }
+                        if (goal.calls > 0) add("已核实 $verified · 待核对 ${goal.pending}")
+                    }.joinToString(" · ")
                     reply = goal.answer
-                    val question = goal.review
                     pending = when {
-                        question == null -> null
-                        pending?.review?.ticket == question.ticket -> pending
-                        else -> tools.consent(goal.id, question)
+                        approval == null -> null
+                        pending?.review === approval.review -> pending
+                        else -> tools.consent(approval)
                     }
                     paused = goal.state == Goal.State.PAUSED
                     phase = when (goal.state) {
                         Goal.State.AWAITING_APPROVAL ->
                             if (pending?.kind == ConsentKind.Share) "等待回传决定" else "等待本机批准"
                         Goal.State.PAUSED -> assistantError(goal.reason)
-                        else -> "诊断中 · ${goal.calls} 次工具请求 · ${goal.tokens} tokens"
+                        else -> "诊断中 · ${goal.calls} 次工具请求 · ${goal.tokens} tokens" +
+                            if (goal.budget.lowCalls || goal.budget.lowTime || goal.budget.lowTokens)
+                                " · 余额较低" else ""
                     }
                     !goal.state.terminal() && goal.state != Goal.State.UNCERTAIN
                 }
@@ -649,6 +743,7 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
     }
 
     fun leave() {
+        checkRequest = null
         stop(true)
         releaseConversation()
         runtime.foreground(false)

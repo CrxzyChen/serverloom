@@ -32,7 +32,7 @@ const adapters = new Set([owner, tools, rootApp + 'Assistant.kt', rootApp + 'Ass
 const disallowed = [
   /(?:\bProcessBuilder\s*\(|getRuntime\s*\(\s*\)\s*\.exec\s*\(|\bapp-server\b)/,
   /(?:account\/(?:login|logout|read)|thread\/(?:start|resume)|turn\/start|item\/tool\/call|model\/list)/,
-  /(?:api\.openai\.com|chatgpt\.com\/backend-api|auth\.openai\.com|\/v1\/(?:responses|chat)|\/chat\/completions|Connection\.responses\s*\()/,
+  /(?:api\.openai\.com|chatgpt\.com\/backend-api|auth\.openai\.com|\/v1\/(?:responses|chat)|\/chat\/completions)/,
   /(?:\bCodexRuntime\b|\bSavedLogin\b|\bCodexProtocol\b|assistant-login\.vault|codex-session|CODEX_HOME)/,
 ]
 let opens = 0
@@ -44,11 +44,17 @@ for (const path of files) {
   const text = await read(path)
   for (const pattern of disallowed) assert.doesNotMatch(text, pattern, `Direct engine path in ${path}`)
   if (text.includes('dev.cmr.sdk')) assert(adapters.has(path), `CMR outside the adapter in ${path}`)
-  if (path !== owner) assert.doesNotMatch(text, /\bCmr\.open\s*\(|\bdev\.cmr\.sdk\.(?:Cmr|Account)\b/, path)
+  assert.doesNotMatch(text, /\bCmr\.open\s*\(|\.account\s*\(\s*\)/, path)
+  if (path !== owner) assert.doesNotMatch(text, /\bConnection\.responses\s*\(|\bdev\.cmr\.sdk\.(?:Cmr|Account|ModelConnections)\b/, path)
   if (path !== tools) assert.doesNotMatch(text, /\b(?:runApproved|readApprovedFile)\s*\(/, path)
-  opens += text.match(/\bCmr\.open\s*\(/g)?.length ?? 0
+  opens += text.match(/\bModelConnections\s*\(/g)?.length ?? 0
 }
 assert.equal(opens, 1, `Expected a single CMR owner in ${basename(owner)}`)
+const adapter = await read(owner)
+for (const method of ['createGoal', 'createFollowUp', 'start', 'watch', 'recover', 'inspectReceipts', 'choose']) {
+  assert(adapter.includes('.' + method + '('), 'CMR integration missing ' + method)
+}
+assert.doesNotMatch(adapter, /\.(?:submit|follow|observe)\s*\(/)
 const gradle = await read('android/app/build.gradle')
 assert.match(gradle, /implementation files\(cmrRuntime\)/)
 assert.match(gradle, /dependsOn verifyCmr/)

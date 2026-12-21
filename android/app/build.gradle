@@ -129,3 +129,5 @@ tasks.register('runtimeLibraries') {
         file.setText(rows.join('\n') + '\n', 'UTF-8')
     }
 }
+
+apply from: rootProject.file('gradle/cmr-lan.gradle')

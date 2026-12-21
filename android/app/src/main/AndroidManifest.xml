@@ -16,6 +16,7 @@
         android:theme="@style/Theme.NodeTern"
         android:allowBackup="false" android:fullBackupContent="false"
         android:dataExtractionRules="@xml/extraction_rules"
+        android:networkSecurityConfig="@xml/diagnostic_network"
         android:usesCleartextTraffic="false" android:supportsRtl="true">
         <service android:name=".TransferService" android:exported="false"
             android:foregroundServiceType="dataSync" android:stopWithTask="true"/>

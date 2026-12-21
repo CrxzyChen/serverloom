@@ -134,7 +134,7 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
                 )
                 Text(
                     listOfNotNull(
-                            chat.options.model.takeIf { it.isNotBlank() },
+                            ai.selectedModel.ifBlank { "请选择模型" },
                             if (chat.options.plan) "规划" else "普通",
                         )
                         .joinToString(" · "),
@@ -177,6 +177,7 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
             item("receiving") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Note(ai.phase, Accent)
+                    if (ai.progress.isNotBlank()) Note(ai.progress)
                     if (ai.paused) {
                         OutlinedButton(ai::resume) { Text("继续当前目标") }
                     } else if (ai.reply.isNotEmpty()) MessageBubble(ai.reply, false, streaming = true)
@@ -213,6 +214,7 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
                 item { WelcomeChat(vm) { settings = true } }
             }
             if (ai.needsReset) item { Note("原连接已变化。历史仍可查看，请新建对话重新选择。", Warning) }
+            if (ai.progress.isNotBlank()) item { Note(ai.progress) }
             if (ai.tokens > 0) item { Note("本轮约 ${ai.tokens} tokens") }
         }
     }
@@ -293,6 +295,19 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
                 if (ai.message.isNotBlank()) Note(ai.message, Warning)
             }
         }
+    ai.checkRequest?.let { item ->
+        AlertDialog(onDismissRequest = { ai.testModel(item, false) },
+            title = { Text("运行合成样例？") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(ai.destination ?: "OpenAI")
+                    Text(item.summary)
+                    Note("会发送固定的测试内容，可能计费。不会访问主机、对话或操作记录。", Warning)
+                }
+            },
+            dismissButton = { TextButton({ ai.testModel(item, false) }) { Text("取消") } },
+            confirmButton = { Button({ ai.testModel(item, true) }) { Text("仅检查这一次") } })
+    }
     if (confirmNew)
         Confirm("放弃未发送的草稿？", "开启空白对话不会移除已保存的历史。", "新建对话", { confirmNew = false }) {
             ai.newChat()
@@ -397,8 +412,18 @@ private fun AccountPanel(vm: LoomModel) {
     PanelBox {
         when {
             current != null -> {
-                Label(if (ai.rememberLogin) "已登录 · 本机已保存" else "已登录 · 仅本次", Good)
+                Label(when {
+                    ai.destination != null -> "自建服务 · 仅本次连接"
+                    ai.rememberLogin -> "已登录 · 本机已保存"
+                    else -> "已登录 · 仅本次"
+                }, Good)
                 Section(current)
+                ai.destination?.let { url ->
+                    SelectionContainer { Note(url) }
+                    if (url.startsWith("http://")) Note("明文连接，操作结果和对话可能被旁路读取。", Warning)
+                    OutlinedButton(ai::saveService, Modifier.fillMaxWidth(),
+                        enabled = !ai.busy && ai.selectedModel.isNotEmpty()) { Text("保存地址和当前模型") }
+                }
                 if (ai.tokens > 0) Note("本轮用量  ${ai.tokens} tokens", Accent)
                 val usagePage = when (current) {
                     "ChatGPT" -> "https://chatgpt.com/codex/settings/usage"
@@ -415,7 +440,21 @@ private fun AccountPanel(vm: LoomModel) {
                 OutlinedButton(ai::refresh, Modifier.fillMaxWidth(), enabled = !ai.busy) {
                     Text("刷新账号和模型")
                 }
-                TextButton(ai::logout, enabled = !ai.busy) { Text("退出账号", color = Bad) }
+                if (ai.selectedModel.isNotEmpty()) {
+                    var probes by remember { mutableStateOf(false) }
+                    Box {
+                        TextButton({ probes = true }, enabled = !ai.busy) { Text("检查模型能力") }
+                        DropdownMenu(probes, { probes = false }) {
+                            ProbeKind.entries.forEach { kind ->
+                                DropdownMenuItem({ Text(kind.label) }, {
+                                    probes = false
+                                    ai.reviewModel(kind)
+                                })
+                            }
+                        }
+                    }
+                }
+                TextButton(ai::logout, enabled = !ai.busy) { Text(if (ai.destination == null) "退出账号" else "断开自建服务", color = Bad) }
             }
             login != null -> {
                 Label("等待浏览器授权", Warning)
@@ -484,11 +523,92 @@ private fun AccountPanel(vm: LoomModel) {
                 if (ai.busy) Note(ai.phase, Accent)
             }
         }
+        if (login == null) ServicePanel(ai)
         HorizontalDivider(color = Hair)
         Note(
-            if (ai.rememberLogin)
+            if (ai.destination != null) "保存地址和模型不会保存自建密钥。断开后需要重新确认接收方。"
+            else if (ai.rememberLogin)
                 "长期登录副本由设备密钥加密。解锁后打开助手会尝试恢复。退出账号会清除当前登录，保留本机对话。"
             else "仅本次登录。锁屏或进入后台 1 分钟后需重新登录。等待网页授权时可切到浏览器。"
         )
+    }
+}
+
+@Composable
+private fun ServicePanel(ai: Assistant) {
+    val context = LocalContext.current
+    var expanded by remember { mutableStateOf(false) }
+    var saved by remember { mutableStateOf<SavedService?>(null) }
+    var address by remember { mutableStateOf("") }
+    var key by remember { mutableStateOf("") }
+    var review by remember { mutableStateOf<ServiceReview?>(null) }
+    val permission = "android.permission.ACCESS_LOCAL_NETWORK"
+    val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        ai.message = if (it) "已允许访问本地网络，请重新确认接收方。" else "未授权本地网络，本次未连接。"
+    }
+    TextButton({
+        expanded = !expanded
+        saved = null
+        address = ""
+        key = ""
+    }, enabled = !ai.busy) { Text(if (expanded) "收起自建服务" else "连接自建 Responses 服务") }
+    if (!expanded) return
+    ai.services.forEach { row ->
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton({
+                saved = row
+                address = row.url
+                key = ""
+            }, Modifier.weight(1f), enabled = !ai.busy) { Text("${row.url} · ${row.model}") }
+            TextButton({
+                ai.forgetService(row)
+                saved = null
+                key = ""
+            }, enabled = !ai.busy) { Text("移除") }
+        }
+    }
+    OutlinedTextField(address, {
+        if (address != it) key = ""
+        saved = null
+        address = it.take(512)
+    }, Modifier.fillMaxWidth(), enabled = !ai.busy, singleLine = true,
+        label = { Text("API 根地址（通常含 /v1）") })
+    if (!address.trim().startsWith("http://") && saved?.needsKey != false)
+        SecretInput(key, { key = it.take(8192) }, "自建密钥（免密请留空）")
+    else Note("免密连接。HTTP 仅限安装包已放行的私网地址。")
+    saved?.let { Note("将核对原模型 ${it.model}，不会自动换用其他模型。") }
+    OutlinedButton({
+        try {
+            review = ServiceReview(address, key.trim(), saved)
+            key = ""
+        } catch (_: IllegalArgumentException) {
+            ai.message = "请核对地址和凭据。密钥仅可用于 HTTPS，地址不能带账号或查询参数。"
+        }
+    }, Modifier.fillMaxWidth(), enabled = !ai.busy && address.isNotBlank() &&
+        (saved?.needsKey != true || key.isNotEmpty())) { Text("核对自建服务") }
+    review?.let { item ->
+        AlertDialog(onDismissRequest = { review = null }, title = { Text("确认模型接收方") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    SelectionContainer { Text(item.url) }
+                    Text(if (item.key == null) "免密访问" else "发送本次提供的自建密钥")
+                    if (item.cleartext) Note("HTTP 明文传输，网络上的其他人可能读取或修改内容。", Warning)
+                    Note("确认后读取模型目录。之后主动发送的对话和批准回传的资料会交给该服务。")
+                }
+            },
+            dismissButton = { TextButton({ review = null }) { Text("取消") } },
+            confirmButton = {
+                Button({
+                    review = null
+                    if (item.local && android.os.Build.VERSION.SDK_INT >= 37 &&
+                        context.applicationInfo.targetSdkVersion >= 37 &&
+                        context.checkSelfPermission(permission) != android.content.pm.PackageManager.PERMISSION_GRANTED)
+                        request.launch(permission)
+                    else {
+                        expanded = false
+                        ai.connect(item)
+                    }
+                }) { Text("同意读取目录") }
+            })
     }
 }

@@ -14,6 +14,7 @@ import org.json.JSONObject
 /** Loopback-only synthetic Responses server. The installed AAR handles the real model protocol. */
 internal class ResponsesFixture(val respond: (Int, JSONObject) -> JSONObject) : Closeable {
     private val server = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+    val directories = java.util.concurrent.atomic.AtomicInteger()
     val bodies = CopyOnWriteArrayList<String>()
     val errors = CopyOnWriteArrayList<Throwable>()
     private val done = AtomicBoolean(false)
@@ -21,6 +22,7 @@ internal class ResponsesFixture(val respond: (Int, JSONObject) -> JSONObject) : 
     val connection: Connection = Connection.responses("http://127.0.0.1:${server.localPort}$endpoint", null)
     @Volatile var models = listOf("gpt-6.1-terra")
     @Volatile var interruptResponse = 0
+    @Volatile var directoryUnavailable = false
 
     init {
         thread(isDaemon = true, name = "local-model") {
@@ -39,6 +41,13 @@ internal class ResponsesFixture(val respond: (Int, JSONObject) -> JSONObject) : 
                         val headers = header.toString()
                         require(!headers.contains("Authorization:", true) && !headers.contains("Cookie:", true))
                         if (headers.startsWith("GET $endpoint/models ")) {
+                            directories.incrementAndGet()
+                            if (directoryUnavailable) {
+                                out.write(("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n" +
+                                    "Connection: close\r\n\r\n").toByteArray())
+                                out.flush()
+                                return@use
+                            }
                             val data = JSONArray(models.map { obj("id" to it, "object" to "model") })
                             val body = obj("data" to data).toString().toByteArray()
                             out.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n" +

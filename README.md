@@ -6,7 +6,7 @@
 
 [Download Android Beta.11 / 安卓下载](https://github.com/CrxzyChen/serverloom/releases/tag/v0.1.0-beta.11) · [Download Windows Beta.9 / 电脑下载](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.9)
 
-**Android 开发分支 · 构建 116**　巡燕已切换到 Codex Mobile Runtime 0.1.0-p3。升级后首次使用助手需要重新登录。详见[本地候选版使用指南](docs/android-beta.12.md)和[接入与验收说明](docs/android-cmr-p4.md)。
+**Android 开发分支 · 构建 116**　巡燕的手机助手已接入 Codex Mobile Runtime 0.3.0。请查看[当前接入、模型配置与验证](docs/android-cmr-03.md)。[Beta.12 使用指南](docs/android-beta.12.md)、[首次接入](docs/android-cmr-p4.md)和 [P6 联合验收](docs/android-cmr-p6.md)记录此前的交付。
 
 **Android Beta.11 · 构建 115**　助手可在本机记住登录，也可以按 IP 前缀选主机、预览磁盘读数。左滑主机卡片可编辑或删除连接。从电脑导入的主机缺少私钥时，可直接为原连接补充。[图文指南](docs/android-beta.11.md)
 

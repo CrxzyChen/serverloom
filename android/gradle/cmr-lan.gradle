@@ -1,0 +1,37 @@
+// Only an explicit, canonical RFC 1918 literal can extend the compiled network policy.
+// Never accept arbitrary manifest XML, DNS names, credentials, ports or a global HTTP flag.
+abstract class CmrLanResources extends DefaultTask {
+    @Input abstract Property<String> getAddress()
+    @InputFile @PathSensitive(PathSensitivity.NAME_ONLY) abstract RegularFileProperty getPolicy()
+    @OutputDirectory abstract DirectoryProperty getResourcesDir()
+
+    @TaskAction void generate() {
+        File base = policy.get().asFile
+        String xml = base.getText("UTF-8")
+        String entry = '    <domain-config cleartextTrafficPermitted="true">' +
+                '<domain includeSubdomains="false">' + address.get() + '</domain></domain-config>'
+        File result = resourcesDir.get().file("xml/" + base.name).asFile
+        result.parentFile.mkdirs()
+        result.setText(xml.replace('</network-security-config>', entry + '\n</network-security-config>'), "UTF-8")
+    }
+}
+
+if (providers.gradleProperty('cmrLanIp').isPresent()) {
+    String ip = providers.gradleProperty('cmrLanIp').get()
+    List<String> octets = ip.split(/\./, -1) as List
+    if (octets.size() != 4 ||
+            !octets.every { it ==~ /0|[1-9][0-9]{0,2}/ && it.toInteger() <= 255 } ||
+            !(ip.startsWith('10.') || ip.startsWith('192.168.') ||
+                (octets[0] == '172' && octets[1].toInteger() in 16..31))) {
+        throw new GradleException('cmrLanIp must be one private IPv4 address')
+    }
+    androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+        String file = variant.buildType == 'debug' ?
+                'src/debug/res/xml/diagnostic_network.xml' : 'src/main/res/xml/diagnostic_network.xml'
+        def generate = tasks.register("generateCmrLan" + variant.name.capitalize(), CmrLanResources) {
+            policy.set(project.layout.projectDirectory.file(file))
+            address.set(ip)
+        }
+        variant.sources.res.addGeneratedSourceDirectory(generate, { it.resourcesDir })
+    }
+}

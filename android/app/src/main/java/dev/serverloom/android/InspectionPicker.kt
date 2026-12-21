@@ -11,6 +11,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
@@ -33,7 +36,10 @@ internal fun InspectionPicker(vm: LoomModel, close: () -> Unit) {
     val ready = host != null && vm.available(host) && !vm.writing && ai.draft == original
     AssistantSheet(if (sample == null) "选择巡检主机" else "本机巡检结果", close) {
         if (sample == null) {
-            Note("按名称、分组或 IP 前缀在手机上查找。只读检查通过 SSH 读取采集器，结果先留在手机上。")
+            val focus = LocalFocusManager.current
+            // Keep room for a complete, tappable result even with a tall software keyboard.
+            var editing by remember { mutableStateOf(false) }
+            if (!editing) Note("按名称、分组或 IP 前缀在手机上查找。只读检查通过 SSH 读取采集器，结果先留在手机上。")
             OutlinedTextField(
                 filter,
                 {
@@ -41,7 +47,8 @@ internal fun InspectionPicker(vm: LoomModel, close: () -> Unit) {
                     picked = null
                     error = ""
                 },
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth().onFocusChanged { editing = it.isFocused },
+                keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
                 enabled = !reading,
                 singleLine = true,
                 label = { Text("搜索名称、地址或分组") },
@@ -63,7 +70,7 @@ internal fun InspectionPicker(vm: LoomModel, close: () -> Unit) {
             when {
                 vm.inventory.hosts.isEmpty() -> Note("请先在服务器页添加或导入连接。", Warning)
                 hosts.isEmpty() -> Note("没有匹配的主机。请核对 IP 前缀或换用名称搜索。", Warning)
-                else -> Note("共 ${hosts.size} 台 · 请选择一台并核对登录地址", Accent)
+                else -> if (!editing) Note("共 ${hosts.size} 台 · 请选择一台并核对登录地址", Accent)
             }
             LazyColumn(
                 Modifier.weight(1f, fill = false),
@@ -84,6 +91,7 @@ internal fun InspectionPicker(vm: LoomModel, close: () -> Unit) {
                                 enabled = !reading && available,
                                 role = Role.RadioButton,
                             ) {
+                                focus.clearFocus()
                                 picked = row.binding()
                                 error = ""
                             }
@@ -129,7 +137,7 @@ internal fun InspectionPicker(vm: LoomModel, close: () -> Unit) {
             ) {
                 Text(if (reading) "正在读取采集器…" else "只读检查并预览")
             }
-            if (original.isNotBlank())
+            if (!editing && original.isNotBlank())
                 TextButton(
                     {
                         if (ai.chat == source && ai.draft == original) {

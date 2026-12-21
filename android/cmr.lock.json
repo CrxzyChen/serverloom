@@ -1,7 +1,7 @@
 {
-  "version": "0.1.0-p3",
+  "version": "0.3.0",
   "artifact": "runtime-release.aar",
-  "sha256": "e54f81d5a11a74d83890ad43de4aa9276fe0807de17fff81320b412934751b7b",
+  "sha256": "33fa02dfd39f16c40b0b820bb4700b6a3a19d7e1397db5b9a9d2d73ad1399520",
   "abis": {
     "arm64-v8a": {
       "libcmr.so": "8ef9468ec32af8e83cd84641c83dbcf6682445a89ffe7c1a75daa1925e940c9c",

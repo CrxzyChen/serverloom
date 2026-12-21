@@ -114,6 +114,7 @@ class AssistantWorkflowTest {
             .use { fixture ->
                 main { ai.open(fixture.connection) }
                 waitFor("core") { !ai.busy && ai.connected && ai.account != null }
+                confirmFixtureModel()
                 main {
                     vm.navigate(Page.Assistant)
                     ai.newChat()
@@ -146,7 +147,7 @@ class AssistantWorkflowTest {
                 compose.onNodeWithText("未安装采集器", substring = true).assertExists()
                 compose.onNodeWithText("重新选择主机").performClick()
                 compose.onNodeWithText(field).performTextReplacement(limited.name)
-                compose.onNodeWithText(limited.address).performClick()
+                compose.onNodeWithText(limited.address).assertIsDisplayed().performClick()
                 preview()
                 compose.onNodeWithText("磁盘余量不足，采集已暂停").assertExists()
                 compose.onNodeWithText("采集器报告磁盘余量不足", substring = true).assertExists()
@@ -275,6 +276,7 @@ class AssistantWorkflowTest {
                 waitFor("core") { !ai.busy }
                 assertTrue(ai.message, ai.connected)
                 assertNotNull(ai.message, ai.account)
+                confirmFixtureModel()
                 val priorApprovals =
                     ai.records.count { it.tool == COMMAND_TOOL && it.status == Dispatch.Completed }
                 main {
@@ -402,9 +404,19 @@ class AssistantWorkflowTest {
             }
     }
 
+    private fun confirmFixtureModel() {
+        if (ai.catalog.isEmpty()) return
+        val model = ai.catalog.single()
+        main {
+            ai.choose(ai.chat.targets, ai.chat.options.copy(model = model))
+        }
+        waitFor("confirm fixture model") { !ai.busy && ai.selectedModel == model }
+    }
+
     private fun attach(fixture: ResponsesFixture) {
         main { ai.open(fixture.connection) }
         waitFor("account opened") { !ai.busy && ai.connected && ai.account != null }
+        confirmFixtureModel()
         main {
             vm.navigate(Page.Assistant)
             ai.newChat()
@@ -628,6 +640,9 @@ class AssistantWorkflowTest {
                 assertFalse(ai.canSend)
                 ai.send()
                 ai.choose(ai.chat.targets, ai.chat.options.copy(model = ai.catalog.single()))
+            }
+            waitFor("explicit replacement") { !ai.busy && ai.selectedModel == "synthetic-new" }
+            main {
                 assertTrue(ai.canSend)
                 vm.lock()
             }
@@ -736,6 +751,59 @@ class AssistantWorkflowTest {
             main { vm.lock() }
         }
     }
+    @Test fun customDestinationRequiresConsentAndModelChoiceBeforeAnyProbe() {
+        loadFixture()
+        ResponsesFixture { n, _ -> ResponsesFixture.message(n, "CMR_OK") }.use { fixture ->
+            val review = ServiceReview(fixture.connection.baseUrl(), "", null)
+            assertTrue(review.cleartext)
+            assertNull(review.key)
+            main {
+                vm.navigate(Page.Assistant)
+            }
+            waitFor("runtime ready") { !ai.busy }
+            assertEquals(0, fixture.directories.get())
+            main { ai.connect(review) }
+            waitFor("local catalog") { !ai.busy && ai.catalog.size == 1 }
+            assertTrue(fixture.directories.get() > 0)
+            assertEquals("", ai.selectedModel)
+            main {
+                ai.draft = "never-send-this-host"
+                assertFalse(ai.canSend)
+                ai.send()
+                ai.draft = ""
+            }
+            assertTrue(fixture.bodies.isEmpty())
+            confirmFixtureModel()
+            main { ai.saveService() }
+            waitFor("record saved") { !ai.busy && ai.services.any { it.url == review.url } }
+            val profile = ai.services.single { it.url == review.url }
+            assertFalse(profile.needsKey)
+            main { ai.reviewModel(ProbeKind.Text) }
+            waitFor("probe preview") { !ai.busy && ai.checkRequest != null }
+            val declined = checkNotNull(ai.checkRequest)
+            main { ai.testModel(declined, false) }
+            waitFor("declined") { !ai.busy }
+            main { ai.testModel(declined, true) }
+            assertTrue(fixture.bodies.isEmpty())
+            main { ai.reviewModel(ProbeKind.Text) }
+            waitFor("fresh preview") { !ai.busy && ai.checkRequest != null }
+            main { ai.testModel(checkNotNull(ai.checkRequest), true) }
+            waitFor("probe finished") { !ai.busy }
+            assertTrue(ai.message, "样例通过" in ai.message)
+            assertEquals(1, fixture.bodies.size)
+            assertFalse("never-send-this-host" in fixture.bodies.single())
+            assertFalse(COMMAND_TOOL in fixture.bodies.single())
+            main { ai.connect(ServiceReview(profile.url, "", profile)) }
+            waitFor("saved selection restored") { !ai.busy && ai.selectedModel == profile.model }
+            assertEquals(1, fixture.bodies.size)
+            main { ai.forgetService(ai.services.single { it.url == profile.url }) }
+            waitFor("forget") { !ai.busy && ai.services.none { it.url == profile.url } }
+            assertEquals(1, fixture.bodies.size)
+            assertTrue(fixture.errors.isEmpty())
+            main { vm.lock() }
+        }
+    }
+
     @Test fun catalogOutagePreservesManualInspectionAndNeverRoutesToAnotherAgent() {
         val host = loadFixture()
         ResponsesFixture { _, _ -> error("No inference expected") }.use { fixture ->
@@ -756,6 +824,19 @@ class AssistantWorkflowTest {
             fixture.models = listOf("gpt-6.1-terra")
             main { ai.refresh() }
             waitFor("catalog available") { !ai.busy && ai.catalog.isNotEmpty() }
+            assertEquals("检查不可用的模型", ai.draft)
+            fixture.directoryUnavailable = true
+            main { ai.refresh() }
+            waitFor("transient outage") { !ai.busy && ai.catalog.isEmpty() }
+            assertTrue(ai.connected)
+            assertEquals("检查不可用的模型", ai.draft)
+            assertFalse(ai.canSend)
+            fixture.directoryUnavailable = false
+            fixture.models = listOf("synthetic-alternative")
+            main { ai.refresh() }
+            waitFor("new directory") { !ai.busy && ai.catalog == fixture.models }
+            assertTrue(ai.selectedModel.isBlank())
+            assertFalse(ai.canSend)
             assertEquals("检查不可用的模型", ai.draft)
             assertTrue(fixture.bodies.isEmpty())
             main { vm.lock() }

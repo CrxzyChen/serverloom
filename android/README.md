@@ -2,7 +2,7 @@
 
 桌面启动名称由系统语言决定。中文显示「巡燕」，其他语言显示「NodeTern」。本地候选构建 116 沿用 `dev.serverloom.android` 及原签名库。修改图标请在仓库根目录执行 `npm run brand:render`，参见[图标规范](../docs/brand.md)。
 
-[Android Beta.12 本地候选版指南](../docs/android-beta.12.md)说明升级后重新授权、记住登录、按 IP 前缀选主机、分别审批操作与回传，以及核实失联命令的步骤。[P4 接入与验收说明](../docs/android-cmr-p4.md)记录 CMR 边界、平台和未验证项。
+[Android Beta.12 本地候选版指南](../docs/android-beta.12.md)说明升级后重新授权、记住登录、按 IP 前缀选主机、分别审批操作与回传，以及核实失联命令的步骤。[P4 接入与验收说明](../docs/android-cmr-p4.md)记录首次切换。[P6 联合验收](../docs/android-cmr-p6.md)记录当时的签名和升级范围。当前版本见 [CMR 0.3 接入与验证](../docs/android-cmr-03.md)。
 
 [Beta.11 使用指南](../docs/android-beta.11.md)仍可用于左滑管理主机及补充 SSH 私钥。导入的主机公钥只有与已固定指纹匹配时才能影响协商顺序。主机认证仍要求实际指纹命中已固定列表。
 
@@ -24,7 +24,7 @@
 
 `LoomApp` 持有一个按需创建的 `AssistantRuntime`。模型账号、浏览器回调、推理、会话和审批票据由 CMR 统一管理。主机详情、告警、巡检和助手使用同一入口。巡燕提供有界的工作空间、授权界面、SSH/SFTP 工具和加密的业务记录。模型只能看到本次选择的主机代号。操作前和回传前分别审批。手机后台计划不接收模型下发的任务。
 
-构建 116 升级后重新登录，默认仅本次使用。用户可在登录前勾选「在此设备记住登录」。CMR 处理 ChatGPT 系统浏览器授权、API Key、刷新和安全存储。巡燕只保存是否记住的偏好，旧版模型凭据不导入。恢复历史对话时只载入用户可见文字。
+从旧助手迁移时需重新登录，默认仅本次使用。用户可在登录前勾选「在此设备记住登录」。CMR 处理 ChatGPT 系统浏览器授权、API Key、刷新和安全存储。自建 Responses 需先核对接收方，允许单独保存地址和选定的模型。自建密钥仅供当前进程使用，旧版模型凭据不导入。恢复历史对话时只载入用户可见文字。
 
 离开助手或切入后台立即停止进行中的目标并撤销未使用的授权。锁屏或进入后台 1 分钟后关闭普通会话。浏览器授权等待可跨短时页面切换，硬锁屏仍会取消。SSH 命令可能已发出却没有完整回执，应用会阻止对同一主机继续发命令，直到用户核实。核实入口只更新回执，不会再调用 SSH。
 
@@ -54,13 +54,13 @@
 
 需要 64 位 Windows、PowerShell 7.2+、Git、JDK 17、Node.js 22.12+、npm 和支持自动工具链选择的 Go。指定 `JAVA_HOME` 与 `ANDROID_HOME`。使用 Android SDK Platform 37、Build Tools 36.0.0、NDK 29.0.14206865 和 platform-tools。Gradle Wrapper 固定 9.4.1，构建脚本选择 Go 1.26.8 和模块锁定的 gomobile。首次构建需访问相应公共依赖仓库。
 
-准备 CMR `0.1.0-p3` 发布目录，确认包含 `runtime-release.aar`。把 `CMR_SDK_DIR` 指向该目录，或在构建命令中传入 `-CmrSdkDir`。脚本与 Gradle 都会校验 `android/cmr.lock.json` 中的 SHA-256。构建读取二进制发行物，无需检出其他应用，也不会自行下载或修改模型引擎。
+准备 CMR `0.3.0` 发布目录，确认包含 `runtime-release.aar`。把 `CMR_SDK_DIR` 指向该目录，或在构建命令中传入 `-CmrSdkDir`。脚本与 Gradle 都会校验 `android/cmr.lock.json` 中的 SHA-256。构建读取二进制发行物，无需检出其他应用，也不会自行下载或修改模型引擎。
 
 在新的 Git 检出目录根部准备锁定的 npm 依赖。下面的示例在 Windows 的 PowerShell 7 中执行，使用一个尚不存在、位于仓库外的 ASCII 工作目录。
 
 ```powershell
 npm ci --ignore-scripts
-$env:CMR_SDK_DIR = 'F:\SDK\cmr\0.1.0-p3'  # 改为实际的 CMR 发布目录
+$env:CMR_SDK_DIR = 'F:\SDK\cmr\0.3.0'  # 改为实际的 CMR 发布目录
 $work = node scripts/build-space.mjs plan android
 & ./scripts/build-android.ps1 -WorkDir $work
 ```

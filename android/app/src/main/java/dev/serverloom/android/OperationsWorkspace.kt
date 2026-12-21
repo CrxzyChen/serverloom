@@ -1,6 +1,6 @@
 package dev.serverloom.android
 
-import dev.cmr.sdk.Goal
+import dev.cmr.sdk.RuntimeStatus
 import dev.cmr.sdk.Workspace
 import dev.cmr.sdk.Workspace.Capability
 import dev.cmr.sdk.Workspace.Permission
@@ -159,7 +159,19 @@ internal class OperationsWorkspace(
         if (history.isEmpty()) return emptyList()
         val text = history.joinToString("\n") { "用户：${it.prompt}\n助手：${it.answer}" }
             .takeLast(minOf(remainingCharacters / 2, 24_000))
-        return if (text.isBlank()) emptyList() else listOf(Workspace.Evidence("用户选择的历史对话文本", text, true))
+        return if (text.isBlank()) emptyList() else listOf(
+            Workspace.Evidence("用户选择的历史对话文本", text, true)
+                .placement("history", stableDigest(text), 70, Workspace.Inclusion.REQUIRED),
+        )
+    }
+
+    // Grant material stays in memory. Only the digest and exact limits are retained for audit.
+    fun register(id: String, discussion: String, request: String, space: Workspace) {
+        val scope = checkNotNull(current())
+        val limit = space.budget
+        journal.begin(id, discussion, request, stableDigest(scope.account), scope.resource, scope.revision,
+            stableDigest(scope.grant), limit.calls, limit.characters, limit.tokens, limit.millis)
+        check(current() == scope)
     }
 
     override fun operationKey(tool: Workspace.Tool, args: JSONObject): String {
@@ -193,10 +205,12 @@ internal class OperationsWorkspace(
         return Permission.ASK
     }
 
-    fun consent(id: String, review: Goal.Review): Consent {
+    fun consent(approval: RuntimeStatus.Approval): Consent {
+        val id = approval.goalId
+        val review = approval.review
         val request = checkNotNull(requests[review.operationId])
         check(request.call.goalId == id && request.call.tool.name == review.tool)
-        return Consent(id, review, request.action, request.host)
+        return Consent(approval, request.action, request.host)
     }
 
     // Persist the user's exact decision before handing a one-use ticket back to CMR.
