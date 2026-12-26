@@ -75,8 +75,8 @@ export async function fileDesktop(name, run) {
       const result=await page.evaluate(selectors=>{
         const theme=getComputedStyle(document.documentElement)
         const errors=[]
-        const colors={canvas:'#090b10',surface:'#0d1118',raised:'#111721',overlay:'#151c27',
-          text:'#c9d1d9',muted:'#728091',accent:'#32e2c6',warning:'#e7b85d',success:'#64d98b',danger:'#f0737e'}
+        const colors={canvas:'#0e203b',surface:'#142944',raised:'#1d3452',overlay:'#254060',
+          text:'#f5f8ff',muted:'#a4bad7',accent:'#67f3e2',warning:'#ffd282',success:'#67f0c0',danger:'#ff909f'}
         for (const [key,value] of Object.entries(colors)) {
           if (theme.getPropertyValue('--'+key).trim().toLowerCase()!==value) errors.push('Theme drift: '+key)
         }

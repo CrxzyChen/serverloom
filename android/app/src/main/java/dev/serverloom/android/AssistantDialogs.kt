@@ -70,7 +70,7 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
     val fixedTargets = pinned || ai.hasInspectionDraft
     val hosts = vm.inventory.hosts.assistantMatches(filter)
     AssistantSheet("模型与目标", close) {
-        LazyColumn(
+        PhoneList(
             Modifier.weight(1f, fill = false),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -112,7 +112,7 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
                 if (pinned) Note("已有消息。若需更换主机或权限，请新建对话。", Warning)
                 if (ai.hasInspectionDraft) Note("S1 对应刚检查的主机。如需更换主机，请新建对话。")
                 Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
+                    Modifier.phoneHorizontal(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Access.entries.forEach { mode ->
@@ -220,7 +220,7 @@ internal fun AssistantHistory(vm: LoomModel, showAudit: Boolean, close: () -> Un
         if (audit) {
             Note("本机仅保存操作摘要、授权决定和回执。待核实记录会一直保留。")
             if (ai.book.audit.isEmpty() && ai.records.isEmpty()) Note("暂无服务器工具调用。")
-            LazyColumn(
+            PhoneList(
                 Modifier.weight(1f, fill = false),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -267,7 +267,7 @@ internal fun AssistantHistory(vm: LoomModel, showAudit: Boolean, close: () -> Un
         } else {
             Note("本机加密保存近期对话，最多 30 个。退出账号后仍可查看。")
             if (ai.book.history.isEmpty()) Note("暂无已完成的对话。")
-            LazyColumn(
+            PhoneList(
                 Modifier.weight(1f, fill = false),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -342,7 +342,7 @@ internal fun ApprovalSheet(ai: Assistant, item: Consent) {
         deny,
     ) {
         Column(
-            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            Modifier.weight(1f, fill = false).phoneVertical(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Label(item.title, if (execute) Warning else Accent)

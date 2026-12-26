@@ -103,12 +103,15 @@ try {
     const issues = await page.locator('.watch-pane').evaluate(pane => {
       const issues = []
       const style = getComputedStyle(pane)
-      if (style.getPropertyValue('--accent').trim().toLowerCase() !== '#32e2c6') issues.push('accent drift')
-      if (style.backgroundColor !== 'rgb(13, 17, 24)' || style.colorScheme !== 'dark') issues.push('surface drift')
+      if (style.getPropertyValue('--accent').trim().toLowerCase() !== '#67f3e2' ||
+          style.getPropertyValue('--v-accent').trim().toLowerCase() !== '#3ae1ce') issues.push('accent drift')
+      if (style.backgroundColor !== 'rgb(20, 41, 68)' || style.colorScheme !== 'dark') issues.push('surface drift')
       for (const el of [pane, ...pane.querySelectorAll('.watch-content, .plan, li, .actions, dialog[open], .choices, input, select, button')]) {
         if (!el.getClientRects().length) continue
         const css = getComputedStyle(el)
-        if (css.backgroundImage !== 'none' || css.backgroundColor === 'rgb(255, 255, 255)') issues.push('unexpected background ' + el.className)
+        const painted = el.matches('dialog[open],button.primary')
+        const correctLayer = painted ? css.backgroundImage.startsWith('linear-gradient(') : css.backgroundImage === 'none'
+        if (!correctLayer || css.backgroundColor === 'rgb(255, 255, 255)') issues.push('unexpected background ' + el.className)
         if (!el.matches('input,select') && el.scrollWidth > el.clientWidth + 2) issues.push('overflow ' + el.className)
         if (el.matches('button') && el.offsetHeight < 28) issues.push('small button ' + el.textContent)
       }

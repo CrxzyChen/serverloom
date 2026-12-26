@@ -63,12 +63,13 @@ internal fun SettingsScreen(vm: LoomModel) {
     var drafts by remember { mutableStateOf(false) }
     val ctx = LocalContext.current
     Top("设置", "NodeTern · " + BuildConfig.VERSION_NAME) {
-        if (vm.secured()) IconButton(vm::lock) { Icon(Icons.Outlined.Lock, "锁定应用") }
+        if (vm.secured()) GlassAction(vm::lock) { Icon(Icons.Outlined.Lock, "锁定应用") }
     }
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        Modifier.fillMaxSize().phoneVertical(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(15.dp),
     ) {
+        PhoneAppearance()
         PanelBox {
             Section("服务器与安全")
             Note(
@@ -79,9 +80,10 @@ internal fun SettingsScreen(vm: LoomModel) {
                 else "系统未设置安全锁屏。建议先设置锁屏密码，再导入私钥。",
                 if (vm.secured()) Muted else Warning,
             )
-            Row(
-                Modifier.horizontalScroll(rememberScrollState()),
+            FlowRow(
+                Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 OutlinedButton({ vm.navigate(Page.Import) }) { Text("导入桌面连接包") }
                 OutlinedButton(
@@ -144,7 +146,7 @@ internal fun SettingsScreen(vm: LoomModel) {
             onDismissRequest = { licenses = false },
             title = { Text("开源许可") },
             text = {
-                androidx.compose.foundation.lazy.LazyColumn {
+                PhoneList {
                     val rows = text.chunked(2000)
                     items(rows.size) { Note(rows[it]) }
                 }
@@ -177,7 +179,7 @@ internal fun LimitsDialog(
         title = { Text("本机资源阈值") },
         text = {
             Column(
-                Modifier.verticalScroll(rememberScrollState()),
+                Modifier.phoneVertical(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Note("恢复值须小于告警值。手动巡检标记本次超限，手机计划分别保存自己的阈值。")

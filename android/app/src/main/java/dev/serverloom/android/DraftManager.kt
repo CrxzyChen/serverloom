@@ -109,7 +109,7 @@ internal fun DraftManager(
                 records == null -> Unit
                 records.isEmpty() -> Note(if (edit == null) "还没有本机文件草稿" else "没有匹配的本机草稿")
                 else ->
-                    LazyColumn(
+                    PhoneList(
                         Modifier.fillMaxWidth().weight(1f, false),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
@@ -134,7 +134,7 @@ internal fun DraftManager(
         } else {
             val match = remember(edit, item) { edit?.let { item.compare(it) } }
             Column(
-                Modifier.fillMaxWidth().weight(1f, false).verticalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth().weight(1f, false).phoneVertical(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(9.dp),
             ) {
                 Note(item.label + " · " + item.at.moment(true))
@@ -163,7 +163,7 @@ internal fun DraftManager(
                 if (item.body.length > 8000) Note("仅预览开头 8,000 字符。复制或载入会使用完整草稿。", Warning)
             }
             Row(
-                Modifier.horizontalScroll(rememberScrollState()),
+                Modifier.phoneHorizontal(rememberScrollState()),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TextButton(back, enabled = !busy) { Text("返回") }

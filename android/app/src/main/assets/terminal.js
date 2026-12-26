@@ -26,7 +26,9 @@
   const term = new Terminal({
     fontSize: 13, lineHeight: 1.15, cursorBlink: true, scrollback: 3000,
     allowProposedApi: false, convertEol: false, screenReaderMode: false,
-    theme: { background: '#090b10', foreground: '#d9e3ee', cursor: '#49cddd', selectionBackground: '#235564',
+    theme: { background: '#09182d', foreground: '#e3edff', cursor: '#67f3e2', selectionBackground: '#275678',
+      scrollbarSliderBackground: '#a4bad76b', scrollbarSliderHoverBackground: '#a4bad7bd',
+      scrollbarSliderActiveBackground: '#67f3e2d9',
       green: '#64d98b', cyan: '#49cddd', red: '#f0737e', yellow: '#e7b85d' }
   })
   const fit = new FitAddon.FitAddon()

@@ -12,7 +12,6 @@ import android.view.inputmethod.InputMethodManager
 import android.webkit.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -136,7 +135,7 @@ private fun terminalView(context: Context, session: TerminalSession): TerminalWe
         settings.cacheMode = WebSettings.LOAD_NO_CACHE
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         settings.setSupportMultipleWindows(false)
-        setBackgroundColor(android.graphics.Color.rgb(9, 11, 16))
+        setBackgroundColor(android.graphics.Color.rgb(9, 24, 45))
         isFocusableInTouchMode = true
         importantForAutofill = android.view.View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
         webViewClient =
@@ -186,7 +185,7 @@ internal fun SessionScreen(vm: LoomModel) {
             Button({ vm.navigate(Page.Fleet) }) { Text("选择服务器") }
         }
     var pending by remember { mutableStateOf<TerminalSession?>(null) }
-    LazyColumn(
+    PhoneList(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -194,8 +193,7 @@ internal fun SessionScreen(vm: LoomModel) {
         items(sessions, key = { it.id }) { session ->
             Row(
                 Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(15.dp))
-                    .background(Panel)
+                    .phoneGlass()
                     .clickable { vm.shell.select(session) }
                     .padding(13.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -282,11 +280,11 @@ internal fun TerminalScreen(vm: LoomModel, s: TerminalSession) {
         return true
     }
     Top(s.host.name, s.host.address, vm::back) {
-        IconButton({ if (searching) closeSearch() else searching = true }) {
+        GlassAction({ if (searching) closeSearch() else searching = true }) {
             Icon(Icons.Outlined.Search, "搜索终端")
         }
-        IconButton({ compose = true }, enabled = s.connected) { Icon(Icons.Outlined.Edit, "输入命令") }
-        IconButton(
+        GlassAction({ compose = true }, enabled = s.connected) { Icon(Icons.Outlined.Edit, "输入命令") }
+        GlassAction(
             {
                 web?.let { v ->
                     v.requestFocus()
@@ -305,7 +303,7 @@ internal fun TerminalScreen(vm: LoomModel, s: TerminalSession) {
         ) {
             Icon(Icons.Outlined.Keyboard, "软键盘")
         }
-        IconButton({ close = true }) { Icon(Icons.Outlined.Close, "关闭 SSH") }
+        GlassAction({ close = true }) { Icon(Icons.Outlined.Close, "关闭 SSH") }
     }
     if (searching) {
         androidx.activity.compose.BackHandler { closeSearch() }
@@ -337,7 +335,7 @@ internal fun TerminalScreen(vm: LoomModel, s: TerminalSession) {
         }
     } else
         Box(
-            Modifier.fillMaxWidth().background(Panel).padding(horizontal = 14.dp, vertical = 7.dp)
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 7.dp)
         ) {
             Note(
                 if (s.connected) "SSH 已连接 · 长按选中，拖动调整范围" else s.state,
@@ -346,7 +344,8 @@ internal fun TerminalScreen(vm: LoomModel, s: TerminalSession) {
         }
     Column(Modifier.fillMaxSize()) {
         AndroidView(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
+            modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)
+                .clip(RoundedCornerShape(16.dp)),
             factory = { ctx ->
                 terminalView(ctx, s).also {
                     web = it
@@ -377,8 +376,9 @@ internal fun TerminalScreen(vm: LoomModel, s: TerminalSession) {
             }
         Row(
             Modifier.fillMaxWidth()
-                .background(Panel)
-                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 3.dp)
+                .phoneGlass("tool")
+                .phoneHorizontal(rememberScrollState())
                 .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -493,7 +493,7 @@ internal fun TerminalScreen(vm: LoomModel, s: TerminalSession) {
                         visibleControl(value),
                         Modifier.fillMaxWidth()
                             .heightIn(max = 300.dp)
-                            .verticalScroll(rememberScrollState())
+                            .phoneVertical(rememberScrollState())
                             .background(CanvasColor, RoundedCornerShape(9.dp))
                             .padding(10.dp),
                         fontFamily = Mono,

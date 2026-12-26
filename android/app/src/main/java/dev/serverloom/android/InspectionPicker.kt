@@ -72,7 +72,7 @@ internal fun InspectionPicker(vm: LoomModel, close: () -> Unit) {
                 hosts.isEmpty() -> Note("没有匹配的主机。请核对 IP 前缀或换用名称搜索。", Warning)
                 else -> if (!editing) Note("共 ${hosts.size} 台 · 请选择一台并核对登录地址", Accent)
             }
-            LazyColumn(
+            PhoneList(
                 Modifier.weight(1f, fill = false),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -160,7 +160,7 @@ internal fun InspectionPicker(vm: LoomModel, close: () -> Unit) {
                         diagnostic(sample, vm.inventory.metrics, nowSeconds())
                 }
             Column(
-                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                Modifier.weight(1f, fill = false).phoneVertical(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Section("S1 · " + host.name)

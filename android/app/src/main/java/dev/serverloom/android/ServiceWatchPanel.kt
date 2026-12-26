@@ -9,7 +9,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -106,7 +105,7 @@ internal fun ServiceWatchPanel(vm: LoomModel, row: FollowState, now: Long, batch
         onDismissRequest = { confirming = false },
         title = { Text("开启后台监控") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.phoneVertical(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("${row.host.name} · ${entry.kind.title} · ${entry.name}", fontWeight = FontWeight.Medium)
                 Text("允许手机在应用关闭或锁定时使用此连接，通过 SSH 只读查询该来源。约每 15 分钟一次，系统省电策略可能延迟执行。")
                 Text("连续两次明确异常或恢复才确认。长时间没有有效读数时单独提醒。监控记录仅在本机保存，通知只显示数量。")

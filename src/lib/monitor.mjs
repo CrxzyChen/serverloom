@@ -2,6 +2,20 @@ function measured(point) {
   return Number.isFinite(point.value) && (!(point.invalid > 0) || point.coverageSeconds > 0)
 }
 
+// A cursor should never pair two readings from different times or use a
+// previous value for a missing point. Keep explicit gaps keyboard-accessible.
+export function trafficSamples(rx, tx) {
+  const byTime = new Map()
+  for (const [name, data] of [['rx',rx], ['tx',tx]]) {
+    for (const p of data?.points || []) {
+      if (!Number.isFinite(p.time)) continue
+      if (!byTime.has(p.time)) byTime.set(p.time, { time: p.time })
+      if (measured(p)) byTime.get(p.time)[name] = p.value
+    }
+  }
+  return [...byTime.values()].sort((a,b) => a.time - b.time)
+}
+
 export function recordedTotal(data) {
   let sum = null
   for (const point of data?.points || []) {
@@ -40,13 +54,19 @@ export function seriesPaths(points, from, to, max, step, interval) {
 }
 
 export function chartGeometry(data, maximum, interval) {
-  const lines = [], dots = []
+  const lines = [], dots = [], areas = []
   if (data) {
     for (const path of segments(data.points, data.from, data.to, maximum, data.stepSeconds, interval)) {
       if (path.length === 1) dots.push(path[0])
-      else lines.push(path.join(' '))
+      else {
+        const line = path.join(' ')
+        lines.push(line)
+        // Close each run at the zero baseline. Resets and missing buckets
+        // must stay visibly empty under the area fill, too.
+        areas.push(`${path[0][0]},170 ${line} ${path.at(-1)[0]},170`)
+      }
     }
   }
-  return {lines, dots}
+  return {lines, dots, areas}
 }
 export function bytes(value,rate=false){if(!Number.isFinite(value))return '—';const units=['B','KiB','MiB','GiB','TiB'];let i=0;while(value>=1024&&i<4){value/=1024;i++}return `${value.toFixed(i?2:0)} ${units[i]}${rate?'/s':''}`}

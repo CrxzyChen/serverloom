@@ -1,0 +1,202 @@
+/* NodeTern / Veil 05.1. The root includes teleported menus, native dialogs
+   and the isolated recovery renderer. Opaque values are for scrolling cells,
+   sticky headers and nested surfaces, never used to tint the terminal. */
+:root[data-veil="node"] {
+  --text: var(--v-ink);
+  --secondary: var(--v-sub);
+  --muted: var(--v-dim);
+  --faint: color-mix(in srgb, var(--v-dim) 35%, transparent);
+  --line: var(--v-line);
+  --line-strong: var(--v-edge);
+  --accent: var(--v-link);
+  --accent-soft: color-mix(in srgb, var(--v-select) 76%, transparent);
+  --success: var(--v-success);
+  --warning: var(--v-warning);
+  --danger: var(--v-error);
+  --canvas: var(--v-base);
+  --surface: var(--v-panel);
+  --raised: var(--v-raised);
+  --overlay: var(--v-solidHover);
+  --dock: var(--v-gradient-dock);
+  --paper: var(--v-gradient-body);
+  --sheet: var(--v-gradient-sheet);
+  --glass: blur(var(--v-blur)) saturate(1.1);
+  --edge: #ffffffcb;
+  --shine: inset 0 1px 0 #ffffffb8;
+  --layer: #ffffff9e;
+  --inset: #dcebf659;
+  --control: #ffffff87;
+  --menu: #f7fbff;
+  --veil-blue: #3469c3;
+  --veil-violet: #7457bd;
+  --positive-fill: color-mix(in srgb, var(--success) 10%, transparent);
+  --warning-fill: color-mix(in srgb, var(--warning) 10%, transparent);
+  --danger-fill: color-mix(in srgb, var(--danger) 10%, transparent);
+  --primary: linear-gradient(132deg, #007e77, #006b70);
+  --on-primary: #fff;
+  --wall:
+    radial-gradient(ellipse 85% 55% at 0 0, #afdfff, transparent 88%),
+    radial-gradient(ellipse 78% 60% at 98% 0, #c3d7ff, transparent),
+    radial-gradient(ellipse 82% 67% at 0 100%, #70e6e8a6, transparent),
+    radial-gradient(ellipse 98% 63% at 100% 100%, #a3a8ffaf, transparent),
+    linear-gradient(148deg, #e4f6ff, #e5edff 48%, #bddbfc);
+  --round-panel: 17px;
+  --round-block: 13px;
+  --round-control: 9px;
+  --popup-shadow: 0 18px 52px #05173530, 0 3px 9px #05173518;
+  font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  color: var(--text);
+  background: var(--canvas);
+}
+:root[data-veil="node"][data-v-theme="dark"] {
+  --canvas: #0e203b;
+  --surface: #142944;
+  --raised: #1d3452;
+  --overlay: #254060;
+  --edge: #b2deff30;
+  --shine: inset 0 1px 0 #d8f4ff0e;
+  --layer: #577aaf23;
+  --inset: #05162c50;
+  --control: #afccff10;
+  --menu: #182d4b;
+  --veil-blue: #86bdff;
+  --veil-violet: #bfa7ff;
+  --primary: linear-gradient(138deg, #79f4df, #42e2ce 45%, #2dc6bc);
+  --on-primary: #052f36;
+  --wall:
+    radial-gradient(ellipse 88% 50% at 6% 0, #16497e, transparent 86%),
+    radial-gradient(ellipse 89% 51% at 102% -9%, #30599d, transparent 87%),
+    radial-gradient(ellipse 84% 75% at 0 112%, #008489a0, transparent),
+    radial-gradient(ellipse 90% 66% at 98% 112%, #5653aeca, transparent),
+    linear-gradient(152deg, #142f58, #0a1932 50%, #142448);
+}
+:root[data-v-solid][data-veil="node"] {
+  --dock: var(--surface);
+  --paper: var(--canvas);
+  --sheet: var(--menu);
+  --layer: var(--raised);
+  --control: var(--raised);
+  --inset: var(--surface);
+  --glass: none;
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  :root[data-veil="node"] {
+    --dock: var(--surface);
+    --paper: var(--canvas);
+    --sheet: var(--menu);
+    --glass: none;
+    --veil-solid-fill: var(--canvas);
+    --veil-filter: none;
+  }
+}
+@supports not (backdrop-filter: blur(1px)) {
+  :root[data-veil="node"] { --dock: var(--surface); --paper: var(--canvas); --sheet: var(--menu) }
+}
+
+body { background: var(--wall) fixed; min-height: 100dvh }
+veil-icon { display: inline-flex; flex: none; pointer-events: none; color: inherit }
+::selection { background: var(--v-solidSelect); color: var(--text) }
+button, input:not([type="checkbox"],[type="radio"]), select, textarea {
+  border-radius: var(--round-control);
+}
+button { background: var(--control); border-color: var(--line); color: var(--text) }
+button:hover:not(:disabled) { background: var(--v-hover); color: var(--accent) }
+button:active:not(:disabled) { background: var(--accent-soft) }
+button:disabled { cursor: not-allowed; opacity: .48 }
+[data-veil] button.primary,
+[data-veil] .send-button {
+  background: var(--primary);
+  color: var(--on-primary);
+  border: 1px solid #ffffff28;
+  border-radius: var(--round-control);
+  font-weight: 600;
+  box-shadow: inset 0 1px 0 #ffffff42, 0 4px 12px -5px #08777566;
+}
+[data-veil] :is(button.primary,.send-button):hover:not(:disabled) {
+  background: var(--primary); color: var(--on-primary); filter: brightness(1.055)
+}
+[data-veil] :is(button.primary,.send-button):active:not(:disabled) { filter: brightness(.94) }
+[data-veil] :is(button,input,textarea,select,summary,[tabindex]):focus-visible {
+  outline: 2px solid var(--v-focus); outline-offset: 1px
+}
+input, select, textarea { accent-color: var(--v-action) }
+input:not([type="checkbox"],[type="radio"]), select, textarea {
+  color: var(--text); border-color: var(--line-strong); background: var(--v-fieldFill);
+}
+input:disabled, select:disabled { color: var(--v-disabled) }
+input::placeholder, textarea::placeholder { color: var(--muted); opacity: 1 }
+select, summary { cursor: pointer }
+option, optgroup { color: var(--text); background: var(--menu) }
+button, input, textarea, select, summary { -webkit-app-region: no-drag }
+dialog, .server-context, .file-menu, .quota-popover, .composer-menu {
+  background: var(--sheet); border: 1px solid var(--edge);
+  border-radius: var(--round-block); box-shadow: var(--shine), var(--popup-shadow);
+  color: var(--text);
+}
+dialog[open] {
+  border-radius: 20px; background: var(--sheet); border-color: var(--edge);
+  box-shadow: var(--shine), var(--popup-shadow); color: var(--text);
+}
+dialog::backdrop { background: var(--v-scrim); backdrop-filter: blur(4px) }
+dialog:has(dialog[open])::backdrop { background: transparent; backdrop-filter: none }
+@media (prefers-reduced-transparency: reduce) { dialog::backdrop { backdrop-filter: none } }
+[data-v-solid] dialog::backdrop { backdrop-filter: none }
+.dialog-header { padding-bottom: 13px; border-bottom: 1px solid var(--line) }
+.dialog-header h2 { font-size: 18px; font-weight: 600 }
+.dialog-actions { padding-top: 16px; border-top: 1px solid var(--line); flex-wrap: wrap }
+.dialog-actions button { min-height: 34px }
+.server-editor { width: 550px; padding: 20px 24px }
+.server-editor label { margin-top: 13px; font-size: 13px; gap: 6px; color: var(--secondary) }
+.server-editor .key-field button { color: var(--accent) }
+.server-editor .form-columns { gap: 14px }
+.server-context { padding: 7px }
+.server-context > button, .file-menu button, .composer-menu button { border-radius: 8px }
+.server-context > button:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent) }
+.server-context > strong { border-bottom: 1px solid var(--line); color: var(--muted); margin-bottom: 4px }
+.server-context button veil-icon { color: var(--muted) }
+.status-dot { box-shadow: 0 0 0 3px color-mix(in srgb,currentColor 8%,transparent) }
+.global-error, .global-notice { border-radius: 12px; box-shadow: var(--popup-shadow); background: var(--menu) }
+.global-error { border: 1px solid var(--danger) }
+.global-notice { border: 1px solid var(--success); color: var(--success) }
+.error-banner { background: var(--danger-fill) }
+.save-banner { background: var(--positive-fill) }
+/* Keep the hit area fixed while the pill changes weight. Leave Windows
+   high-contrast mode in charge of its own scrollbars. */
+@media (forced-colors: none) {
+  :root {
+    --scroll-thumb: color-mix(in srgb, var(--muted) 42%, transparent);
+    --scroll-hover: color-mix(in srgb, var(--muted) 74%, transparent);
+    --scroll-drag: color-mix(in srgb, var(--accent) 86%, transparent);
+  }
+  ::-webkit-scrollbar { width: 10px; height: 10px }
+  ::-webkit-scrollbar-button { display: none }
+  ::-webkit-scrollbar, ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent }
+  ::-webkit-scrollbar-track:vertical { margin-block: 4px }
+  ::-webkit-scrollbar-track:horizontal { margin-inline: 4px }
+  ::-webkit-scrollbar-thumb:vertical { min-height: 32px }
+  ::-webkit-scrollbar-thumb:horizontal { min-width: 32px }
+  ::-webkit-scrollbar-thumb {
+    background: var(--scroll-thumb) padding-box;
+    border: var(--scroll-inset, 3px) solid transparent; border-radius: 999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--scroll-hover); border-width: calc(var(--scroll-inset, 3px) - 1px);
+  }
+  ::-webkit-scrollbar-thumb:active { background-color: var(--scroll-drag) }
+
+  /* The editor paints highlighted code behind its transparent textarea. */
+  .file-editor-input::-webkit-scrollbar, .file-editor-input::-webkit-scrollbar-corner {
+    background: var(--canvas);
+  }
+
+  /* xterm draws a separate 14px slider and owns the scrollback math. */
+  .terminal-host .xterm .xterm-scrollable-element > .scrollbar > .slider {
+    background: var(--scroll-thumb) padding-box; border: 5px solid transparent; border-radius: 999px;
+  }
+  .terminal-host .xterm .xterm-scrollable-element > .scrollbar > .slider:hover {
+    background: var(--scroll-hover) padding-box; border-width: 4px;
+  }
+  .terminal-host .xterm .xterm-scrollable-element > .scrollbar > .slider.active {
+    background: var(--scroll-drag) padding-box; border-width: 4px;
+  }
+}

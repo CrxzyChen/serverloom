@@ -89,8 +89,8 @@ class MainActivity : FragmentActivity() {
         needsUpdate = needsUniversalPackage()
         if (needsUpdate) {
             setContent {
-                MaterialTheme(colorScheme = palette) {
-                    Surface(modifier = Modifier.fillMaxSize(), color = CanvasColor) {
+                PhoneTheme {
+                    Box(Modifier.fillMaxSize()) {
                         Gate(
                             "请安装通用版",
                             "此设备使用 x86_64，无法可靠运行 ARM64 专用包。请用同签名的通用 APK 覆盖安装，保留现有连接和密钥。",
@@ -122,8 +122,8 @@ class MainActivity : FragmentActivity() {
             )
         notifyOpen.value = intent.takeIf { it.action in setOf("dev.serverloom.OPEN_EVENTS", OPEN_SERVICES) }
         setContent {
-            MaterialTheme(colorScheme = palette) {
-                Surface(modifier = Modifier.fillMaxSize(), color = CanvasColor) {
+            PhoneTheme {
+                Box(Modifier.fillMaxSize()) {
                     val pending by notifyOpen
                     LaunchedEffect(pending, vm.ready, vm.locked) {
                         val request = pending
@@ -202,50 +202,12 @@ class MainActivity : FragmentActivity() {
     }
 }
 
-internal val CanvasColor = Color(0xFF0B1017)
-internal val Panel = Color(0xFF141D29)
-internal val Raised = Color(0xFF1C2837)
-internal val Ink = Color(0xFFE8EFF7)
-internal val Muted = Color(0xFFA2B4C6)
-internal val Accent = Color(0xFF32E2C6)
-internal val Good = Color(0xFF71DB9A)
-internal val Warning = Color(0xFFF2C06F)
-internal val Bad = Color(0xFFFF8992)
-internal val Hair = Color(0xFF293748)
 internal val Mono = androidx.compose.ui.text.font.FontFamily.Monospace
-private val palette =
-    darkColorScheme(
-        primary = Accent,
-        onPrimary = Color(0xFF032B32),
-        secondary = Accent,
-        onSecondary = CanvasColor,
-        secondaryContainer = Color(0xFF153943),
-        onSecondaryContainer = Accent,
-        primaryContainer = Color(0xFF153943),
-        onPrimaryContainer = Accent,
-        surface = Panel,
-        onSurface = Ink,
-        background = CanvasColor,
-        onBackground = Ink,
-        surfaceVariant = Raised,
-        onSurfaceVariant = Muted,
-        outline = Color(0xFF62778B),
-        outlineVariant = Hair,
-        surfaceContainer = Panel,
-        surfaceContainerHigh = Raised,
-        surfaceContainerHighest = Raised,
-        surfaceContainerLow = Panel,
-        surfaceContainerLowest = CanvasColor,
-        error = Bad,
-        inverseSurface = Color(0xFF243747),
-        inverseOnSurface = Ink,
-        inversePrimary = Accent,
-    )
 
 @Composable
 private fun Gate(title: String, message: String, label: String, act: () -> Unit) {
     Column(
-        Modifier.fillMaxSize().safeDrawingPadding().padding(28.dp),
+        Modifier.fillMaxSize().safeDrawingPadding().phoneVertical(androidx.compose.foundation.rememberScrollState()).padding(28.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -257,19 +219,9 @@ private fun Gate(title: String, message: String, label: String, act: () -> Unit)
     }
 }
 
-private val destinations =
-    listOf(
-        Triple(Page.Fleet, "服务器", Icons.Outlined.Dns),
-        Triple(Page.Events, "告警", Icons.Outlined.Notifications),
-        Triple(Page.Assistant, "助手", Icons.Outlined.AutoAwesome),
-        Triple(Page.Sessions, "会话", Icons.Outlined.Terminal),
-        Triple(Page.Settings, "设置", Icons.Outlined.Settings),
-    )
-
 @Composable
 internal fun LoomContent(vm: LoomModel) {
     val page = vm.page
-    val root = destinations.any { it.first == page }
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(vm.notice) {
         val text = vm.notice
@@ -280,7 +232,8 @@ internal fun LoomContent(vm: LoomModel) {
     }
     BackHandler(enabled = page != Page.Fleet && !vm.writing) { vm.back() }
     Scaffold(
-        containerColor = CanvasColor,
+        containerColor = Color.Transparent,
+        contentColor = Ink,
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = {
             SnackbarHost(
@@ -288,48 +241,7 @@ internal fun LoomContent(vm: LoomModel) {
                 Modifier.padding(bottom = if (page == Page.Terminal) 56.dp else 0.dp),
             )
         },
-        bottomBar = {
-            if (root) {
-                NavigationBar(containerColor = Panel, tonalElevation = 0.dp) {
-                    destinations.forEach { (p, label, icon) ->
-                        NavigationBarItem(
-                            page == p,
-                            { vm.navigate(p) },
-                            icon = {
-                                BadgedBox(
-                                    badge = {
-                                        val n =
-                                            when (p) {
-                                                Page.Events -> vm.alerts.unread
-                                                Page.Sessions -> vm.shell.sessions.size
-                                                else -> 0
-                                            }
-                                        if (n > 0)
-                                            Badge(
-                                                containerColor =
-                                                    if (p == Page.Events) Bad else Accent,
-                                                contentColor = CanvasColor,
-                                            ) {
-                                                Text(n.toString())
-                                            }
-                                    }
-                                ) {
-                                    Icon(icon, null)
-                                }
-                            },
-                            label = { Text(label) },
-                            colors =
-                                NavigationBarItemDefaults.colors(
-                                    selectedTextColor = Accent,
-                                    selectedIconColor = Accent,
-                                    unselectedTextColor = Muted,
-                                    unselectedIconColor = Muted,
-                                ),
-                        )
-                    }
-                }
-            }
-        },
+        bottomBar = { PhoneDock(vm) },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().consumeWindowInsets(padding).imePadding()) {
             if (vm.writing) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -406,7 +318,7 @@ internal fun Top(
             .padding(start = if (back == null) 18.dp else 4.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (back != null) IconButton(back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回") }
+        if (back != null) GlassAction(back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回") }
         Column(Modifier.weight(1f)) {
             Text(
                 title,
@@ -432,7 +344,7 @@ internal fun Top(
 @Composable
 internal fun PanelBox(modifier: Modifier = Modifier, body: @Composable ColumnScope.() -> Unit) {
     Column(
-        modifier.fillMaxWidth().background(Panel, RoundedCornerShape(17.dp)).padding(16.dp),
+        modifier.fillMaxWidth().phoneGlass().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         content = body,
     )
@@ -482,7 +394,7 @@ internal fun EmptyState(
     actions: @Composable ColumnScope.() -> Unit = {},
 ) {
     Column(
-        Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 28.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp).phoneGlass().padding(18.dp),
         horizontalAlignment = Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(13.dp),
     ) {

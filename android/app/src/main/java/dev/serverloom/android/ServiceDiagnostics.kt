@@ -10,7 +10,6 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -66,7 +65,7 @@ internal fun ServiceDiagnostics(vm: LoomModel, now: Long, close: () -> Unit) {
         onDismissRequest = close,
         title = { Text("后台诊断") },
         text = {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            Column(Modifier.fillMaxWidth().phoneVertical(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(7.dp)) {
                 Text("本机服务监控 · 全部分组", fontWeight = FontWeight.Medium, fontSize = 15.sp)
                 Note("监控中 ${active.size} 项 · 延迟 ${counts["late"]} 项 · 检查中断 ${counts["interrupted"]} 项")

@@ -73,7 +73,7 @@ internal fun PatrolScreen(vm: LoomModel) {
         }
     }
     if (a.syncing) LinearProgressIndicator(Modifier.fillMaxWidth())
-    LazyColumn(
+    PhoneList(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -251,7 +251,7 @@ private fun PatrolEditor(
         draft = update
     }
     AssistantSheet(if (creating) "新建手机计划" else "核对手机计划", close) {
-        LazyColumn(
+        PhoneList(
             Modifier.weight(1f, fill = false),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -264,7 +264,7 @@ private fun PatrolEditor(
                     label = { Text("计划名称") },
                 )
                 Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
+                    Modifier.phoneHorizontal(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     patrolIntervals.forEach { n ->

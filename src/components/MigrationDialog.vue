@@ -42,9 +42,9 @@ defineExpose({ openExport, openImport })
   display: block;
   margin-top: 6px;
   font-size: 13px;
-  color: #b6cbd4;
+  color: var(--secondary);
 }
-#migration-keys-hint.missing-key { color: #efc88a; }
+#migration-keys-hint.missing-key { color: var(--warning); }
 </style>
 <template><dialog ref="dialog" class="migration-dialog" @cancel.prevent="close"><form @submit.prevent="run"><div class="dialog-header"><h2>{{ mode === 'export' ? '迁移到我的设备' : rows ? '预览连接包' : '导入连接包' }}</h2><button type="button" :disabled="busy" aria-label="关闭迁移对话框" @click="close"><X :size="18" /></button></div>
 <template v-if="mode === 'export'">

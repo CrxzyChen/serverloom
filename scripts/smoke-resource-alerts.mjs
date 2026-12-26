@@ -97,7 +97,8 @@ try {
         if (!el.getClientRects().length) continue
         if (el.scrollWidth > el.clientWidth+2) issues.push('overflow ' + el.className)
         const style = getComputedStyle(el)
-        if (style.backgroundColor === 'rgb(255, 255, 255)' || style.backgroundImage !== 'none') issues.push('color ' + el.className)
+        const correctLayer = el.matches('dialog[open]') ? style.backgroundImage.startsWith('linear-gradient(') : style.backgroundImage === 'none'
+        if (style.backgroundColor === 'rgb(255, 255, 255)' || !correctLayer) issues.push('color ' + el.className)
         if (el.matches('input') && el.offsetHeight < 28) issues.push('height ' + el.className)
       }
       for (const el of document.querySelectorAll('.metric-tabs')) if(el.clientWidth>400 && el.offsetHeight>70)issues.push('vertical metric selector')

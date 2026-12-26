@@ -76,7 +76,7 @@ internal fun ChangeReview(edit: FileChange) {
             Accent,
         )
         if (changes.size > 1) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.phoneHorizontal(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                 TextButton({ selected-- }, enabled = selected > 0) { Text("上一处") }
                 Note("变更 ${selected + 1} / ${changes.size}")
                 TextButton({ selected++ }, enabled = selected < changes.lastIndex) { Text("下一处") }
@@ -104,7 +104,7 @@ private fun ReviewSide(body: String, label: String, span: ChangedLines?, updated
     )
     if (starts.size > 1) {
         Row(
-            Modifier.horizontalScroll(rememberScrollState()),
+            Modifier.phoneHorizontal(rememberScrollState()),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             TextButton({ page-- }, enabled = page > 0) { Text("上一页") }

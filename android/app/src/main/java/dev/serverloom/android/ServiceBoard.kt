@@ -103,7 +103,7 @@ internal fun ServiceBoard(vm: LoomModel, tick: Long, dismiss: () -> Unit) {
                     }
                     if (follows.running) LinearProgressIndicator(Modifier.fillMaxWidth())
                     else HorizontalDivider(color = Hair)
-                    LazyColumn(Modifier.fillMaxWidth(), state = scroll,
+                    PhoneList(Modifier.fillMaxWidth(), state = scroll,
                         contentPadding = PaddingValues(vertical = 6.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         item {
@@ -140,7 +140,7 @@ internal fun ServiceBoard(vm: LoomModel, tick: Long, dismiss: () -> Unit) {
                             }
                             if (searching) OutlinedTextField(search, { reset(); search = it.take(255) },
                                 Modifier.fillMaxWidth(), label = { Text("主机、服务或容器 ID") }, singleLine = true)
-                            Row(Modifier.horizontalScroll(rememberScrollState()),
+                            Row(Modifier.phoneHorizontal(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 for (tab in listOf(null, FollowGroup.Bad, FollowGroup.Review)) {
                                     val count = if (tab == null) rows.size else rows.count { it.group == tab }
@@ -150,7 +150,7 @@ internal fun ServiceBoard(vm: LoomModel, tick: Long, dismiss: () -> Unit) {
                                 }
                             }
                             if (rows.any { it.entry.watch != null } || batch.isNotEmpty()) {
-                                Row(Modifier.horizontalScroll(rememberScrollState()),
+                                Row(Modifier.phoneHorizontal(rememberScrollState()),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     val active = rows.count { it.entry.watch?.enabled == true }
                                     val open = rows.count { (it.entry.watch?.since ?: 0L) > 0 }

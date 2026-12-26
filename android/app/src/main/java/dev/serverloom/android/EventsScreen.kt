@@ -9,7 +9,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -77,12 +76,12 @@ internal fun EventsScreen(vm: LoomModel) {
     val stages = remember(local) { local.actions.groupBy { it.ref }.mapValues { it.value.lastStage() } }
     val active = remember(local) { local.activeCases().mapTo(mutableSetOf()) { it.ref } }
     Top("告警记录", "${a.unread} 条未读 · 手机与桌面") {
-        IconButton({ vm.navigate(Page.Patrol) }) {
+        GlassAction({ vm.navigate(Page.Patrol) }) {
             Icon(Icons.Outlined.Schedule, "手机定时巡检", tint = Accent)
         }
         if (a.canPoll)
-            IconButton(a::sync, enabled = !a.syncing) { Icon(Icons.Outlined.Refresh, "补读通知") }
-        IconButton({ vm.navigate(Page.Pair) }) { Icon(Icons.Outlined.PhonelinkSetup, "通知配对") }
+            GlassAction(a::sync, enabled = !a.syncing) { Icon(Icons.Outlined.Refresh, "补读通知") }
+        GlassAction({ vm.navigate(Page.Pair) }) { Icon(Icons.Outlined.PhonelinkSetup, "通知配对") }
     }
     if (a.syncing) LinearProgressIndicator(Modifier.fillMaxWidth())
     val follows = vm.services.follows
@@ -97,7 +96,7 @@ internal fun EventsScreen(vm: LoomModel) {
         }
     }
     if (!a.hasPair && local.plans.isEmpty() && local.events.isEmpty()) {
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        Column(Modifier.fillMaxSize().phoneVertical(rememberScrollState())) {
             EmptyState(
                 Icons.Outlined.Schedule,
                 "在手机上定时巡检",
@@ -153,7 +152,7 @@ internal fun EventsScreen(vm: LoomModel) {
         if (a.items.isEmpty())
             Note("尚未收到告警。请同时留意来源心跳和通知权限。", modifier = Modifier.padding(vertical = 24.dp))
     }
-    LazyColumn(
+    PhoneList(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -162,8 +161,7 @@ internal fun EventsScreen(vm: LoomModel) {
             val h = event.match(vm.inventory.hosts)
             Column(
                 Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Panel)
+                    .phoneGlass()
                     .clickable {
                         chosen = event
                         if (!event.read) a.markRead(event.key)
@@ -226,7 +224,7 @@ internal fun IncidentDialog(vm: LoomModel, e: Incident, dismiss: () -> Unit) {
         title = { Text(rules[e.rule] + if (e.recovery) " · 已恢复" else " · 触发记录") },
         text = {
             Column(
-                Modifier.verticalScroll(rememberScrollState()),
+                Modifier.phoneVertical(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(9.dp),
             ) {
                 Text(h?.name ?: "目标已更改，禁止跳转")
@@ -353,7 +351,7 @@ internal fun PairScreen(vm: LoomModel) {
     }
     Top("配对桌面通知", "仅转发所选目标的告警和恢复", vm::back)
     if (a.syncing) LinearProgressIndicator(Modifier.fillMaxWidth())
-    LazyColumn(
+    PhoneList(
         Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),

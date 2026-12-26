@@ -4,7 +4,6 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -27,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
+@Composable
 private fun Status?.tone(limits: List<Metric>, now: Long): Color =
     when {
         this == null || expired(now) -> Muted
@@ -54,6 +54,8 @@ internal fun FleetScreen(vm: LoomModel) {
     var compare by remember { mutableStateOf<List<FleetEvidence>?>(null) }
     var searching by remember { mutableStateOf(vm.search.isNotBlank()) }
     val now = clock()
+    val compactReadings = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.17f ||
+        veil.ui.LocalVeil.current.widthDp < 360
     val hosts = vm.inventory.hosts
     val groups = hosts.map { it.group }.distinct().sorted()
     compare?.let { snapshots -> FleetReview(vm, snapshots) { compare = null } }
@@ -71,6 +73,7 @@ internal fun FleetScreen(vm: LoomModel) {
                 painterResource(R.drawable.ic_loom),
                 null,
                 Modifier.size(36.dp),
+                colorFilter = if (veil.ui.LocalVeil.current.dark) null else androidx.compose.ui.graphics.ColorFilter.tint(Accent),
             )
             Spacer(Modifier.width(9.dp))
             Text(
@@ -86,7 +89,7 @@ internal fun FleetScreen(vm: LoomModel) {
             Text("巡燕", color = Muted, fontSize = 14.sp, letterSpacing = 2.sp)
         }
         if (hosts.isNotEmpty())
-            IconButton({
+            GlassAction({
                 searching = !searching
                 if (!searching) {
                     if (vm.groupRunning) vm.stopGroup()
@@ -96,7 +99,7 @@ internal fun FleetScreen(vm: LoomModel) {
                 Icon(Icons.Outlined.Search, "搜索服务器")
             }
         Box {
-            IconButton({ showAdd = true }) { Icon(Icons.Outlined.Add, "添加连接", tint = Accent) }
+            GlassAction({ showAdd = true }) { Icon(Icons.Outlined.Add, "添加连接", tint = Accent) }
             DropdownMenu(showAdd, { showAdd = false }) {
                 DropdownMenuItem(
                     { Text("添加服务器") },
@@ -117,15 +120,12 @@ internal fun FleetScreen(vm: LoomModel) {
     }
     if (hosts.isEmpty()) {
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(18.dp),
+            Modifier.fillMaxSize().phoneVertical(rememberScrollState()).padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             Column(
                 Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(
-                        Brush.linearGradient(listOf(Color(0xFF163540), Color(0xFF132535), Panel))
-                    )
+                    .phoneGlass()
                     .padding(21.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
@@ -153,22 +153,9 @@ internal fun FleetScreen(vm: LoomModel) {
                     letterSpacing = (-.4).sp,
                 )
                 Note("通过 SSH 直连 Linux 主机，在手机上巡检、查看历史、使用终端、管理文件和诊断异常。", Ink)
-                Button(
-                    { vm.navigate(Page.Import) },
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                ) {
-                    Icon(Icons.Outlined.FileOpen, null, Modifier.size(19.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("导入桌面连接包")
-                }
-                OutlinedButton(
-                    { vm.navigate(Page.Edit) },
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                ) {
-                    Icon(Icons.Outlined.Add, null, Modifier.size(19.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("手动添加服务器")
-                }
+                veil.ui.VeilButton("导入桌面连接包", { vm.navigate(Page.Import) }, Modifier.fillMaxWidth(), icon = "B064")
+                veil.ui.VeilButton("手动添加服务器", { vm.navigate(Page.Edit) }, Modifier.fillMaxWidth(),
+                    kind = veil.ui.VeilKind.Secondary, icon = "B037")
             }
             Section("开始前")
             Tip(Icons.Outlined.Key, "准备手机身份", "Windows SSH Agent 无法直接迁移。可导入私钥，也可在本机生成密钥并复制公钥。")
@@ -209,7 +196,7 @@ internal fun FleetScreen(vm: LoomModel) {
     }
     chosen?.let { e -> IncidentDialog(vm, e) { chosen = null } }
     Row(
-        Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+        Modifier.phoneHorizontal(rememberScrollState()).padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         FilterChip(vm.group == null, {
@@ -245,61 +232,66 @@ internal fun FleetScreen(vm: LoomModel) {
         if (list.isScrollInProgress || showAdd || following || vm.groupRunning || vm.writing)
             expanded = null
     }
-    LazyColumn(
+    PhoneList(
         Modifier.fillMaxSize(), state = list,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 3.dp, bottom = 16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    if (vm.groupRunning) "正在巡检" else "运维总览",
-                    Modifier.weight(1f), fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
-                )
-                if (!vm.groupRunning && shown.any { it.status != null }) {
-                    IconButton({
-                        compare = shown.mapNotNull { it.evidence(vm.inventory) }
-                    }) { Icon(Icons.Outlined.AutoAwesome, "对比巡检结果", tint = Accent) }
-                }
-                Button(
-                    { if (vm.groupRunning) vm.stopGroup() else vm.inspect(visible) },
-                    enabled = (visible.isNotEmpty() && vm.alerts.probing == null) || vm.groupRunning,
-                    contentPadding = PaddingValues(horizontal = 15.dp),
-                ) {
-                    Icon(if (vm.groupRunning) Icons.Outlined.Stop else Icons.Outlined.Refresh, null,
-                        Modifier.size(18.dp))
-                    Spacer(Modifier.width(5.dp))
+            Column(Modifier.fillMaxWidth().phoneGlass().padding(horizontal = 13.dp, vertical = 10.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        when {
-                            vm.groupRunning -> "取消"
-                            vm.favoritesOnly -> "检查收藏"
-                            vm.search.isNotEmpty() -> "检查结果"
-                            vm.group != null -> "检查本组"
-                            else -> "检查全部"
-                        }
+                        if (vm.groupRunning) "正在巡检" else "运维总览",
+                        Modifier.weight(1f), fontSize = 18.sp, fontWeight = FontWeight.SemiBold,
                     )
-                }
-            }
-            if (vm.groupRunning) Note("还剩 ${vm.checking.size} 台", Accent)
-            Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                FleetFilter.entries.forEach { mode ->
-                    val selected = mode == filter
-                    val count = if (mode == FleetFilter.All) visible.size else rows.count { it.bucket == mode }
-                    Column(
-                        Modifier.weight(1f).clickable { filter = mode }
-                            .background(if (selected) Accent.copy(alpha = .08f) else Color.Transparent),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                    if (!vm.groupRunning && shown.any { it.status != null }) {
+                        IconButton({
+                            compare = shown.mapNotNull { it.evidence(vm.inventory) }
+                        }) { Icon(Icons.Outlined.AutoAwesome, "对比巡检结果", tint = Accent) }
+                    }
+                    Button(
+                        { if (vm.groupRunning) vm.stopGroup() else vm.inspect(visible) },
+                        enabled = (visible.isNotEmpty() && vm.alerts.probing == null) || vm.groupRunning,
+                        contentPadding = PaddingValues(horizontal = 14.dp),
+                        shape = RoundedCornerShape(14.dp),
                     ) {
-                        Text(count.toString(), Modifier.padding(top = 6.dp), fontSize = 22.sp,
-                            fontWeight = FontWeight.Medium, color = when (mode) {
-                                FleetFilter.All -> Ink
-                                FleetFilter.Alert -> Bad
-                                FleetFilter.Review -> Warning
-                                FleetFilter.Ok -> Good
-                            })
-                        Text(mode.label, Modifier.padding(bottom = 7.dp), fontSize = 12.sp,
-                            color = if (selected) Ink else Muted)
-                        HorizontalDivider(thickness = 2.dp, color = if (selected) Accent else Hair)
+                        Icon(if (vm.groupRunning) Icons.Outlined.Stop else Icons.Outlined.Refresh, null,
+                            Modifier.size(18.dp))
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            when {
+                                vm.groupRunning -> "取消"
+                                vm.favoritesOnly -> "检查收藏"
+                                vm.search.isNotEmpty() -> "检查结果"
+                                vm.group != null -> "检查本组"
+                                else -> "检查全部"
+                            }
+                        )
+                    }
+                }
+                if (vm.groupRunning) Note("还剩 ${vm.checking.size} 台", Accent)
+                Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                    FleetFilter.entries.forEach { mode ->
+                        val selected = mode == filter
+                        val count = if (mode == FleetFilter.All) visible.size else rows.count { it.bucket == mode }
+                        Column(
+                            Modifier.weight(1f).clip(RoundedCornerShape(13.dp))
+                                .background(if (selected) Accent.copy(alpha = .10f) else Color.Transparent)
+                                .clickable { filter = mode },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Text(count.toString(), Modifier.padding(top = 6.dp), fontSize = 22.sp,
+                                fontWeight = FontWeight.Medium, color = when (mode) {
+                                    FleetFilter.All -> Accent
+                                    FleetFilter.Alert -> Bad
+                                    FleetFilter.Review -> Warning
+                                    FleetFilter.Ok -> Good
+                                })
+                            Text(mode.label, Modifier.padding(bottom = 7.dp), fontSize = 12.sp,
+                                color = if (selected) Ink else Muted)
+                            HorizontalDivider(Modifier.width(24.dp), thickness = 2.dp,
+                                color = if (selected) Accent else Color.Transparent)
+                        }
                     }
                 }
             }
@@ -352,7 +344,7 @@ internal fun FleetScreen(vm: LoomModel) {
                     Column(Modifier.weight(1f)) {
                         Text(h.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
                             overflow = TextOverflow.Ellipsis)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (!compactReadings) Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(h.group.ifBlank { "未分组" } + " · ", Modifier.widthIn(max = 82.dp),
                                 fontSize = 12.sp, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(h.address, fontSize = 12.sp, color = Muted,
@@ -375,16 +367,34 @@ internal fun FleetScreen(vm: LoomModel) {
                             tint = if (row.favorite) Warning else Muted)
                     }
                 }
+                if (compactReadings) {
+                    Text(h.group.ifBlank { "未分组" } + " · " + h.address, color = Muted,
+                        fontSize = 12.sp, lineHeight = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
                 if (row.problem != null) Note(row.problem, Warning)
                 if (running) LinearProgressIndicator(Modifier.fillMaxWidth())
                 else if (s != null && s.readings.isNotEmpty()) {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        limits.take(3).forEach { m ->
+                        limits.take(3).forEachIndexed { index, m ->
                             val v = s.readings[m.id]
                             val tint = if (s.expired(now)) Muted else if (v != null && v >= m.high) Bad else Ink
                             Column(Modifier.weight(1f)) {
-                                Note(m.label)
-                                Text(m.display(v), color = tint, fontWeight = FontWeight.Medium)
+                                if (compactReadings) {
+                                    Note(m.label)
+                                    Text(m.display(v), color = tint, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                                } else {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(m.label, Modifier.weight(1f), color = Muted, fontSize = 12.sp)
+                                        Text(m.display(v), color = tint, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                                Spacer(Modifier.height(5.dp))
+                                LinearProgressIndicator(
+                                    progress = { ((v ?: 0.0) / 100.0).toFloat().coerceIn(0f, 1f) },
+                                    modifier = Modifier.fillMaxWidth().height(4.dp),
+                                    color = if (tint == Ink) metricTint(index) else tint,
+                                    trackColor = Hair, drawStopIndicator = {},
+                                )
                             }
                         }
                     }
@@ -487,18 +497,18 @@ internal fun OverviewScreen(vm: LoomModel, h: Host) {
         }
     }
     Top(h.name, h.address, vm::back) {
-        IconButton({ vm.requireAuth(h) { checkingConnection = true } }) {
+        GlassAction({ vm.requireAuth(h) { checkingConnection = true } }) {
             Icon(Icons.AutoMirrored.Outlined.FactCheck, "连接分项诊断")
         }
-        IconButton({ vm.navigate(Page.Edit, h) }) { Icon(Icons.Outlined.Edit, "编辑连接") }
-        IconButton({ vm.requireAuth(h) { vm.inspect(listOf(h)) } }, enabled = !vm.groupRunning) {
+        GlassAction({ vm.navigate(Page.Edit, h) }) { Icon(Icons.Outlined.Edit, "编辑连接") }
+        GlassAction({ vm.requireAuth(h) { vm.inspect(listOf(h)) } }, enabled = !vm.groupRunning) {
             Icon(Icons.Outlined.Refresh, "重新检查")
         }
     }
     if (h.id in vm.checking) LinearProgressIndicator(Modifier.fillMaxWidth())
     Column(
         Modifier.fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .phoneVertical(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -542,32 +552,20 @@ internal fun OverviewScreen(vm: LoomModel, h: Host) {
                         else -> Note(s.detail, s.tone(limits, now))
                     }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        { vm.shell.open(h) },
-                        Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 6.dp),
-                    ) {
-                        Icon(Icons.Outlined.Terminal, null, Modifier.size(19.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("SSH 终端")
-                    }
-                    OutlinedButton(
-                        { vm.files.open(h) },
-                        Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 6.dp),
-                    ) {
-                        Icon(Icons.Outlined.Folder, null, Modifier.size(19.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("文件")
-                    }
+                val compactActions = veil.ui.LocalVeil.current.widthDp < 360 ||
+                    androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.17f
+                Row(
+                    Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    veil.ui.VeilButton("SSH 终端", { vm.shell.open(h) }, Modifier.weight(1f).fillMaxHeight(),
+                        kind = veil.ui.VeilKind.Secondary, icon = if (compactActions) null else "B157")
+                    veil.ui.VeilButton("文件", { vm.files.open(h) }, Modifier.weight(1f).fillMaxHeight(),
+                        kind = veil.ui.VeilKind.Secondary, icon = if (compactActions) null else "B055")
                 }
                 ServiceAccess(vm, h, modifier = Modifier.fillMaxWidth())
-                TextButton({ vm.assistant.start(host = h) }, Modifier.fillMaxWidth()) {
-                    Icon(Icons.Outlined.AutoAwesome, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("用 Codex 只读巡检")
-                }
+                veil.ui.VeilButton("用 Codex 只读巡检", { vm.assistant.start(host = h) },
+                    Modifier.fillMaxWidth(), icon = "B126")
             }
         }
         if (s != null && vm.available(h)) {
@@ -578,7 +576,7 @@ internal fun OverviewScreen(vm: LoomModel, h: Host) {
                         Spacer(Modifier.weight(1f))
                         Note(s.sample.moment(true))
                     }
-                    limits.forEach { m ->
+                    limits.forEachIndexed { index, m ->
                         val v = s.readings[m.id]
                         val color =
                             if (s.expired(now) || v == null) Muted
@@ -625,7 +623,7 @@ internal fun OverviewScreen(vm: LoomModel, h: Host) {
                                             .coerceIn(0f, 1f)
                                     },
                                     modifier = Modifier.fillMaxWidth().height(4.dp),
-                                    color = color,
+                                    color = if (color == Accent) metricTint(index) else color,
                                     trackColor = Hair,
                                     drawStopIndicator = {},
                                 )
@@ -638,7 +636,7 @@ internal fun OverviewScreen(vm: LoomModel, h: Host) {
                 PanelBox {
                     Section("历史趋势")
                     Row(
-                        Modifier.horizontalScroll(rememberScrollState()),
+                        Modifier.phoneHorizontal(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         limits
@@ -655,7 +653,7 @@ internal fun OverviewScreen(vm: LoomModel, h: Host) {
                     else {
                         if (options.isNotEmpty())
                             Row(
-                                Modifier.horizontalScroll(rememberScrollState()),
+                                Modifier.phoneHorizontal(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 (options + device)
@@ -667,7 +665,7 @@ internal fun OverviewScreen(vm: LoomModel, h: Host) {
                             }
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            modifier = Modifier.phoneHorizontal(rememberScrollState()),
                         ) {
                             listOf(3600L to "1 小时", 86400L to "24 小时", 604800L to "7 天").forEach {
                                 (seconds, label) ->
@@ -703,10 +701,13 @@ private fun HistoryPlot(curve: Curve, metric: Metric, interval: Long) {
     val peak = valid.maxOf { it.peak ?: it.value!! }
     val ceiling = if (metric.rate) maxOf(.1, peak * 1.08) else 100.0
     Note("最新 ${metric.display(valid.last().value)}    峰值 ${metric.display(peak)}", Ink)
+    val line = Hair
+    val stroke = Accent
+    val danger = Bad
     Canvas(Modifier.fillMaxWidth().height(135.dp)) {
         val w = size.width
         val h = size.height
-        for (n in 0..4) drawLine(Hair, Offset(0f, h * n / 4), Offset(w, h * n / 4), 1.dp.toPx())
+        for (n in 0..4) drawLine(line, Offset(0f, h * n / 4), Offset(w, h * n / 4), 1.dp.toPx())
         var previous: Pair<Point, Offset>? = null
         val gap = maxOf(interval, curve.step) * 1.5
         curve.points.forEach { p ->
@@ -723,9 +724,9 @@ private fun HistoryPlot(curve: Curve, metric: Metric, interval: Long) {
                 )
             previous?.let { (old, a) ->
                 if (!old.interrupted && !p.interrupted && p.time - old.time <= gap)
-                    drawLine(Accent, a, pos, 2.dp.toPx(), StrokeCap.Round)
+                    drawLine(stroke, a, pos, 2.dp.toPx(), StrokeCap.Round)
             }
-            drawCircle(if (value >= metric.high) Bad else Accent, 1.2.dp.toPx(), pos)
+            drawCircle(if (value >= metric.high) danger else stroke, 1.2.dp.toPx(), pos)
             previous = p to pos
         }
     }
@@ -734,4 +735,14 @@ private fun HistoryPlot(curve: Curve, metric: Metric, interval: Long) {
         Note(curve.to.moment(true))
     }
     Note("每点 ${curve.step} 秒 · ${valid.size} 个有效读数 · 断档不连线")
+}
+
+@Composable
+private fun metricTint(index: Int): Color {
+    val dark = veil.ui.LocalVeil.current.dark
+    return when (index) {
+        1, 4 -> if (dark) Color(0xFF8EBBFF) else Color(0xFF3469C3)
+        2 -> if (dark) Color(0xFFC4A7FF) else Color(0xFF7856C5)
+        else -> veil.ui.LocalVeil.current.colors.accent
+    }
 }

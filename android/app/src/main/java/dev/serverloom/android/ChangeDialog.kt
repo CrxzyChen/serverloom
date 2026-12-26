@@ -49,7 +49,7 @@ internal fun ChangeDialog(manager: RemoteFiles, edit: FileChange) {
     }
     AssistantSheet(if (review) "确认远端变更" else edit.kind.title, dismiss) {
         Column(
-            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            Modifier.weight(1f, fill = false).phoneVertical(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Section(manager.host?.name.orEmpty())
@@ -112,7 +112,7 @@ internal fun ChangeDialog(manager: RemoteFiles, edit: FileChange) {
                         "${edit.bytes.sizeLabel()} / 256 KiB · ${edit.content.count{it=='\n'}+1} 行"
                     )
                     DraftControls(manager, edit) { recover = true }
-                    Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    Row(Modifier.phoneHorizontal(rememberScrollState())) {
                         TextButton({ replacing = !replacing }) {
                             Text(if (replacing) "收起替换" else "查找替换")
                         }

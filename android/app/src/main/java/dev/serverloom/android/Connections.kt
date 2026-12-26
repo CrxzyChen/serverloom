@@ -7,7 +7,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -146,7 +145,7 @@ internal fun EditScreen(vm: LoomModel) {
     }
     if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        Modifier.fillMaxSize().phoneVertical(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         PanelBox {
@@ -452,7 +451,7 @@ internal fun ImportScreen(vm: LoomModel) {
     if (vm.previewBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (vm.preview.isEmpty()) {
         Column(
-            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            Modifier.fillMaxSize().phoneVertical(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             PanelBox {
@@ -494,7 +493,7 @@ internal fun ImportScreen(vm: LoomModel) {
     ) {
         if (keyTarget != null) Note("已找到匹配的连接。请核对下方账户和主机指纹，包内其他连接不会导入。")
         else Note("共 ${vm.preview.size} 台 · 已选 ${selected.size} 台。重复连接默认跳过，需要补充私钥时请勾选对应连接。")
-        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        PhoneList(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items(vm.preview, key = { it.host.id }) { row ->
                 val h = row.host
                 PanelBox {

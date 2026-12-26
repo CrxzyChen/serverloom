@@ -1,0 +1,117 @@
+/* Desktop tool interiors. Container rules only reshape the tool being
+   resized. Popovers and tables keep their original ordering and key bindings. */
+.workspace-home, .desktop-shell .settings-page, .desktop-shell .history-page {
+  padding: clamp(16px, 2.6cqw, 30px);
+  overflow-wrap: anywhere;
+}
+.workspace-home h1, .settings-page h1, .history-page h1 { font-size: 23px; font-weight: 640 }
+.workspace-home.first-host { display: flex; flex-direction: column; align-items: center; justify-content: safe center; text-align: center }
+.first-host img { width: 95px; margin-bottom: 21px }
+.first-host .home-secondary { justify-content: center; margin-top: 23px }
+.overview-title { display: flex; gap: 13px; align-items: center }
+.tool-symbol, .workspace-actions button > svg:first-child {
+  display: inline-grid; place-items: center; box-sizing: content-box;
+  color: var(--accent); background: var(--accent-soft); padding: 10px; border-radius: 12px;
+}
+.workspace-home > p { font-size: 13px; color: var(--secondary) }
+.workspace-actions { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 11px; margin: 23px 0 13px; border: 0 }
+.workspace-actions > button {
+  background: var(--layer); border: 1px solid var(--line); box-shadow: var(--shine);
+  padding: 17px 13px; border-radius: 14px; gap: 11px; overflow-wrap: anywhere;
+}
+.workspace-actions strong { font-size: 14px; font-weight: 600 }
+.workspace-actions small { font-size: 12px; line-height: 1.65; margin-top: 5px }
+.workspace-home .home-secondary button { border-radius: var(--round-control); font-size: 13px; min-height: 34px }
+.workspace-note, .monitor-pane .event-range, .tool-pane .pane-error {
+  background: var(--accent-soft); color: var(--accent); padding: 10px 13px;
+  font-size: 12px; border-radius: 11px; margin-top: 18px;
+}
+.tool-pane .pane-error { background: var(--danger-fill); color: var(--danger); margin: 8px 12px }
+.tool-pane > .tool-toolbar { padding: 10px 15px; background: var(--inset); gap: 9px; font-size: 13px }
+.tool-pane .tool-toolbar :is(button, code) { font-size: 12px }
+.tool-pane .tool-toolbar button { border-radius: 8px; min-height: 30px }
+.tool-pane > .tool-toolbar > strong { font-size: 14px }
+.tool-pane .terminal-host { background: #0d1e36; margin: 9px; padding: 8px 10px; border-radius: 11px; border: 1px solid var(--line) }
+[data-v-theme=light] .tool-pane .terminal-host { background: #f6faff }
+.terminal-find, .log-tools { background: var(--inset) }
+.tool-pane .file-desk { gap: 10px; padding: 10px; background: transparent }
+.file-desk > :is(.remote-pane,.local-list) {
+  background: var(--control); border: 1px solid var(--line); border-radius: 13px;
+  box-shadow: var(--shine); overflow: hidden;
+}
+.tool-pane .file-controls { padding-block: 5px; background: var(--inset); border-bottom: 1px solid var(--line) }
+.tool-pane .file-table tr:hover { background: var(--v-hover) }
+.tool-pane .file-table tr.selected { background: var(--accent-soft) }
+.file-table td, .file-table th { border-color: var(--line); font-size: 12px }
+.tool-pane .file-table th { background: var(--surface); color: var(--muted); font-weight: 500 }
+.file-table :is(button,svg) { color: var(--secondary) }
+.file-table td:first-child svg { color: var(--accent) }
+.file-table .file-row:hover button { color: var(--accent) }
+.file-preview .code-space { background: var(--canvas) }
+.file-preview .code-space .file-editor-input { border-radius: 0; background: transparent }
+.file-preview .code-space .file-editor-input:focus-visible { outline: 2px solid var(--v-focus); outline-offset: -2px }
+.file-desk:has(.file-preview.editing) { padding: 0 }
+.file-desk:has(.file-preview.editing) .remote-pane { border-radius: 0; border: none }
+.tool-pane .monitor-progress, .monitor-actions, .monitor-settings, .tool-caption { color: var(--secondary) }
+.monitor-content .metric-tabs { display: flex; gap: 5px; padding: 4px; width: fit-content; background: var(--inset); border: 1px solid var(--line); border-radius: 11px; margin-bottom: 14px }
+.metric-tabs button { color: var(--secondary); background: transparent; border-color: transparent }
+.monitor-content .metric-tabs button[aria-pressed=true] { color: var(--accent); background: var(--layer); border-color: var(--edge); box-shadow: var(--shine) }
+.monitor-content .monitor-metrics { gap: 11px; padding: 15px 0 }
+.monitor-metrics > div, .monitor-chart, .monitor-settings, .monitor-welcome, .monitor-content .gauge {
+  background: var(--layer); border-radius: var(--round-block);
+  border: 1px solid var(--line); box-shadow: var(--shine); padding: 14px;
+}
+.monitor-metrics > div strong { font-size: clamp(16px,2.5cqw,23px); font-weight: 600; line-height: 1.25 }
+.monitor-metrics > div svg, .monitor-content .chart-legend span:first-child { color: var(--accent) }
+.monitor-metrics > div:nth-child(2) svg, .monitor-content .chart-legend span:nth-child(2) { color: var(--veil-blue) }
+.monitor-pane .chart-tx { stroke: var(--veil-blue) }
+.chart-grid { stroke-dasharray: 4 5 }
+.monitor-chart .chart-heading { font-size: 12px }
+.monitor-chart .chart-heading strong { font-size: 14px; color: var(--text) }
+.monitor-chart .chart-legend { font-size: 12px; margin: 14px 0 0; flex-wrap: wrap }
+.monitor-pane .monitor-settings { margin-bottom: 14px }
+.monitor-pane .monitor-welcome { padding: 22px }
+.monitor-fields :is(label,input), .monitor-filters select { max-width: 100% }
+.monitor-modules { background: var(--control); border-radius: 11px; overflow: hidden }
+.health-strip strong svg { color: var(--accent) }
+.center-workspace :is(.plan,.schedule-run,.results,.service-board .line,.history-row,.schedule-confirm) { border-radius: 11px }
+.center-workspace .scheduler-pane { padding: clamp(16px, 2.5cqw, 27px); min-width: 0; overflow-wrap: anywhere }
+.schedule-form { padding: 16px; border: 1px solid var(--line); border-radius: var(--round-block); background: var(--layer) }
+.schedule-form fieldset { min-width: 0 }
+.schedule-grid > * { min-width: 0 }
+.schedule-checks { padding: 10px; border-radius: 9px; background: var(--inset) }
+.schedule-heading { flex-wrap: wrap }
+.desktop-shell .history-page .history-row { padding: 15px 13px; background: var(--control); border: 1px solid var(--line); margin-top: 7px }
+.desktop-shell .history-page .history-row:hover { background: var(--layer) }
+.settings-page .setting-row, .settings-page > .update-settings, .settings-page .backup-center {
+  margin-block: 13px; padding: 16px; border: 1px solid var(--line);
+  border-radius: var(--round-block); background: var(--layer); box-shadow: var(--shine); scroll-margin-top: 16px;
+}
+.settings-page .setting-row { gap: 13px; flex-wrap: wrap; align-items: center }
+.settings-page .setting-row > div:first-child { flex: 1 1 210px }
+.settings-page .setting-row :is(label,input) { accent-color: var(--v-action) }
+.settings-page .setting-actions { min-width: 0; justify-content: flex-start }
+.settings-page .setting-row p { margin-top: 5px }
+.settings-page veil-switch { max-width: 100%; flex: none }
+.settings-page .setting-row.appearance { margin-top: 17px }
+dialog :is(.case-review,.schedule-confirm,.sample,.scope,.event,.service-row) { border-radius: 9px }
+dialog .case-form textarea { font-size: 13px; line-height: 1.6 }
+dialog :is(.notice,.consent,.review,.confirm,.warning,.case-note) { overflow-wrap: anywhere }
+dialog :is(footer,.actions,.buttons,.controls) { flex-wrap: wrap }
+dialog .watch-timeline .bars button { min-width: 0 }
+:is(.inspector,.monitor-pane,.service-board,.watch-content,.history-page) :is(select,input:not([type=checkbox],[type=radio])) { border-radius: var(--round-control) }
+@container workspace (max-width: 810px) {
+  .workspace-actions { grid-template-columns: minmax(0,1fr); gap: 8px }
+  .workspace-actions > button { padding: 11px 13px }
+  .monitor-content .monitor-metrics { grid-template-columns: repeat(2,minmax(0,1fr)) }
+}
+@container workspace (max-width: 570px) {
+  .tool-pane .file-desk { padding: 5px }
+  .schedule-form { padding: 12px }
+  .scheduler-pane .schedule-form .schedule-grid { grid-template-columns: minmax(0,1fr) }
+  .settings-page .setting-row, .settings-page .backup-center { padding: 12px }
+  .setting-actions { gap: 8px }
+  .tool-pane > .tool-toolbar { gap: 6px; padding: 8px 10px }
+  .monitor-content .monitor-metrics { gap: 8px }
+  .monitor-metrics > div { padding: 11px }
+}

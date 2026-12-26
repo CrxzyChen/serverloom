@@ -4,7 +4,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
@@ -56,7 +55,7 @@ internal fun FilesScreen(vm: LoomModel) {
     Top(preview?.file?.name ?: "文件", manager.host?.name.orEmpty() + " · SFTP", vm::back) {
         if (!busy) {
             if (preview == null) {
-                IconButton(
+                GlassAction(
                     {
                         inSearch = !inSearch
                         if (!inSearch) {
@@ -68,13 +67,13 @@ internal fun FilesScreen(vm: LoomModel) {
                 ) {
                     Icon(Icons.Outlined.Search, "搜索目录")
                 }
-                IconButton({ manager.list(folder?.path ?: ".") }) {
+                GlassAction({ manager.list(folder?.path ?: ".") }) {
                     Icon(Icons.Outlined.Refresh, "重新连接并刷新")
                 }
-                IconButton({ vm.navigate(Page.Overview, manager.host) }) {
+                GlassAction({ vm.navigate(Page.Overview, manager.host) }) {
                     Icon(Icons.Outlined.Close, "关闭文件管理器")
                 }
-            } else IconButton({ download = preview.file }) { Icon(Icons.Outlined.Download, "下载文件") }
+            } else GlassAction({ download = preview.file }) { Icon(Icons.Outlined.Download, "下载文件") }
         } else TextButton({ manager.cancel() }) {
             Text(when {
                 manager.following -> "停止跟随"
@@ -129,7 +128,7 @@ internal fun FilesScreen(vm: LoomModel) {
         }
     if (folder != null && preview == null) {
         Row(
-            Modifier.fillMaxWidth().background(Panel).padding(start = 5.dp, end = 12.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 14.dp).phoneGlass().padding(start = 5.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton({ manager.back() }, enabled = folder.path != "/" && !busy) {
@@ -148,32 +147,23 @@ internal fun FilesScreen(vm: LoomModel) {
                 Icon(Icons.Outlined.Edit, "输入绝对路径", tint = Muted)
             }
         }
-        if (!inSearch)
+        if (!inSearch) {
+            val scale = androidx.compose.ui.platform.LocalDensity.current.fontScale
             Row(
-                Modifier.fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp)
+                    .phoneHorizontal(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
-                FilledTonalButton(
-                    {
-                        manager.beginPick()
-                        pick.launch(arrayOf("*/*"))
-                    },
-                    enabled = !busy,
-                ) {
-                    Icon(Icons.Outlined.FileUpload, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("上传")
+                val width = veil.ui.LocalVeil.current.widthDp
+                val buttonWidth = maxOf((width - 49).dp / 4f, (66 * scale).dp)
+                FileShortcut("上传", "B065", buttonWidth, !busy) {
+                    manager.beginPick()
+                    pick.launch(arrayOf("*/*"))
                 }
-                OutlinedButton({ manager.begin(FileAction.Folder) }, enabled = !busy) {
-                    Text("新建目录")
-                }
-                OutlinedButton({ manager.begin(FileAction.Create) }, enabled = !busy) {
-                    Text("新建文本")
-                }
+                FileShortcut("新建目录", "B056", buttonWidth, !busy) { manager.begin(FileAction.Folder) }
+                FileShortcut("新建文本", "B057", buttonWidth, !busy) { manager.begin(FileAction.Create) }
                 Box {
-                    OutlinedButton({ batchMenu = true }, enabled = !busy) { Text("批量传输") }
+                    FileShortcut("批量传输", "B067", buttonWidth, !busy) { batchMenu = true }
                     DropdownMenu(batchMenu, { batchMenu = false }) {
                         if (!canBatch)
                             DropdownMenuItem({ Text(if (transfer?.active == true) "已有批次在传输" else "需免交互解锁的密钥") }, {}, enabled = false)
@@ -190,6 +180,7 @@ internal fun FilesScreen(vm: LoomModel) {
                     }
                 }
             }
+        }
         if (inSearch)
             Row(
                 Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
@@ -228,9 +219,9 @@ internal fun FilesScreen(vm: LoomModel) {
         }
         if (folder.rows.isEmpty()) Note("当前目录或筛选结果为空", modifier = Modifier.padding(16.dp))
         key(folder.path, folder.offset, manager.filter) {
-            LazyColumn(
-                Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+            PhoneList(
+                Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 4.dp).phoneGlass(),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
             ) {
                 items(folder.rows, key = { it.name }) { f ->
                     val isDir = f.kind == "dir"
@@ -242,16 +233,15 @@ internal fun FilesScreen(vm: LoomModel) {
                                 else manager.show(f, if (f.name.endsWith(".log", true)) -1 else 0)
                             }
                             .padding(vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(
+                        Symbol(
                             when {
                                 isDir -> Icons.Outlined.Folder
                                 isFile -> Icons.Outlined.Description
                                 else -> Icons.Outlined.Link
                             },
-                            null,
                             tint = if (isDir) Accent else Muted,
                         )
                         Column(Modifier.weight(1f)) {
@@ -337,7 +327,7 @@ internal fun FilesScreen(vm: LoomModel) {
                 Accent,
                 Modifier.padding(horizontal = 16.dp),
             )
-        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
+        Row(Modifier.phoneHorizontal(rememberScrollState()).padding(horizontal = 8.dp)) {
             if (preview.file.size in 0..MAX_EDIT_BYTES.toLong())
                 TextButton({ manager.begin(FileAction.Edit, preview.file) }, enabled = !busy) {
                     Text("编辑")
@@ -396,7 +386,7 @@ internal fun FilesScreen(vm: LoomModel) {
                 if (manager.following && scroll.maxValue != Int.MAX_VALUE)
                     scroll.scrollTo(scroll.maxValue)
             }
-            Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(14.dp)) {
+            Column(Modifier.fillMaxSize().phoneVertical(scroll).padding(14.dp)) {
                 SelectionContainer {
                     Text(
                         shown.ifEmpty { if (lineQuery.isNotEmpty()) "本段没有匹配行" else "（空文件）" },
@@ -459,5 +449,19 @@ internal fun FilesScreen(vm: LoomModel) {
             manager.choose(file)
             save.launch(file.name)
         }
+    }
+}
+
+@Composable
+private fun FileShortcut(label: String, icon: String, width: androidx.compose.ui.unit.Dp, enabled: Boolean, onClick: () -> Unit) {
+    Column(
+        Modifier.width(width).heightIn(min = 62.dp).phoneGlass("tool")
+            .clickable(enabled = enabled, role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .padding(vertical = 7.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+    ) {
+        veil.ui.VeilIcon(icon, size = 20.dp, tint = if (enabled) Accent else Muted)
+        Text(label, fontSize = 12.sp, lineHeight = 16.sp, color = if (enabled) Ink else Muted)
     }
 }

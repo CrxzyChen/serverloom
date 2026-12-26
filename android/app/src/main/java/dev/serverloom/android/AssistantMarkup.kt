@@ -52,7 +52,7 @@ internal fun replyBlocks(raw: String): List<ReplyBlock> {
 
 private val inlineMark = Regex("""\*\*([^*\n]{1,256})\*\*|`([^`\n]{1,256})`""")
 
-private fun richText(text: String): AnnotatedString = buildAnnotatedString {
+private fun richText(text: String, accent: androidx.compose.ui.graphics.Color): AnnotatedString = buildAnnotatedString {
     if (text.length > 18000) {
         append(text)
         return@buildAnnotatedString
@@ -74,7 +74,7 @@ private fun richText(text: String): AnnotatedString = buildAnnotatedString {
             if (match.groups[1] != null)
                 withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(match.groupValues[1]) }
             else
-                withStyle(SpanStyle(fontFamily = Mono, color = Accent)) {
+                withStyle(SpanStyle(fontFamily = Mono, color = accent)) {
                     append(match.groupValues[2])
                 }
             pos = match.range.last + 1
@@ -91,7 +91,8 @@ internal fun AssistantMarkup(text: String) {
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         for (block in blocks) {
             if (block.language == null) {
-                val styled = remember(block.text) { richText(block.text.trim('\n')) }
+                val accent = Accent
+                val styled = remember(block.text, accent) { richText(block.text.trim('\n'), accent) }
                 if (styled.isNotEmpty())
                     SelectionContainer { Text(styled, fontSize = 15.sp, lineHeight = 24.sp) }
             } else {
@@ -119,7 +120,7 @@ internal fun AssistantMarkup(text: String) {
                             fontFamily = Mono,
                             fontSize = 13.sp,
                             lineHeight = 20.sp,
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            modifier = Modifier.phoneHorizontal(rememberScrollState()),
                         )
                     }
                 }

@@ -971,7 +971,7 @@ function fileKey(event) {
 .file-controls .paths input { flex:1 1 125px; min-height:30px; font-family:Consolas, monospace; }
 .paths button[aria-pressed=true] { color:var(--warning); }
 .crumbs { display:flex; gap:2px; align-items:center; padding:0 12px; overflow:auto; border-bottom:1px solid var(--line); }
-.crumbs button,.file-notice button { flex:none; white-space:nowrap; background:none; border:0; color:#a6b4c5; }
+.crumbs button,.file-notice button { flex:none; white-space:nowrap; background:none; border:0; color:var(--muted); }
 .crumbs button { width:auto; margin:0; justify-content:center; }
 .crumbs svg,.crumbs select { flex:none; }
 .crumbs button:not(:disabled):hover { background:var(--raised); color:var(--text); }
@@ -979,7 +979,7 @@ function fileKey(event) {
 .file-controls select { min-height:28px; padding:4px 6px; max-width:145px; font-size:12px; }
 .file-filters label,.file-dialog .include { display:flex; flex-direction:row; align-items:center; gap:6px; font-size:12px; cursor:pointer; min-height:28px; }
 .files-pane input[type=checkbox] { min-width:14px; flex:none; width:14px; height:14px; accent-color:var(--accent); cursor:pointer; margin:0; }
-.file-notice,.transfer-panel { padding:6px 13px; color:#a3b1c2; font-size:12px; display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; overflow-wrap:anywhere; line-height:1.55; }
+.file-notice,.transfer-panel { padding:6px 13px; color:var(--muted); font-size:12px; display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; overflow-wrap:anywhere; line-height:1.55; }
 .file-notice strong { color:var(--text); font-weight:500; }
 .transfer-panel { border-block:1px solid var(--line); }
 .summary { flex:1; min-width:110px; line-height:1.8; }
@@ -1000,7 +1000,7 @@ summary { cursor:pointer; }
 .file-table td button { min-height:28px; max-width:46cqw; }
 .file-table td button span { text-overflow:ellipsis; white-space:nowrap; overflow:hidden; }
 .more { width:100%; padding:10px; color:var(--accent); }
-.file-dialog p { color:#a6b4c5; margin:12px 0; overflow-wrap:anywhere; }
+.file-dialog p { color:var(--muted); margin:12px 0; overflow-wrap:anywhere; }
 .file-dialog code { display:block; background:var(--canvas); padding:10px; overflow-wrap:anywhere; margin-bottom:14px; }
 .file-dialog input { margin-top:6px; }
 .file-dialog textarea { width:100%; min-height:96px; height:min(25vh,200px); resize:vertical; font:12px/1.6 Consolas,monospace; }

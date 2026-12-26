@@ -113,7 +113,7 @@ footer button:first-child { margin-right: auto; }
 summary { cursor: pointer; min-height: 28px; }
 .mapping { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .time-left { font-variant-numeric:tabular-nums; }
-.mapping code, .scope, .time-left { color: #9eaec0; font-size: 12px; }
+.mapping code, .scope, .time-left { color: var(--muted); font-size: 12px; }
 .scope, h3, .problem { margin: 12px 0; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--canvas); padding: 12px; font: 12px/1.8 'Cascadia Code', Consolas, monospace; user-select: text; }
 .problem { color: var(--warning); }

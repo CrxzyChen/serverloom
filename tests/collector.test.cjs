@@ -115,6 +115,16 @@ test('trend lines follow the saved sample interval and display isolated readings
   assert.equal(chart.dots.length,0)
  }
 })
+test('Veil chart shading never crosses missing intervals and the cursor keeps actual sample times',async()=>{
+ const {chartGeometry,trafficSamples}=await import('../src/lib/monitor.mjs')
+ const rx={from:0,to:60,stepSeconds:10,points:[{time:0,value:0},{time:10,value:20},{time:20,value:null,invalid:1},{time:30,value:10},{time:40,value:12}]}
+ const tx={points:[{time:10,value:0},{time:15,value:8},{time:30,value:10,invalid:1,coverageSeconds:0}]}
+ const {areas}=chartGeometry(rx,30,10)
+ assert.equal(areas.length,2)
+ assert.match(areas[0],/^0,170 .* 100,170$/)
+ assert.match(areas[1],/^300,170 .* 400,170$/)
+ assert.deepEqual(trafficSamples(rx,tx),[{time:0,rx:0},{time:10,rx:20,tx:0},{time:15,tx:8},{time:20},{time:30,rx:10},{time:40,rx:12}])
+})
 test('totals distinguish zero from missing history and count only recorded traffic', async () => {
  const {recordedTotal,chartGeometry}=await import('../src/lib/monitor.mjs')
  const reset={time:0,total:0,value:null,invalid:1,coverageSeconds:0}

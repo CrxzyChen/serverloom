@@ -23,18 +23,75 @@ try {
   await page.getByText('待补全：SSH 用户名、私钥文件', { exact: true }).waitFor()
   await page.reload()
   await page.getByRole('button', { name: /香港生产节点 · 测试资产 hk.example.invalid/ }).click()
+  const more = page.getByRole('button', { name: '服务器菜单 香港生产节点 · 测试资产' })
+  await page.mouse.move(10, 10)
+  const layout = await more.evaluate(button => {
+    const row = button.previousElementSibling
+    const bounds = row.getBoundingClientRect()
+    const menu = button.getBoundingClientRect()
+    const group = button.closest('.server-group').querySelector('.group-heading > button:last-child').getBoundingClientRect()
+    return {
+      visible: getComputedStyle(button).opacity === '1',
+      centered: Math.abs((bounds.top + bounds.bottom) - (menu.top + menu.bottom)) < 1,
+      aligned: Math.abs((group.left + group.right) - (menu.left + menu.right)) < 1,
+      clear: row.querySelector('span').getBoundingClientRect().right + 4 <= menu.left,
+      square: menu.width === menu.height && menu.width >= 28,
+    }
+  })
+  assert.deepEqual(layout, { visible: true, centered: true, aligned: true, clear: true, square: true })
+  await more.click()
+  await page.getByRole('menuitem', { name: '打开概览' }).waitFor()
+  await page.keyboard.press('Escape')
   await page.getByRole('button', { name: '制定巡检计划', exact: true }).click()
   assert.match(await page.getByRole('textbox', { name: '发送给 Codex 的任务' }).inputValue(), /巡检/)
   await page.screenshot({ path: 'artifacts/workspace-server.png' })
+  const themeButton = page.getByRole('button',{ name:'切换至浅色', exact:true })
+  await themeButton.click()
+  assert.match(await page.getByRole('textbox', { name: '发送给 Codex 的任务' }).inputValue(), /巡检/)
+  assert.deepEqual(await page.evaluate(() => {
+    const style = getComputedStyle(document.documentElement)
+    return [style.colorScheme,style.getPropertyValue('--text').trim().toLowerCase(),style.getPropertyValue('--v-accent').trim().toLowerCase()]
+  }), ['light','#15223a','#008e85'])
   await page.getByRole('button', { name: '运行时设置', exact: true }).click()
   const { version } = JSON.parse(await readFile('resources/runtime/manifest.json', 'utf8'))
   await page.getByText(version + ' · 本地 stdio 通信', { exact: true }).waitFor()
   await page.getByRole('button', { name: '停止运行时', exact: true }).waitFor({ timeout: 45000 })
   assert.equal(await page.getByRole('main').getByRole('button', { name: '登录 ChatGPT', exact: true }).isEnabled(), true)
+  await page.locator('veil-switch[label="实色面板"]').click()
+  await page.waitForSelector('html[data-v-solid]')
+  assert.equal(await page.locator('.center-workspace').evaluate(el=>getComputedStyle(el).backdropFilter),'none')
   await page.screenshot({ path: 'artifacts/runtime-ready.png' })
+  // A tool tab can be active while the settings index is still visible.
+  const startupLink = page.locator('.settings-links').getByRole('button', { name: '后台与启动' })
+  const startupInput = page.locator('#startup input').first()
+  const settingsSize = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getContentSize())
+  await page.getByRole('tab').first().click()
+  await page.locator('.settings-page').waitFor({ state: 'detached' })
+  const showSettingsIndex = async () => {
+    if (!await startupLink.isVisible()) {
+      await page.getByRole('button', { name: '切换侧边栏', exact: true }).click()
+    }
+  }
+  await showSettingsIndex()
+  await startupLink.click()
+  await startupInput.click({ trial: true, timeout: 5000 })
+  // Never change the real Windows login item during the hit test.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1024, 720))
+  await page.waitForFunction(() => matchMedia('(max-width: 1199px)').matches)
+  await page.getByRole('button', { name: '运行时设置', exact: true }).click()
+  await showSettingsIndex()
+  await startupLink.click()
+  await page.locator('.asset-panel').waitFor({ state: 'hidden', timeout: 5000 })
+  await startupInput.click({ trial: true, timeout: 5000 })
+  await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h), settingsSize)
   await page.getByRole('button', { name: '停止运行时', exact: true }).click()
   await page.reload()
   assert.equal(await page.evaluate(async () => (await window.servers.load()).runtime.state), 'stopped')
+  await page.waitForSelector('html[data-veil="node"][data-v-theme="light"][data-v-solid]')
+  await page.getByRole('button', { name:'切换至深色', exact:true }).click()
+  await page.getByRole('button', { name:'运行时设置', exact:true }).click()
+  await page.locator('veil-switch[label="实色面板"]').click()
+  await page.waitForSelector('html[data-v-theme="dark"]:not([data-v-solid])')
   await page.getByRole('button', { name: /操作记录/ }).click()
   await page.getByRole('main').getByText('保存服务器', { exact: true }).waitFor()
   await page.screenshot({ path: 'artifacts/history.png' })

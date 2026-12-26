@@ -24,7 +24,7 @@ internal fun HealthFilters(book: ServiceBook, now: Long, current: String, enable
     val labels = healthNames + mapOf("interrupted" to "检查中断", "quiet" to "维护静默")
     val visible = labels.filter { (key, _) -> counts.getValue(key) > 0 || current == key }
     if (visible.isEmpty()) return
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+    Row(Modifier.fillMaxWidth().phoneHorizontal(rememberScrollState()),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         if (home) Spacer(Modifier.width(10.dp))
         Note(if (home) "本机监控" else "后台")
@@ -89,6 +89,7 @@ internal fun ServiceContinuity(vm: LoomModel, row: FollowState, now: Long, batch
     preview?.let { WatchPreviewDialog(vm, it) { preview = null } }
 }
 
+@Composable
 private fun barColor(code: String): Color = when (code) {
     "g" -> Good
     "b" -> Bad
@@ -134,7 +135,7 @@ private fun HistoryChart(watch: ServiceWatch, now: Long) {
             }
         }
     }
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(9.dp),
+    Row(Modifier.phoneHorizontal(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(9.dp),
         verticalAlignment = Alignment.CenterVertically) {
         for ((code, label) in listOf("g" to "正常", "b" to "异常", "u" to "待核对", "gap" to "中断",
                 "p" to "暂停", "empty" to "无记录")) {

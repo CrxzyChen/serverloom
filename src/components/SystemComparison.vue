@@ -51,16 +51,16 @@ const date = t => new Date(t * 1000).toLocaleString('zh-CN', { hour12:false })
   </section>
 </template>
 <style scoped>
-.comparison { padding:16px 0; color:#a6b4c5; line-height:1.7; font-size:12px; overflow-wrap:anywhere; border-top:1px solid var(--line); }
+.comparison { padding:16px 0; color:var(--muted); line-height:1.7; font-size:12px; overflow-wrap:anywhere; border-top:1px solid var(--line); }
 .comparison h3, strong { color:var(--text); font-weight:550; }
 .comparison h3 { margin:10px 0 4px; }
 header, .legend { display:flex; align-items:baseline; gap:6px 16px; flex-wrap:wrap; }
 .plot { padding:14px 0 10px; }
 svg { width:100%; height:106px; display:block; }
 .series0 { color:var(--accent); }
-.series1 { color:#b7a4ef; }
-.series2 { color:#e7b85d; }
+.series1 { color:var(--veil-violet); }
+.series2 { color:var(--warning); }
 ul { margin:5px 0 10px; padding-left:20px; color:var(--text); }
 li::marker { color:var(--warning); }
-time { color:#a6b4c5; }
+time { color:var(--muted); }
 </style>

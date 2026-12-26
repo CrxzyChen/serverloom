@@ -5,7 +5,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -48,7 +47,7 @@ internal fun FleetReview(vm: LoomModel, rows: List<FleetEvidence>, close: () -> 
     ) {
         if (!preview) {
             Note("已选 ${chosen.size} / 8 台 · 当前筛选有 ${rows.size} 台可对照。按异常优先预选。")
-            LazyColumn(Modifier.weight(1f, fill = false)) {
+            PhoneList(Modifier.weight(1f, fill = false)) {
                 items(rows, key = { it.host.id }) { (h, result, limits, patrol) ->
                     val on = h.id in ids
                     val enabled = on || ids.size < 8
@@ -79,7 +78,7 @@ internal fun FleetReview(vm: LoomModel, rows: List<FleetEvidence>, close: () -> 
             }
         } else {
             Column(
-                Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+                Modifier.weight(1f, fill = false).phoneVertical(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Note(
@@ -253,7 +252,7 @@ internal fun DiagnosticPreview(vm: LoomModel, status: Status) {
             title = { Text("诊断摘要") },
             text = {
                 Column(
-                    Modifier.verticalScroll(rememberScrollState()),
+                    Modifier.phoneVertical(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Note("只含时间、状态和指标。未包含主机名、账号、路径、命令和日志。进入助手后仍需确认发送。", Accent)

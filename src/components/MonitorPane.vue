@@ -8,7 +8,8 @@ import SystemComparison from './SystemComparison.vue'
 import { classifyStatus, healthLabels } from '../../electron/health.mjs'
 import { readResources, summarizeResources } from '../../electron/resource-alerts.mjs'
 import ResourceReadings from './ResourceReadings.vue'
-import { chartGeometry, recordedTotal, bytes } from '../lib/monitor.mjs'
+import TrafficPlot from './TrafficPlot.vue'
+import { recordedTotal, bytes } from '../lib/monitor.mjs'
 
 const props = defineProps({server: Object, active: Boolean, thresholds: Object, eventFocus:Object})
 const emit = defineEmits(['ask','clear-event'])
@@ -41,10 +42,6 @@ const tx = computed(() => history.value?.tx)
 const lastRead = computed(() => history.value?.readAt)
 const currentResources = computed(() => readResources(state.value?.data, now.value))
 const maximum = computed(() => Math.max(1024, ...[...(rx.value?.points || []), ...(tx.value?.points || [])].map(p => p.value || 0)))
-const charts = computed(() => [rx.value, tx.value].map((data, i) => ({
-  name: i ? 'chart-tx' : 'chart-rx',
-  ...chartGeometry(data, maximum.value, history.value?.interval)
-})))
 const cached = computed(() => {
   const data = history.value
   return !!data && (!!error.value || data.serverId !== props.server.id || data.version !== props.server.connectionVersion ||
@@ -240,14 +237,7 @@ onBeforeUnmount(() => {
     <template v-if="network">
     <div class="monitor-chart">
       <div class="chart-heading"><strong>带宽趋势{{ history?.entity ? ' · ' + history.entity : '' }}</strong><span>纵轴上限 {{bytes(maximum,true)}}</span></div>
-      <svg viewBox="0 0 600 190" preserveAspectRatio="none" role="img" aria-label="历史网卡接收和发送速率，断档不连接">
-        <path d="M0 170H600 M0 95H600 M0 20H600" class="chart-grid"/>
-        <line v-if="eventX!=null" :x1="eventX" :x2="eventX" y1="12" y2="178" stroke="var(--warning)" stroke-dasharray="4 4"/>
-        <template v-for="chart in charts" :key="chart.name">
-          <polyline v-for="(line,i) in chart.lines" :key="'line'+i" :points="line" :class="chart.name"/>
-          <circle v-for="(dot,i) in chart.dots" :key="'dot'+i" :cx="dot[0]" :cy="dot[1]" r="2" :class="chart.name"/>
-        </template>
-      </svg>
+      <TrafficPlot :rx="rx" :tx="tx" :interval="history?.interval" :maximum="maximum" :event-x="eventX"/>
       <div class="chart-heading"><span>{{history ? date(history.from) : '—'}}</span><span>{{history ? date(history.to) : '—'}}</span></div>
       <p class="chart-legend"><span>接收</span><span>发送</span>分辨率 {{rx?.resolutionSeconds||'—'}} 秒 · 缺失数据留空</p>
       <p v-if="rx?.coverageSeconds != null && tx?.coverageSeconds != null" class="tool-caption">有效覆盖 · 接收 {{Math.round(rx.coverageSeconds)}} 秒 · 发送 {{Math.round(tx.coverageSeconds)}} 秒</p>

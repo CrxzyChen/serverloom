@@ -83,7 +83,22 @@ class PatrolWorkflowTest {
             assertTrue("空间不足 1 行" in ai.draft && "超时 1 行" in ai.draft)
             val privateText = listOf("synthetic-only", "No space left", h.host, h.name, "复查前已调整归档时段")
             assertTrue(privateText.none { it in ai.draft })
-            compose.onNodeWithContentDescription("发送给 Codex").performClick()
+            // A new Responses connection must be confirmed before its first send.
+            val model = fixture.models.single()
+            compose.onNodeWithContentDescription("发送给 Codex").assertIsNotEnabled()
+            compose.onNodeWithContentDescription("模型与目标").performClick()
+            // A previous discussion may prefill the model without confirming this endpoint.
+            if (ai.chat.options.model == model) {
+                compose.onNodeWithText(model).assertIsDisplayed()
+            } else {
+                compose.onNodeWithText("请选择模型").performClick()
+                compose.onNodeWithText(model).performClick()
+            }
+            compose.onNodeWithText("应用设置").performClick()
+            waitFor { !ai.busy && ai.selectedModel == model && ai.canSend }
+            assertTrue(fixture.bodies.isEmpty())
+            assertEquals(DiagnosticTargets(), ai.chat.targets)
+            compose.onNodeWithContentDescription("发送给 Codex").assertIsEnabled().performClick()
             waitFor { !ai.streaming && ai.chat.turns.size == 1 }
             val body = fixture.bodies.single()
             assertTrue("空间不足 1 行" in body)

@@ -7,7 +7,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -113,7 +112,7 @@ internal fun ExportScreen(vm: LoomModel) {
             phrase == repeat &&
             phrase.encodeToByteArray().decodeToString() == phrase
     Column(Modifier.fillMaxSize()) {
-        LazyColumn(
+        PhoneList(
             Modifier.fillMaxWidth().weight(1f),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),

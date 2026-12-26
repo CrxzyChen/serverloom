@@ -2,6 +2,21 @@
 import { ref, onMounted, onBeforeUnmount, watch, nextTick } from 'vue'
 import { ClipboardPaste, Copy, Search, ChevronDown, ChevronUp, X, Plus } from 'lucide-vue-next'
 import { Terminal } from '@xterm/xterm'
+import { dark } from '../appearance.js'
+
+// xterm paints its own opaque buffer. Theme changes must not recreate the PTY.
+function consoleTheme() {
+  return dark.value
+    ? { background: '#0d1e36', foreground: '#e3edff', cursor: '#67f3e2', selectionBackground: '#275678' }
+    : { background: '#f6faff', foreground: '#15223a', cursor: '#00686d', selectionBackground: '#b6dee9',
+        black:'#101c31', red:'#b42a47', green:'#067253', yellow:'#855600', blue:'#215abc', magenta:'#7a41ae', cyan:'#006775', white:'#526887',
+        brightBlack:'#526889', brightRed:'#b12642', brightGreen:'#006747', brightYellow:'#885300', brightBlue:'#215cce', brightMagenta:'#753da6', brightCyan:'#006977', brightWhite:'#384f6d' }
+}
+watch(dark, () => {
+  if (!terminal || disposed) return
+  terminal.options.theme = consoleTheme()
+  if (term.value && search) find(false, true)
+})
 import { FitAddon } from '@xterm/addon-fit'
 import { SearchAddon } from '@xterm/addon-search'
 import { openingBuffer } from '../lib/terminal-events.mjs'
@@ -132,9 +147,12 @@ function closeSearch() {
 }
 function find(backward = false, incremental = false) {
   if (!term.value) { search.clearDecorations(); terminal.clearSelection(); matches.value = ''; return }
-  const options = { incremental, decorations: {
+  const options = { incremental, decorations: dark.value ? {
     matchBackground:'#433926', matchOverviewRuler:'#e7b85d', activeMatchBackground:'#174451',
     activeMatchBorder:'#49cddd', activeMatchColorOverviewRuler:'#49cddd'
+  } : {
+    matchBackground:'#ffebbd', matchOverviewRuler:'#935413', activeMatchBackground:'#b1ede1',
+    activeMatchBorder:'#00686d', activeMatchColorOverviewRuler:'#00686d'
   } }
   const found = backward ? search.findPrevious(term.value, options) : search.findNext(term.value, options)
   if (!found) matches.value = '无匹配'
@@ -220,7 +238,7 @@ async function disconnect() {
   if (previous) await window.servers.closeTool(previous)
 }
 onMounted(() => {
-  terminal = new Terminal({ allowProposedApi:true, cursorBlink: true, fontFamily: 'Cascadia Code, Consolas, monospace', fontSize: 13, scrollback: 3000, theme: { background: '#0D1118', foreground: '#C9D1D9', cursor: '#49CDDD', selectionBackground: '#243943' } })
+  terminal = new Terminal({ allowProposedApi:true, cursorBlink: true, fontFamily: 'Cascadia Code, Consolas, monospace', fontSize: 13, scrollback: 3000, theme: consoleTheme() })
   fit = new FitAddon(); terminal.loadAddon(fit); terminal.open(host.value)
   search = new SearchAddon({ highlightLimit:1000 })
   terminal.loadAddon(search)
@@ -306,7 +324,7 @@ onBeforeUnmount(() => {
 .terminal-pane .tool-toolbar { gap:6px; }
 .terminal-pane .tool-toolbar button,.terminal-notice button { padding:5px 7px; gap:5px; min-width:28px; min-height:28px; }
 .terminal-find input { flex:1; min-width:80px; padding:6px 8px; }
-.terminal-find span,.terminal-notice { font-size:12px; color:#adbac9; }
+.terminal-find span,.terminal-notice { font-size:12px; color:var(--secondary); }
 .terminal-notice { display:flex; gap:8px; align-items:center; justify-content:space-between; padding:4px 12px; }
 .paste-dialog { overflow-wrap:anywhere; }
 .paste-dialog code,.paste-dialog p { display:block; margin:10px 0; }

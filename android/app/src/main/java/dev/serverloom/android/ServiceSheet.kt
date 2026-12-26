@@ -137,7 +137,7 @@ private fun ServiceList(
     val comparable = comparison.compared.filter { source == null || it == source }
     val canAuto = monitor.error.isEmpty() && reading?.sources?.values?.any { it.state == "ok" } == true
     LaunchedEffect(filter, search, source) { scroll.scrollToItem(0) }
-    LazyColumn(Modifier.fillMaxWidth(), state = scroll, contentPadding = PaddingValues(vertical = 6.dp),
+    PhoneList(Modifier.fillMaxWidth(), state = scroll, contentPadding = PaddingValues(vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -160,7 +160,7 @@ private fun ServiceList(
         if (follows.error.isNotEmpty()) item { Note(follows.error, Warning) }
         if (reading == null) {
             item { Note("仅查询本机 Docker 和 systemd 系统服务。关闭窗口或切到后台会停止查询。") }
-            return@LazyColumn
+            return@PhoneList
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.height(IntrinsicSize.Min)) {
@@ -194,7 +194,7 @@ private fun ServiceList(
         }
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                Row(Modifier.weight(1f).phoneHorizontal(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     for (mode in ServiceFilter.entries) {
                         val count = when (mode) {

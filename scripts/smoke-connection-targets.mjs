@@ -70,6 +70,8 @@ try {
     return page.evaluate(async () => (await window.servers.load()).servers[0])
   }
   await overview.click()
+  const strip = page.getByRole('tablist', { name: '工具标签页' })
+  const firstHeight = await strip.evaluate(el => el.offsetHeight)
   await tool(/文件管理器/).click()
   await page.getByRole('button',{name:'example.conf'}).click()
   await page.getByRole('button',{name:'编辑',exact:true}).click()
@@ -125,6 +127,20 @@ try {
   page.once('dialog', dialog => dialog.accept())
   await leave.click()
   await draft.waitFor({state:'detached'})
+  // Stale tabs and the new targets now overflow the same strip.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1280, 800))
+  await page.waitForFunction(() => innerWidth <= 1280)
+  const scrolling = await strip.evaluate(el => {
+    el.scrollLeft = 0
+    const wheel = options => el.dispatchEvent(new WheelEvent('wheel', {
+      bubbles: true, cancelable: true, deltaY: 80, ...options,
+    }))
+    const native = wheel({ ctrlKey: true }) && wheel({ shiftKey: true }) && wheel({ deltaX: 35 })
+    const atStart = el.scrollLeft === 0
+    const moved = !wheel({}) && el.scrollLeft > 0
+    return { native, atStart, moved, height: el.offsetHeight, vertical: el.scrollHeight > el.clientHeight }
+  })
+  assert.deepEqual(scrolling, { native: true, atStart: true, moved: true, height: firstHeight, vertical: false })
   assert.deepEqual(errors,[])
   console.log('PASS unchanged notes, stale SSH, file and monitor tabs, preserved draft, blocked maintenance and fresh target')
 } finally {

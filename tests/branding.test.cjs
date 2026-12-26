@@ -31,9 +31,12 @@ test('desktop and native Android assets match the two paths in the vector master
     assert.equal(source(file), expected, 'Regenerate with npm run brand:render — ' + file)
   }
   const { wing } = artwork(svg)
-  assert.ok(source('src/style.css').includes('--accent:' + wing.color + ';'))
-  const compose = source('android/app/src/main/java/dev/serverloom/android/MainActivity.kt')
-  assert.ok(compose.includes('val Accent = Color(0xFF' + wing.color.slice(1) + ')'))
+  assert.ok(source('src/style.css').includes('--brand-wing:' + wing.color + ';'))
+  assert.match(source('src/veil/desktop.css'), /var\(--brand-wing\)/)
+  assert.match(source('src/veil/theme.css'), /--accent:\s*var\(--v-link\)/)
+  const compose = source('android/app/src/main/java/dev/serverloom/android/PhoneDesign.kt')
+  assert.match(compose, /VeilTheme\("node",\s*dark,/)
+  assert.match(compose, /val Accent: Color\s+@Composable get\(\) = LocalVeil\.current\.colors\.link/)
   const res = 'android/app/src/main/res/'
   const adaptive = files.get(res + 'drawable/ic_nodetern_foreground.xml')
   const scale = Number(adaptive.match(/android:scaleX="([0-9.]+)"/)[1])

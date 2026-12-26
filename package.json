@@ -40,6 +40,7 @@
     "vue": "^3.5.0"
   },
   "devDependencies": {
+    "@veil-kit/ui": "file:vendor/veil-kit-ui-1.0.0.tgz",
     "@vitejs/plugin-vue": "^5.2.0",
     "electron": "44.3.0",
     "electron-builder": "^26.0.0",

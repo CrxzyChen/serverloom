@@ -2,7 +2,6 @@ package dev.serverloom.android
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -30,7 +29,7 @@ internal fun DraftReview(
         else ""
     AssistantSheet("核对诊断草稿", close) {
         Column(
-            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()),
+            Modifier.weight(1f, fill = false).phoneVertical(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Note("本地隐藏了部分常见敏感字段。请删去仍可识别的地址、令牌和个人信息。", Warning)

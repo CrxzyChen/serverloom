@@ -3,7 +3,9 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Activity, AlarmClock, Bell, ChevronRight, CircleAlert, CircleCheck, CircleHelp, RefreshCw, Search, Sparkles, Square, Star, Terminal } from 'lucide-vue-next'
 import { cachedInspection, fleetRows, incidentKey, matchesEvent, pin, stages, describeReview } from '../../electron/operations.mjs'
 import { watchRules } from '../../electron/inspection-alerts.mjs'
-import { formatReading, resources } from '../../electron/resource-alerts.mjs'
+import { VeilIcon } from '@veil-kit/ui/vue'
+import ResourceReadings from './ResourceReadings.vue'
+import { formatReading } from '../../electron/resource-alerts.mjs'
 import WatchEvent from './WatchEvent.vue'
 import ServiceStatus from './ServiceStatus.vue'
 import ServiceBoard from './ServiceBoard.vue'
@@ -63,6 +65,14 @@ const stats=computed(()=>[
   { id:'review',name:'待核对', count:scope.value.filter(r=>r.bucket==='review').length },
   { id:'ok',name:'采集正常', count:scope.value.filter(r=>r.bucket==='ok').length }
 ])
+const metricIcons={ all:'B163', alert:'B140', review:'B128', ok:'B137' }
+const distribution = computed(() => {
+  const [total, alert, review] = stats.value.map(item => item.count)
+  if (!total) return 'var(--line)'
+  const a = alert / total * 100
+  const b = (alert + review) / total * 100
+  return `conic-gradient(var(--danger) ${a}%, var(--warning) ${a}% ${b}%, var(--success) ${b}% 100%)`
+})
 const visible=computed(()=>scope.value.filter(r=>filter.value==='all'||r.bucket===filter.value))
 const recent=computed(()=>{
   const servers=new Set(scope.value.map(r=>r.server.id))
@@ -105,6 +115,16 @@ const relative=at=>{
   return Math.floor(delta/86400)+' 天前'
 }
 const fullDate=at=>at?new Date(at*1000).toLocaleString('zh-CN',{hour12:false}):''
+// A plan can retain only the measurements that raised the active incidents.
+// Do not repeat those exact numbers in a second strip. A newer measurement,
+// a partial reading or any additional resource still gets its own row.
+function extraSamples(row) {
+  const samples = row.health?.readings
+  if (!samples || !['ok', 'expired'].includes(row.health.state)) return false
+  return row.health.state === 'expired' || !row.issues.length || Object.entries(samples).some(([key, sample]) =>
+    sample && (sample.partial || !row.issues.some(issue =>
+      issue.rule === key && issue.value === sample.value && (issue.source || '') === (sample.source || ''))))
+}
 const reading=event=>Number.isFinite(event.value)?formatReading(event.rule,event.value,event):''
 function toggle(row) {
   const pins=new Set(favorites.value)
@@ -253,7 +273,13 @@ onBeforeUnmount(()=>{
       <div class="counts" role="group" aria-label="按采集状态筛选">
         <button v-for="metric in stats" :key="metric.id" :data-kind="metric.id" :aria-pressed="filter===metric.id"
           :aria-label="metric.name+' '+metric.count+' 台'" @click="filter=metric.id">
-          <strong>{{metric.count}}</strong><span>{{metric.name}}</span>
+          <span class="metric-label">{{metric.name}}</span>
+          <VeilIcon :icon="metricIcons[metric.id]" :size="17"/>
+          <strong>{{metric.count}}<small> 台</small></strong>
+          <i v-if="metric.id==='all'" class="distribution" :style="{background:distribution}" aria-hidden="true"/>
+          <span v-else class="ratio" aria-hidden="true">
+            <i :style="{width:(scope.length ? metric.count/scope.length*100 : 0)+'%'}"/>
+          </span>
         </button>
       </div>
       <div class="signal">
@@ -271,57 +297,59 @@ onBeforeUnmount(()=>{
       </div>
       <ul v-else class="hosts" aria-label="主机状态">
         <li v-for="row in visible" :key="row.key" :data-bucket="row.bucket" class="host-row">
-          <div class="host-line">
-            <button class="star" :aria-pressed="row.favorite" :aria-label="'收藏 '+row.server.name" @click="toggle(row)">
-              <Star :size="16" :fill="row.favorite?'currentColor':'none'"/>
-            </button>
-            <button class="server" :aria-label="'主机概览 '+row.server.name" @click="emit('open','overview',row.server)">
-              <strong>{{row.server.name}}</strong><span>{{row.server.group||'未分组'}}</span>
-            </button>
-            <div class="health">
-              <strong v-if="pending.has(row.server.id)">检查中…</strong>
-              <strong v-else>
-                <CircleAlert v-if="row.bucket==='alert'" :size="15"/>
-                <CircleHelp v-else-if="row.bucket==='review'" :size="15"/>
-                <CircleCheck v-else :size="15"/>
-                {{row.issues.length?row.issues.length+' 项未恢复':row.status}}
-              </strong>
-              <span v-if="row.health?.checkedAt" :title="fullDate(row.health.checkedAt)">{{row.useManual?'手动':'巡检'}} · {{relative(row.health.checkedAt)}}</span>
+          <div class="host-info">
+            <div class="host-line">
+              <button class="star" :aria-pressed="row.favorite" :aria-label="'收藏 '+row.server.name" @click="toggle(row)">
+                <Star :size="16" :fill="row.favorite?'currentColor':'none'"/>
+              </button>
+              <button class="server" :aria-label="'主机概览 '+row.server.name" @click="emit('open','overview',row.server)">
+                <strong>{{row.server.name}}</strong><span>{{row.server.host}} · {{row.server.group||'未分组'}}</span>
+              </button>
+              <div class="health">
+                <strong v-if="pending.has(row.server.id)">检查中…</strong>
+                <strong v-else>
+                  <CircleAlert v-if="row.bucket==='alert'" :size="15"/>
+                  <CircleHelp v-else-if="row.bucket==='review'" :size="15"/>
+                  <CircleCheck v-else :size="15"/>
+                  {{row.issues.length?row.issues.length+' 项未恢复':row.status}}
+                </strong>
+                <span v-if="row.health?.checkedAt" :title="fullDate(row.health.checkedAt)">{{row.useManual?'手动':'巡检'}} · {{relative(row.health.checkedAt)}}</span>
+              </div>
+            </div>
+            <div v-if="row.planProblem||row.issues.length||row.lastGood" class="sub">
+              <span v-if="row.planProblem" class="warning">{{row.planProblem}}</span>
+              <span v-if="row.issues.length">{{row.status}}</span>
+              <span v-if="row.lastGood" :title="fullDate(row.lastGood)">最近成功采样 {{relative(row.lastGood)}}</span>
             </div>
           </div>
-          <div v-if="row.planProblem||row.issues.length||row.lastGood" class="sub">
-            <span v-if="row.planProblem" class="warning">{{row.planProblem}}</span>
-            <span v-if="row.issues.length">{{row.status}}</span>
-            <span v-if="row.lastGood" :title="fullDate(row.lastGood)">最近成功采样 {{relative(row.lastGood)}}</span>
-          </div>
-          <div class="incidents" v-if="row.issues.length">
-            <button v-for="issue in row.issues" :key="issue.rule" class="case" @click="selected=issue">
-              <span><strong>{{watchRules[issue.rule]}}</strong> {{reading(issue)}} <code>{{issue.source}}</code>
-                <small>{{relative(issue.since)}}触发{{issue.progress?' · 恢复确认 1/2':''}}</small>
-                <small v-if="issue.result">复查 · {{describeReview(issue.result,issue.rule)}} · {{relative(issue.result.at)}}</small>
-              </span>
-              <span class="stage">{{stages[issue.stage]}}<ChevronRight :size="15"/></span>
-            </button>
-          </div>
-          <div v-else-if="(row.health?.state==='ok' || row.health?.state==='expired') && row.health.readings"
-            class="metrics" :class="{old:row.health.state==='expired'}">
-            <span v-if="row.health.state==='expired'">旧读数</span>
-            <span v-for="(r,key) in row.health.readings" :key="key" :class="{warning:row.health.state==='ok' && r.value>=row.limits?.[key]?.high}">
-              {{resources[key]?.label}} {{formatReading(key,r.value,row.limits?.[key])}}{{r.partial?'（部分）':''}}
-            </span>
-          </div>
-          <div class="row-actions">
-            <button v-if="row.server.configStatus!=='configured'" @click="emit('open','overview',row.server)">补全连接</button>
-            <template v-else>
-              <button class="link" :disabled="!!running||snapshot.held" @click="row.issues.length?selected=row.issues[0]:refresh([row])">
-                <RefreshCw :size="13"/>{{row.issues.length?'处理与复查':'检查一次'}}
+          <div class="host-data">
+            <div class="incidents" v-if="row.issues.length">
+              <button v-for="issue in row.issues" :key="issue.rule" class="case" @click="selected=issue">
+                <span><strong>{{watchRules[issue.rule]}}</strong> {{reading(issue)}} <code>{{issue.source}}</code>
+                  <small>{{relative(issue.since)}}触发{{issue.progress?' · 恢复确认 1/2':''}}</small>
+                  <small v-if="issue.result">复查 · {{describeReview(issue.result,issue.rule)}} · {{relative(issue.result.at)}}</small>
+                </span>
+                <span class="stage">{{stages[issue.stage]}}<ChevronRight :size="15"/></span>
               </button>
-              <button class="link" @click="emit('open','bandwidth',row.server)"><Activity :size="14"/>趋势</button>
-              <button class="link" :disabled="snapshot.held" @click="servicePin=row.key"><Boxes :size="14"/>服务状态</button>
-              <button class="link" @click="emit('open','ssh',row.server)"><Terminal :size="14"/>终端</button>
-              <button v-if="row.issues.some(e=>!e.synthetic) || (row.useManual && row.health?.requestId && row.health.state!=='expired')"
-                class="link" :disabled="preparing||!!running" @click="diagnose(row)"><Sparkles :size="14"/>AI 预览</button>
-            </template>
+            </div>
+            <div v-if="extraSamples(row)"
+              class="metrics" :class="{old:row.health.state==='expired'}">
+              <span v-if="row.health.state==='expired'" class="old-label">旧读数</span>
+              <ResourceReadings :readings="row.health.readings" :thresholds="row.limits" />
+            </div>
+            <div class="row-actions">
+              <button v-if="row.server.configStatus!=='configured'" @click="emit('open','overview',row.server)">补全连接</button>
+              <template v-else>
+                <button class="link" :disabled="!!running||snapshot.held" @click="row.issues.length?selected=row.issues[0]:refresh([row])">
+                  <RefreshCw :size="13"/>{{row.issues.length?'处理与复查':'检查一次'}}
+                </button>
+                <button class="link" @click="emit('open','bandwidth',row.server)"><Activity :size="14"/>趋势</button>
+                <button class="link" :disabled="snapshot.held" @click="servicePin=row.key"><Boxes :size="14"/>服务状态</button>
+                <button class="link" @click="emit('open','ssh',row.server)"><Terminal :size="14"/>终端</button>
+                <button v-if="row.issues.some(e=>!e.synthetic) || (row.useManual && row.health?.requestId && row.health.state!=='expired')"
+                  class="link" :disabled="preparing||!!running" @click="diagnose(row)"><Sparkles :size="14"/>AI 预览</button>
+              </template>
+            </div>
           </div>
         </li>
       </ul>
@@ -344,89 +372,134 @@ onBeforeUnmount(()=>{
   </section>
 </template>
 <style scoped>
-.service-issues{color:var(--danger)}
-.ops-home{flex:1;min-width:0;min-height:0;overflow:auto;container-type:inline-size;background:var(--surface);--secondary:color-mix(in srgb,var(--muted) 66%,var(--text))}
-.content{max-width:1250px;margin:auto;padding:22px clamp(14px,3.3cqw,32px) 36px;font-size:13px;overflow-wrap:anywhere}
-header,.commands,.tools,.tools label,.signal,.row-actions,.host-line,.health strong,.stage,.metrics,.sub{display:flex;align-items:center;gap:8px}
-header,.signal{justify-content:space-between}
-header,.signal,.tools,.row-actions,.metrics,.sub{flex-wrap:wrap}
-h1{font-size:21px;font-weight:550;letter-spacing:0}
-h2{font-size:15px;font-weight:550}
-button,select,input{font-size:12px}
-.commands button,.tools button{padding-inline:10px;gap:6px}
-.tools{margin:16px 0 12px}
-.tools label{flex:1 1 110px;position:relative;min-width:0}
-.tools svg{color:var(--secondary)}
-.tools label svg{position:absolute;left:10px;pointer-events:none}
-select,input{height:32px;padding:4px 8px;background:var(--canvas);border:1px solid var(--line-strong);border-radius:5px;color:var(--text)}
-select{width:clamp(106px,27%,210px)}
-select:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-.tools input{width:100%;padding-left:32px}
-.tools button[aria-pressed=true],.star[aria-pressed=true],.tools button[aria-pressed=true] svg,.warning,.host-row[data-bucket=review] .health strong{color:var(--warning)}
-.tools button[aria-pressed=true]{border-color:currentColor}
-.counts{display:grid;grid-template-columns:repeat(4,1fr);border-bottom:1px solid var(--line-strong)}
-.counts button,button.link,.star,.server,.case,.recent>button{border:0;background:transparent;min-width:0}
-.counts button{justify-content:flex-start;min-width:0;gap:10px;padding:9px 10px 11px;color:var(--secondary);border-radius:2px 2px 0 0}
-.counts button[aria-pressed=true]{box-shadow:inset 0 -2px 0 var(--accent);color:var(--text);background:var(--accent-soft)}
-.counts strong{font-weight:500;color:var(--text);font-size:24px;font-variant-numeric:tabular-nums}
-[data-kind=alert] strong,.host-row[data-bucket=alert] .health strong,[role=alert],.title.alert{color:var(--danger)}
-[data-kind=review] strong{color:var(--warning)}
-[data-kind=ok] strong,.host-row[data-bucket=ok] .health strong,.title.recovery{color:var(--success)}
-.signal{margin:6px 0;gap:4px;font-size:11px;color:var(--secondary);line-height:1.6}
-.signal>span{flex:1 1 160px}
-button.link{min-height:28px;color:var(--secondary);gap:5px;padding:4px 7px}
-button.link:hover:not(:disabled),.server:hover strong,.case:hover .stage,.recent button:hover .topic{color:var(--accent)}
-.hosts{list-style:none;margin:0;padding:0}
-.host-row{padding:15px 0 11px;border-top:1px solid var(--line)}
-.host-line{gap:5px}
-.star{color:var(--secondary);width:30px;padding:4px;flex:none}
-.server{padding:3px 4px;display:flex;align-items:flex-start;flex-direction:column;gap:4px;line-height:1.5;text-align:left}
-.server strong{font-size:14px;font-weight:550}
-.server span,.health span,.sub,.case small,.recent time,.recent p,.empty{color:var(--secondary);font-size:12px}
-.health{margin-left:auto;text-align:right;flex-shrink:0;max-width:50%}
-.health strong{font-weight:500;gap:5px;justify-content:flex-end;margin-bottom:4px}
-.sub,.metrics,.incidents,.row-actions{margin-left:39px}
-.sub,.metrics{gap:4px 14px;margin-top:5px;line-height:1.6}
-.metrics.old{color:var(--secondary)}
-.metrics{font-variant-numeric:tabular-nums;font-size:12px}
-.incidents{margin-top:6px}
-.case{width:100%;justify-content:space-between;line-height:1.7;text-align:left;padding:6px 8px;background:var(--raised);border-radius:0}
-.case+.case{border-top:1px solid var(--line)}
-.case span:first-child{min-width:0}
-.case strong{font-weight:550}
-.case small{display:block}
-.case code{overflow-wrap:anywhere}
-.stage{flex:none;gap:2px;color:var(--accent)}
-.row-actions{margin-top:7px;padding-right:2px;gap:2px 4px}
-.row-actions button:first-child{margin-left:-7px;color:var(--accent)}
-.recent{margin-top:12px;padding-top:13px;border-top:1px solid var(--line-strong)}
-.recent header{margin-bottom:6px}
-.recent p{padding-block:8px}
-.recent>button{display:grid;grid-template-columns:78px 64px minmax(0,1fr) 14px;gap:6px;text-align:left;padding:8px 4px;width:100%}
-.topic{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.title.action{color:var(--accent)}
-.empty{padding:32px 8px;display:flex;align-items:center;text-align:center;flex-direction:column;gap:10px}
-.empty strong{color:var(--text);font-size:14px}
-@container (max-width:510px){
-  .counts button{gap:3px;flex-direction:column;padding:7px 1px 10px;font-size:11px}
-  .counts strong{font-size:20px}
-  .signal{margin-bottom:8px}
-  .commands{flex-wrap:wrap}
-  .sub,.incidents,.row-actions,.metrics{margin-left:4px}
-  .row-actions{column-gap:0}
-  .row-actions .link{font-size:11px;padding-inline:6px}
-  .recent>button{grid-template-columns:66px 52px minmax(0,1fr) 14px}
-  .health span,.case small,.sub,.recent time{font-size:11px}
+.ops-home { flex: 1; min-width: 0; min-height: 0; overflow: auto; container: fleet / inline-size }
+.content { max-width: 1450px; margin: auto; padding: 20px clamp(13px,2.5cqw,28px) 28px; overflow-wrap: anywhere }
+header,.commands,.tools,.tools label,.signal,.row-actions,.host-line,.health strong,.stage,.sub {
+  display: flex; align-items: center; gap: 8px;
 }
-@container (min-width:810px){
-  .host-row{display:grid;grid-template-columns:minmax(220px,30%) minmax(0,1fr);gap:0 22px;align-items:start}
-  .host-line,.sub{grid-column:1}
-  .metrics,.incidents,.row-actions{grid-column:2;margin-left:0}
-  .metrics,.incidents{grid-row:1;margin-top:2px}
-  .row-actions{grid-row:2}
-  .host-line{flex-wrap:wrap}
-  .server{max-width:calc(100% - 36px)}
-  .health{margin-left:39px;max-width:100%;text-align:left;display:flex;flex-wrap:wrap;gap:5px 12px}
-  .health strong{justify-content:flex-start;margin:0}
+header,.signal,.tools,.row-actions,.sub,.commands { flex-wrap: wrap }
+header,.signal { justify-content: space-between }
+h1 { font-size: 23px; font-weight: 650 }
+h2 { font-size: 15px; font-weight: 600 }
+.commands button,.tools button { padding-inline: 11px; gap: 6px; min-height: 35px }
+.tools { margin: 15px 0 }
+.tools label { flex: 1 1 130px; max-width: 420px; position: relative; min-width: 0 }
+.tools svg { color: var(--muted) }
+.tools label svg { position: absolute; left: 11px; pointer-events: none }
+select,input { height: 35px; padding: 5px 10px; font-size: 13px; min-width: 0; border-color: var(--line) }
+select { width: clamp(110px,21%,200px) }
+.tools input { width: 100%; padding-left: 34px }
+.tools button[aria-pressed=true],.star[aria-pressed=true],.tools button[aria-pressed=true] svg,.warning,.host-row[data-bucket=review] .health strong { color: var(--warning) }
+.tools button[aria-pressed=true] { background: var(--warning-fill); border-color: currentColor }
+.counts { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 11px }
+.counts button {
+  --tone: var(--accent);
+  display: grid; grid-template-columns: auto 1fr; align-items: center;
+  min-width: 0; gap: 6px 8px; padding: 12px 14px; text-align: left;
+  color: var(--secondary); box-shadow: var(--shine); border-radius: var(--round-block);
+  background: var(--layer); font-size: 13px;
+}
+.counts [data-kind=alert] { --tone: var(--danger) }
+.counts [data-kind=review] { --tone: var(--warning) }
+.counts [data-kind=ok] { --tone: var(--success) }
+.counts button[aria-pressed=true] { background: var(--accent-soft); border-color: var(--v-accent) }
+.counts button:hover { background: var(--v-hover) }
+.counts strong { font: 600 27px/1.18 "Segoe UI",sans-serif; color: var(--tone); white-space: nowrap }
+.counts [data-kind=all] strong { color: var(--text) }
+.counts small { color: var(--muted); font-size: 11px; font-weight: 400 }
+.metric-label { white-space: nowrap }
+.counts veil-icon,.distribution,.ratio { justify-self: end; color: var(--tone) }
+.distribution { border-radius: 50%; width: 31px; height: 31px; mask: radial-gradient(transparent 46%, black 50%) }
+.ratio { width: min(100%, 95px); height: 5px; border-radius: 4px; background: var(--line); overflow: hidden }
+.ratio i { display: block; height: 100%; border-radius: inherit; background: currentColor }
+.signal { margin: 10px 0; gap: 5px; font-size: 12px; color: var(--muted); line-height: 1.55 }
+.signal > span { flex: 1 1 160px }
+.hosts { list-style: none; padding: 0; margin: 0; border: 1px solid var(--line); border-radius: var(--round-block); overflow: hidden; background: var(--control) }
+.host-row { padding: 9px 12px; display: grid; grid-template-columns: minmax(0,1fr); gap: 6px 15px; align-items: center }
+.host-row + .host-row { border-top: 1px solid var(--line) }
+.host-row[data-bucket=alert] { box-shadow: inset 3px 0 var(--danger); background: var(--danger-fill) }
+.host-row:hover { background-color: var(--v-hover) }
+.host-info,.host-data { min-width: 0 }
+.host-data { display: grid; gap: 4px; align-content: center }
+.host-line { gap: 5px; min-width: 0 }
+.star,.server,.link,.recent > button { border: 0; background: transparent; min-width: 0 }
+.star { color: var(--muted); width: 29px; padding: 4px; flex: none }
+.server { padding: 3px 4px; display: flex; align-items: flex-start; flex-direction: column; gap: 3px; line-height: 1.45; text-align: left; overflow-wrap: anywhere }
+.server strong { font-size: 14px; font-weight: 600 }
+.server span,.health span,.sub,.case small,.recent time,.recent p,.empty { color: var(--muted); font-size: 12px }
+.health { margin-left: auto; text-align: right; flex-shrink: 0; max-width: 47% }
+.health strong { font-weight: 500; font-size: 12px; gap: 5px; justify-content: flex-end; margin-bottom: 3px; color: var(--success) }
+.health strong svg { flex: none }
+.service-issues,.host-row[data-bucket=alert] .health strong,[role=alert],.title.alert { color: var(--danger) }
+.sub { margin-top: 4px; gap: 3px 10px; line-height: 1.55 }
+.sub,.metrics,.incidents,.row-actions { margin-left: 38px; min-width: 0 }
+.metrics { font-size: 12px; font-variant-numeric: tabular-nums }
+.metrics.old { color: var(--muted) }
+.metrics.old .resource-readings { opacity: .78 }
+.old-label { color: var(--warning) }
+.case { width: 100%; justify-content: space-between; line-height: 1.65; text-align: left; padding: 6px 10px; background: var(--layer); gap: 6px }
+.case + .case { margin-top: 5px }
+.case span:first-child { min-width: 0 }
+.case strong { font-weight: 600 }
+.case small { display: block }
+.case code { overflow-wrap: anywhere }
+.stage { flex: none; gap: 2px; color: var(--accent) }
+.row-actions { gap: 2px 4px }
+.link { color: var(--secondary); font-size: 12px; gap: 5px; padding: 5px 7px; min-height: 29px }
+.row-actions button:first-child,.signal .link,.recent .link { color: var(--accent) }
+.recent { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line) }
+.recent header { margin-bottom: 6px }
+.recent p { padding-block: 8px }
+.recent > button { display: grid; grid-template-columns: 78px 64px minmax(0,1fr) 14px; gap: 6px; text-align: left; padding: 8px 4px; width: 100% }
+.topic { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.title.action { color: var(--accent) }
+.empty { padding: 35px 8px; display: flex; align-items: center; text-align: center; flex-direction: column; gap: 10px }
+.empty strong { color: var(--text); font-size: 15px }
+@container fleet (min-width: 555px) {
+  .host-row { grid-template-columns: minmax(164px,29%) minmax(0,1fr); gap: 15px }
+  .metrics,.incidents,.row-actions { margin-left: 0 }
+  .host-line { display: grid; grid-template-columns: 29px minmax(0,1fr); gap: 0 5px }
+  .server { width: 100%; align-items: flex-start }
+  .server strong,.server span { width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  .health { grid-column: 2; margin-left: 4px; max-width: none; text-align: left; display: flex; flex-wrap: wrap; gap: 3px 9px }
+  .health strong { justify-content: flex-start; margin: 0 }
+  .metrics :deep(.resource-readings) { grid-template-columns: repeat(5,minmax(0,1fr)); gap: 8px; margin: 0 }
+  .row-actions { gap: 3px; margin-left: -4px }
+  .row-actions button { padding-inline: 5px }
+  .case { padding: 5px 9px }
+  .case small:first-of-type { display: inline; margin-left: 5px }
+  .sub { margin-top: 3px }
+}
+@container fleet (min-width: 555px) and (max-width: 734px) {
+  .host-row { padding: 8px; gap: 11px }
+  .metrics :deep(.resource-readings) { gap: 5px }
+  .metrics :deep(dd) { font-size: 12px }
+  .health span,.server span,.case small { font-size: 11px }
+  .row-actions button { padding-inline: 4px; font-size: 11px; gap: 4px }
+  .row-actions { gap: 1px }
+}
+@container fleet (max-width: 734px) {
+  h1 { font-size: 20px }
+  .content { padding-top: 15px }
+  .commands button,.tools button { font-size: 12px; padding-inline: 9px }
+  .counts { gap: 8px }
+  .counts button { padding: 10px; gap: 6px 4px }
+  .counts strong { font-size: 24px }
+
+}
+@container fleet (max-width: 554px) {
+  .metrics :deep(.resource-readings) { grid-template-columns: repeat(auto-fit,minmax(min(100%,84px),1fr)); gap: 7px }
+}
+@container fleet (max-width: 510px) {
+  .counts { gap: 5px }
+  .counts button { grid-template-columns: 1fr; gap: 3px; padding: 9px 5px; text-align: center; font-size: 11px }
+  .counts strong { font-size: 21px }
+  .counts veil-icon,.ratio,.distribution { display: none }
+  .signal { margin-bottom: 8px }
+  .sub,.incidents,.row-actions,.metrics { margin-left: 4px }
+  .row-actions { column-gap: 0 }
+  .row-actions .link { font-size: 11px; padding-inline: 6px }
+  .recent > button { grid-template-columns: 66px 52px minmax(0,1fr) 14px }
+  .health span,.case small,.sub,.recent time { font-size: 11px }
 }
 </style>

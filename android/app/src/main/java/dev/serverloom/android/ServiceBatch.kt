@@ -2,7 +2,6 @@ package dev.serverloom.android
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -64,10 +63,10 @@ internal fun WatchPreviewDialog(vm: LoomModel, preview: WatchPreview, close: () 
                             modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
                         IconButton(close) { Icon(Icons.Outlined.Close, "关闭监控预览") }
                     }
-                    LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth(),
+                    PhoneList(Modifier.weight(1f, fill = false).fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         item {
-                            if (anchor != null) Row(Modifier.horizontalScroll(rememberScrollState()),
+                            if (anchor != null) Row(Modifier.phoneHorizontal(rememberScrollState()),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 FilterChip(single, { single = true }, { Text("仅此服务") })
                                 FilterChip(!single, { single = false }, { Text("此主机当前监控项") })

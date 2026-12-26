@@ -11,7 +11,9 @@ const values = computed(() => resourceKeys.filter(key => !props.configuredOnly |
   const source = sample?.source || ''
   const limits = rule ? '告警 ≥ ' + formatReading(key, rule.high) + '，恢复 ≤ ' + formatReading(key, rule.clear) : ''
   const description = [name, source, value === '—' ? '暂无有效采样' : value, limits, sample?.partial && '部分设备暂无有效读数'].filter(Boolean).join(' · ')
-  return { key, name, source, value, hot, description, partial: sample?.partial }
+  const percent = resources[key].unit === '%' && Number.isFinite(sample?.value)
+    ? Math.min(100, Math.max(0, sample.value)) : null
+  return { key, name, source, value, hot, description, percent, partial: sample?.partial }
 }))
 </script>
 <template>
@@ -19,6 +21,9 @@ const values = computed(() => resourceKeys.filter(key => !props.configuredOnly |
     <div v-for="item in values" :key="item.key" :class="{exceeded:item.hot}" :title="item.description" :data-metric="item.key">
       <dt>{{ item.name }}<span v-if="item.source">{{ item.source }}</span></dt>
       <dd><ArrowUp v-if="item.hot" :size="13" aria-label="达到告警值"/>{{ item.value }}<small v-if="item.partial">部分</small></dd>
+      <div v-if="item.percent !== null" class="usage-track" aria-hidden="true">
+        <i :style="{ width: item.percent + '%' }" />
+      </div>
     </div>
   </dl>
 </template>
@@ -31,4 +36,9 @@ dt span { overflow:hidden; text-overflow:ellipsis; }
 dd { color:var(--text); font-size:13px; font-weight:500; overflow-wrap:anywhere; flex-wrap:wrap; }
 .exceeded dd,small { color:var(--warning); }
 small { font-size:11px; }
+.usage-track { height: 4px; max-width: 90px; margin-top: 5px; background: var(--line); border-radius: 3px; overflow: hidden }
+.usage-track i { display: block; height: 100%; background: var(--v-accent); border-radius: inherit }
+[data-metric=memory] i { background: var(--veil-blue) }
+[data-metric=disk] i { background: var(--veil-violet) }
+.exceeded .usage-track i { background: var(--danger) }
 </style>

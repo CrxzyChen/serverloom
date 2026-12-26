@@ -88,11 +88,11 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
                 else -> "未连接"
             },
     ) {
-        IconButton({ account = true }, enabled = idle && ai.connected) {
+        GlassAction({ account = true }, enabled = idle && ai.connected) {
             Icon(Icons.Outlined.AccountCircle, "账号和用量")
         }
-        IconButton({ showAudit = false; history = true }, enabled = idle) { Icon(Icons.Outlined.History, "对话与审批记录") }
-        IconButton(
+        GlassAction({ showAudit = false; history = true }, enabled = idle) { Icon(Icons.Outlined.History, "对话与审批记录") }
+        GlassAction(
             { if (ai.draft.isBlank()) ai.newChat() else confirmNew = true },
             enabled = idle,
         ) {
@@ -113,7 +113,7 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
         Row(
             Modifier.fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 4.dp)
-                .background(Panel, RoundedCornerShape(13.dp))
+                .phoneGlass()
                 .clickable(idle) { settings = true }
                 .padding(start = 10.dp, end = 12.dp, top = 10.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -162,7 +162,7 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
         // remeasure can reenter Compose while a dialog is closing.
         if (visibleItems > 0) list.requestScrollToItem(visibleItems - 1)
     }
-    LazyColumn(
+    PhoneList(
         Modifier.weight(1f).fillMaxWidth(),
         state = list,
         contentPadding = PaddingValues(14.dp, 10.dp, 14.dp, 14.dp),
@@ -231,7 +231,8 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
     }
     if (showEditor) {
         Row(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp)
+                .phoneGlass("dock").padding(5.dp),
             verticalAlignment = Alignment.Bottom,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -290,7 +291,7 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
     if (history) AssistantHistory(vm, showAudit) { history = false }
     if (account)
         AssistantSheet("账号和用量", { account = false }) {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.phoneVertical(rememberScrollState())) {
                 AccountPanel(vm)
                 if (ai.message.isNotBlank()) Note(ai.message, Warning)
             }
@@ -299,7 +300,7 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
         AlertDialog(onDismissRequest = { ai.testModel(item, false) },
             title = { Text("运行合成样例？") },
             text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
+                Column(Modifier.phoneVertical(rememberScrollState())) {
                     Text(ai.destination ?: "OpenAI")
                     Text(item.summary)
                     Note("会发送固定的测试内容，可能计费。不会访问主机、对话或操作记录。", Warning)
@@ -329,7 +330,7 @@ private fun WelcomeChat(vm: LoomModel, open: () -> Unit) {
         Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Symbol(Icons.Outlined.AutoAwesome)
+        AssistantMark()
         Text(
             when (mode) {
                 Access.Isolated -> "想排查什么问题？"
@@ -359,7 +360,7 @@ private fun WelcomeChat(vm: LoomModel, open: () -> Unit) {
             suggestions.forEach { suggestion ->
                 Row(
                     Modifier.fillMaxWidth()
-                        .background(Panel, RoundedCornerShape(14.dp))
+                        .phoneGlass()
                         .clickable { ai.draft = suggestion }
                         .padding(15.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -378,7 +379,7 @@ private fun MessageBubble(text: String, user: Boolean, streaming: Boolean = fals
     Column(
         Modifier.fillMaxWidth()
             .padding(start = if (user) 20.dp else 0.dp)
-            .background(if (user) Color(0xFF12343E) else Panel, RoundedCornerShape(15.dp))
+            .background(if (user) veil.ui.LocalVeil.current.colors.solidSelect else Panel, RoundedCornerShape(15.dp))
             .padding(14.dp, 8.dp, 14.dp, 16.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -466,7 +467,7 @@ private fun AccountPanel(vm: LoomModel) {
             else -> {
                 var useKey by remember { mutableStateOf(false) }
                 var secret by remember { mutableStateOf("") }
-                Symbol(Icons.Outlined.AutoAwesome)
+                AssistantMark()
                 Section("登录 Codex")
                 Note("首次使用新版助手需重新授权。用浏览器登录 ChatGPT，或输入单独计费的 API Key。")
                 Row(
@@ -589,7 +590,7 @@ private fun ServicePanel(ai: Assistant) {
     review?.let { item ->
         AlertDialog(onDismissRequest = { review = null }, title = { Text("确认模型接收方") },
             text = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
+                Column(Modifier.phoneVertical(rememberScrollState())) {
                     SelectionContainer { Text(item.url) }
                     Text(if (item.key == null) "免密访问" else "发送本次提供的自建密钥")
                     if (item.cleartext) Note("HTTP 明文传输，网络上的其他人可能读取或修改内容。", Warning)

@@ -1,5 +1,6 @@
 <script setup>
 import {computed,ref} from 'vue'
+import ChartFill from './ChartFill.vue'
 import {chartGeometry} from '../lib/monitor.mjs'
 import {resources,formatReading} from '../../electron/resource-alerts.mjs'
 const props=defineProps({history:Object,focus:Object})
@@ -47,6 +48,7 @@ function move(direction){
           @pointermove="hover" @pointerleave="selected=-1" @keydown.left.prevent="move(-1)" @keydown.right.prevent="move(1)">
           <path d="M0 170H600 M0 95H600 M0 20H600" class="chart-grid"/>
           <line v-if="focus" :x1="position(focus.at)" :x2="position(focus.at)" y1="12" y2="178" class="event-line"/>
+          <ChartFill :areas="chart.areas" color="var(--v-accent)" />
           <polyline v-for="(line,i) in chart.lines" :key="i" :points="line" class="chart-rx"/>
           <circle v-for="(dot,i) in chart.dots" :key="'dot'+i" :cx="dot[0]" :cy="dot[1]" r="2.5" fill="var(--accent)"/>
           <circle v-if="point" :cx="Math.max(0,position(point.time))" :cy="170-point.value*1.5" r="4" fill="var(--text)"/>

@@ -1,12 +1,16 @@
 <script setup>
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import {
+  Activity, AlarmClock, ArrowRight, ArrowUp, Bell, Clock, Copy, Cpu, Download, FolderOpen, List,
+  Maximize2, Minus, Minimize2, Network, PanelLeft, PanelRight, Plus, RefreshCw, Search,
+  ShieldCheck, Sparkles, Square, Terminal, X
+} from 'lucide-vue-next'
+import MarkdownMessage from './components/MarkdownMessage.vue'
 import ActivityHistory from './components/ActivityHistory.vue'
 import RecoveryDrafts from './components/RecoveryDrafts.vue'
 import SupportReport from './components/SupportReport.vue'
 import BackupCenter from './components/BackupCenter.vue'
 import UpdateSettings from './components/UpdateSettings.vue'
-import { Download } from 'lucide-vue-next'
-import { Clock, Bell, AlarmClock, LayoutDashboard } from 'lucide-vue-next'
 import FilesPane from './components/FilesPane.vue'
 import TransferCenter from './components/TransferCenter.vue'
 import InspectionPane from './components/InspectionPane.vue'
@@ -19,9 +23,28 @@ import TaskState from './components/TaskState.vue'
 import QuotaStatus from './components/QuotaStatus.vue'
 import { useCopilot } from './lib/copilot'
 import logo from './assets/nodetern-mark.svg'
-import { Minus, Copy, MessageSquare, FolderOpen, PanelRight, Maximize2, Minimize2, List, Network } from 'lucide-vue-next'
-import MarkdownMessage from './components/MarkdownMessage.vue'
-import { Server, Plus, Search, ArrowUp, Square, Activity, Settings2, Terminal, ChevronRight, ShieldCheck, CircleHelp, PanelLeft, X, Cpu, History, ArrowRight, RefreshCw } from 'lucide-vue-next'
+import { VeilIcon, VeilSwitch } from '@veil-kit/ui/vue'
+import { dark, solid } from './appearance.js'
+
+const toolIcons = {
+  overview: 'B163', inspection: 'B134', watch: 'B176', schedule: 'B128',
+  files: 'B055', ssh: 'B157', bandwidth: 'B166',
+}
+const settingsSections = [
+  ['appearance', '界面外观', 'B012'], ['software-updates', '关于与更新', 'B064'],
+  ['backup', '备份与恢复', 'B070'], ['support', '本机排障', 'B159'],
+  ['startup', '后台与启动', 'B109'], ['runtime', '运行时与账号', 'B162'],
+]
+async function locateSetting(id) {
+  if (page.value !== 'settings') selectNav('settings')
+  if (overlayLayout.matches) sidebar.value = false
+  if (compactWorkspace.value) copilot.value = false
+  await nextTick()
+  const section = document.getElementById(id)
+  section?.scrollIntoView({ block: 'start' })
+  section?.querySelector('button, input, veil-switch')?.focus({ preventScroll: true })
+}
+
 const TerminalPane = defineAsyncComponent(() => import('./components/TerminalPane.vue'))
 const SchedulerPane = defineAsyncComponent(() => import('./components/SchedulerPane.vue'))
 const MonitorPane = defineAsyncComponent(() => import('./components/MonitorPane.vue'))
@@ -113,7 +136,7 @@ async function controlWindow(action) { try { await api.windowControl(action) } c
 const page = ref('workspace'), servers = ref([]), groups = ref([]), migration = ref(null), history = ref([]), selected = ref(''), query = ref('')
 const runtimeVersion = ref('')
 const state = ref('stopped'), detail = ref(''), error = ref(''), busy = ref(false), running = ref(false), input = ref(''), account = ref(null), loginPending = ref(false)
-const messages = ref([]), showEditor = ref(false), editor = ref(null), feed = ref(null), sidebar = ref(innerWidth > 1100)
+const messages = ref([]), showEditor = ref(false), editor = ref(null), feed = ref(null), sidebar = ref(innerWidth >= 1200)
 const approvalSnapshot = ref({ revision: -1, requests: [] }), submittingApprovals = reactive(new Set())
 const approvals = computed(() => approvalSnapshot.value.requests.filter(item => item.conversationId === conversationId.value))
 function updateApprovals(snapshot) {
@@ -288,13 +311,14 @@ function onEvent(event) {
 }
 const visibleMessages = computed(() => messages.value.filter(m => m.conversationId === conversationId.value))
 onMounted(() => { if (api) { unsubscribe = api.onEvent(onEvent); perform(async () => { await load(); if (state.value === 'ready') await refreshAccount(); if (state.value === 'error') error.value = detail.value }) } else error.value = '当前是界面预览。请通过 Electron 客户端使用服务器存储和 Codex runtime。' })
-onUnmounted(() => { clearTimeout(saveTimer); unsubscribe?.(); compactLayout.removeEventListener('change', measure); window.removeEventListener('beforeunload', beforeUnload); endDrag(); saveWorkspace() })
+onUnmounted(() => { clearTimeout(saveTimer); unsubscribe?.(); compactLayout.removeEventListener('change', measure); overlayLayout.removeEventListener('change', measure); window.removeEventListener('beforeunload', beforeUnload); endDrag(); saveWorkspace() })
 
 function restore() { try { return JSON.parse(localStorage.getItem('servers-workbench') || '{}') } catch { return {} } }
 const restored = restore()
 const sessions = ref(Array.isArray(restored.sessions) ? restored.sessions : [])
 const conversationId = ref(restored.conversationId || ''), runningConversation = ref(''), sessionQuery = ref('')
-const copilot = ref(true), sessionList = ref(false), expanded = ref(false), copilotWidth = ref(Number(restored.copilotWidth) || 420), sidebarWidth = ref(Number(restored.sidebarWidth) || 218)
+const copilot = ref(true), sessionList = ref(false), expanded = ref(false), copilotWidth = ref(Number(restored.copilotWidth) || (innerWidth >= 1490 ? 378 : 342)), sidebarWidth = ref(Number(restored.sidebarWidth) || (innerWidth >= 1490 ? 235 : 210))
+const overlayLayout = window.matchMedia('(max-width: 1199px)')
 const compactLayout = window.matchMedia('(max-width: 980px)')
 const compactWorkspace = ref(compactLayout.matches), tabs = ref([]), activeTab = ref(''), nav = ref('servers')
 const chat = computed(() => sessions.value.find(s => s.id === conversationId.value))
@@ -315,7 +339,28 @@ function saveWorkspace() { try { if (chat.value) chat.value.draft = input.value;
 let saveTimer
 watch([sessions, messages, conversationId, input, copilotWidth, sidebarWidth], () => { clearTimeout(saveTimer); saveTimer = setTimeout(saveWorkspace, 250) }, { deep: true })
 let lastOverview
-function reveal(tab) { activeTab.value = tab.id; selected.value = tab.server?.id || ''; page.value = 'workspace'; expanded.value = false; if (compactWorkspace.value) { copilot.value = false; sidebar.value = false } }
+function reveal(tab) {
+  activeTab.value = tab.id
+  selected.value = tab.server?.id || ''
+  page.value = 'workspace'
+  expanded.value = false
+  if (overlayLayout.matches) sidebar.value = false
+  if (compactWorkspace.value) copilot.value = false
+}
+function scrollTabs(event) {
+  // Leave trackpads, Shift+wheel and zoom gestures to Chromium.
+  if (event.deltaX || !event.deltaY || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+  const strip = event.currentTarget
+  if (strip.scrollWidth <= strip.clientWidth) return
+  const step = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16
+    : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? strip.clientWidth : 1
+  event.preventDefault()
+  strip.scrollLeft += event.deltaY * step
+}
+watch([activeTab, page], async () => {
+  await nextTick()
+  document.querySelector('.tab-item.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+})
 const homeActive = computed(() => page.value === 'workspace' && !activeTab.value && !expanded.value && (!compactWorkspace.value || !copilot.value))
 function openHome() { nav.value = 'servers'; reveal({id:''}) }
 function openOverview(server) { if (!server) return; let tab = tabs.value.find(t => t.kind === 'overview' && t.server.id === server.id); if (!tab) { tab = { id: crypto.randomUUID(), kind: 'overview', server, title: '概览' }; tabs.value.push(tab); lastOverview = { id: tab.id, at: Date.now(), serverId: server.id } }; reveal(tab) }
@@ -427,9 +472,23 @@ async function ask(value) {
   }
   copilot.value = true
 }
-function selectNav(value) { nav.value = value; sidebar.value = !compactWorkspace.value || ['servers', 'scheduler'].includes(value); if (compactWorkspace.value && ['history', 'settings', 'scheduler'].includes(value)) copilot.value = false; if (value === 'history' || value === 'settings') { page.value = value; perform(load) } else page.value = 'workspace' }
+function selectNav(value) {
+  nav.value = value
+  expanded.value = false
+  sidebar.value = !overlayLayout.matches || ['servers', 'scheduler'].includes(value)
+  if (compactWorkspace.value && ['history', 'settings', 'scheduler'].includes(value)) copilot.value = false
+  if (value === 'history' || value === 'settings') {
+    page.value = value
+    perform(load)
+  } else page.value = 'workspace'
+}
 function measure() {
   compactWorkspace.value = compactLayout.matches
+  // A compact Copilot-only view still has room for an open server tree.
+  // Keep its context menu reachable when switching back to a terminal.
+  if (overlayLayout.matches && !(compactWorkspace.value && copilot.value && innerWidth >= 740)) {
+    sidebar.value = false
+  }
   // Keep the workspace mounted for its local and teleported dialogs. A width
   // change must not discard an incident draft or its in-flight service query.
   if (compactWorkspace.value && document.querySelector('.center-workspace dialog[open], dialog.incident[open], dialog.service-dialog[open], .center-workspace .service-board')) {
@@ -438,6 +497,7 @@ function measure() {
   }
 }
 compactLayout.addEventListener('change', measure)
+overlayLayout.addEventListener('change', measure)
 function beforeUnload(event) {
   saveWorkspace()
   if (dirtyFiles.size || fileOperations.size || transferCenter.value?.busy) event.preventDefault()
@@ -453,13 +513,17 @@ function keyResize(event, target) { if (['ArrowLeft', 'ArrowRight'].includes(eve
 
 <template>
 <div @dragover.prevent @drop="dropPackage" class="desktop-shell" :class="{ 'copilot-expanded': expanded, 'copilot-open': copilot, 'window-inactive': !windowInfo.focused, 'window-maximized': windowInfo.maximized }" :style="{ '--sidebar-width': sidebarWidth + 'px', '--copilot-width': copilotWidth + 'px' }">
-  <header class="app-header"><div class="brand"><img class="brand-logo" :src="logo" alt="" draggable="false" /><strong>NodeTern</strong><span class="brand-cn" lang="zh-CN">巡燕</span></div><div class="header-caption">服务器运维工作空间</div><div class="header-actions"><button v-if="watchLabel" class="watch-indicator" :class="{issue:watchState.stats.open || watchState.error}" :aria-label="'巡检提醒，'+watchLabel" :title="watchLabel" @click="openWatch({history:!!watchState.stats.unread})"><Bell :size="16"/>{{ watchState.stats.unread || watchState.stats.open || watchState.stats.invalid || '' }}</button><button aria-label="切换侧边栏" :aria-pressed="sidebar" @click="sidebar = !sidebar"><PanelLeft :size="17" /></button><button aria-label="切换 Copilot 面板" :aria-pressed="copilot" @click="copilot = !copilot; expanded = false"><PanelRight :size="17" /></button><span class="runtime-indicator"><span class="status-dot" :class="state" />{{ statusText }}</span></div><div class="window-controls" role="group" aria-label="窗口控制"><button aria-label="最小化窗口" title="最小化" @click="controlWindow('minimize')"><Minus :size="15" /></button><button :aria-label="windowInfo.maximized || windowInfo.fullscreen ? '还原窗口' : '最大化窗口'" :title="windowInfo.maximized || windowInfo.fullscreen ? '还原窗口' : '最大化'" @click="controlWindow('toggleMaximize')"><Copy v-if="windowInfo.maximized || windowInfo.fullscreen" :size="13" /><Square v-else :size="12" /></button><button class="window-close" aria-label="关闭窗口" title="关闭" @click="controlWindow('close')"><X :size="16" /></button></div></header>
+  <header class="app-header"><div class="brand"><img class="brand-logo" :src="logo" alt="" draggable="false" /><strong>NodeTern</strong><span class="brand-cn" lang="zh-CN">巡燕</span></div><div class="header-caption">服务器运维工作空间</div><div class="header-actions">
+    <button class="theme-toggle" :aria-label="dark ? '切换至浅色' : '切换至深色'" :title="dark ? '切换至浅色' : '切换至深色'" @click="dark = !dark">
+      <VeilIcon :icon="dark ? 'B118' : 'B119'" :size="18" />
+    </button>
+    <button v-if="watchLabel" class="watch-indicator" :class="{issue:watchState.stats.open || watchState.error}" :aria-label="'巡检提醒，'+watchLabel" :title="watchLabel" @click="openWatch({history:!!watchState.stats.unread})"><Bell :size="16"/>{{ watchState.stats.unread || watchState.stats.open || watchState.stats.invalid || '' }}</button><button aria-label="切换侧边栏" :aria-pressed="sidebar" @click="sidebar = !sidebar"><PanelLeft :size="17" /></button><button aria-label="切换 Copilot 面板" :aria-pressed="copilot" @click="copilot = !copilot; expanded = false"><PanelRight :size="17" /></button><span class="runtime-indicator"><span class="status-dot" :class="state" />{{ statusText }}</span></div><div class="window-controls" role="group" aria-label="窗口控制"><button aria-label="最小化窗口" title="最小化" @click="controlWindow('minimize')"><Minus :size="15" /></button><button :aria-label="windowInfo.maximized || windowInfo.fullscreen ? '还原窗口' : '最大化窗口'" :title="windowInfo.maximized || windowInfo.fullscreen ? '还原窗口' : '最大化'" @click="controlWindow('toggleMaximize')"><Copy v-if="windowInfo.maximized || windowInfo.fullscreen" :size="13" /><Square v-else :size="12" /></button><button class="window-close" aria-label="关闭窗口" title="关闭" @click="controlWindow('close')"><X :size="16" /></button></div></header>
   <div class="desktop-body">
     <nav class="activity-rail" aria-label="主导航">
-      <button v-if="servers.length" :class="{ active: nav === 'servers' && homeActive && (!compactWorkspace || !sidebar) }" aria-label="运维首页" @click="openHome"><LayoutDashboard :size="21"/><span>总览</span></button>
-      <button :class="{ active: nav === 'servers' && (!servers.length || !homeActive || (compactWorkspace && sidebar)) }" aria-label="运维工作台" @click="selectNav('servers')"><Server :size="21" /><span>服务器</span></button><button :class="{ active: nav === 'history' }" aria-label="操作记录" @click="selectNav('history')"><History :size="21" /><span>记录</span></button><button :class="{active:nav==='scheduler'}" aria-label="定时任务" @click="selectNav('scheduler')"><Clock :size="21"/><span>Scheduler</span></button><div class="rail-spacer" /><button aria-label="打开 Copilot" :class="{ active: copilot }" @click="copilot = !copilot; expanded = false"><MessageSquare :size="21" /><span>Copilot</span></button><button aria-label="运行时设置" :class="{ active: nav === 'settings' }" @click="selectNav('settings')"><Settings2 :size="21" /><span>设置</span></button></nav>
+      <button v-if="servers.length" :class="{ active: nav === 'servers' && homeActive && (!compactWorkspace || !sidebar) }" aria-label="运维首页" @click="openHome"><VeilIcon icon="B009" :size="21"/><span>总览</span></button>
+      <button :class="{ active: nav === 'servers' && (!servers.length || !homeActive || (compactWorkspace && sidebar)) }" aria-label="运维工作台" @click="selectNav('servers')"><VeilIcon icon="B163" :size="21"/><span>服务器</span></button><button :class="{ active: nav === 'history' }" aria-label="操作记录" @click="selectNav('history')"><VeilIcon icon="B130" :size="21"/><span>记录</span></button><button :class="{active:nav==='scheduler'}" aria-label="定时任务" @click="selectNav('scheduler')"><VeilIcon icon="B128" :size="21"/><span>Scheduler</span></button><div class="rail-spacer" /><button aria-label="打开 Copilot" :class="{ active: copilot }" @click="copilot = !copilot; expanded = false"><VeilIcon icon="B077" :size="21"/><span>Copilot</span></button><button aria-label="运行时设置" :class="{ active: nav === 'settings' }" @click="selectNav('settings')"><VeilIcon icon="B120" :size="21"/><span>设置</span></button></nav>
     <aside v-show="sidebar && !expanded" class="asset-panel">
-      <div class="panel-heading"><strong>{{ { scheduler:'Scheduler', servers: '服务器', tools: '工具', history: '操作记录', settings: '运行时' }[nav] }}</strong><button aria-label="收起功能侧栏" @click="sidebar = false"><PanelLeft :size="15" /></button></div>
+      <div class="panel-heading"><strong>{{ { scheduler:'Scheduler', servers: '服务器', tools: '工具', history: '操作记录', settings: '设置' }[nav] }}</strong><button aria-label="收起功能侧栏" @click="sidebar = false"><PanelLeft :size="15" /></button></div>
       <ServerSidebar v-if="nav === 'servers'" :servers="servers" :groups="groups" :selected="selected" @select="openOverview" @terminal="openTerminal" @new-terminal="newTerminal" @inspect="openInspection" @open="openTool" @edit="openEditor" @chat="server => newChat(server.id)" @migrate="ids => migration.openExport(ids)" @import="migration.openImport()" @changed="perform(load)" @error="error = $event" />
       <div v-else-if="nav==='scheduler'" class="schedule-list">
         <button class="panel-item" aria-label="定时巡检" @click="openWatch()"><AlarmClock :size="16"/>
@@ -481,24 +545,37 @@ function keyResize(event, target) { if (['ArrowLeft', 'ArrowRight'].includes(eve
         </template>
       </div>
       <template v-else-if="nav === 'history'"><p class="tool-caption">最近 {{ history.length }} 条本地操作记录</p><button class="panel-item" @click="perform(load)"><RefreshCw :size="16" />刷新记录</button></template>
-      <template v-else><p class="tool-caption">Codex {{ statusText }}</p><p class="tool-caption">{{ account?.email || '尚未登录' }}</p><p class="tool-caption">内置运行时随客户端启动。</p></template>
+      <template v-else>
+        <div class="settings-links">
+          <button v-for="[id, label, icon] in settingsSections" :key="id" class="panel-item" @click="locateSetting(id)">
+            <VeilIcon :icon="icon" :size="17"/>{{ label }}
+          </button>
+        </div>
+        <p class="tool-caption">Codex {{ statusText }}</p><p class="tool-caption">{{ account?.email || '尚未登录' }}</p><p class="tool-caption">内置运行时随客户端启动。</p></template>
     </aside>
     <div v-if="sidebar && !expanded" class="splitter asset-splitter" role="separator" aria-label="调整功能侧栏宽度" aria-orientation="vertical" :aria-valuenow="sidebarWidth" tabindex="0" @pointerdown="beginDrag($event, 'sidebar')" @keydown="keyResize($event, 'sidebar')" />
     <main class="center-workspace" v-show="!expanded">
-      <div v-show="tabs.length || !servers.length || page!=='workspace'" class="tab-strip" role="tablist" aria-label="工具标签页"><div v-for="tab in tabs" :key="tab.id" class="tab-item" :class="{ active: activeTab === tab.id && page === 'workspace' }"><button role="tab" :aria-selected="activeTab === tab.id && page === 'workspace'" @click="reveal(tab)">{{ tab.title }}{{ tab.server ? ' · '+tab.server.name : '' }}{{ staleTab(tab) ? '（旧连接）' : '' }}{{ dirtyFiles.has(tab.id) ? ' *' : '' }}</button><button :aria-label="'关闭 ' + tab.title + (tab.server ? ' · '+tab.server.name : '')" @click="closeTab(tab.id)"><X :size="13" /></button></div></div>
+      <div v-show="tabs.length" class="tab-strip" role="tablist" aria-label="工具标签页" @wheel="scrollTabs"><div v-for="tab in tabs" :key="tab.id" class="tab-item" :class="{ active: activeTab === tab.id && page === 'workspace' }"><button role="tab" :aria-selected="activeTab === tab.id && page === 'workspace'" @click="reveal(tab)"><VeilIcon :icon="toolIcons[tab.kind] || 'B002'" :size="15" />{{ tab.title }}{{ tab.server ? ' · '+tab.server.name : '' }}{{ staleTab(tab) ? '（旧连接）' : '' }}{{ dirtyFiles.has(tab.id) ? ' *' : '' }}</button><button :aria-label="'关闭 ' + tab.title + (tab.server ? ' · '+tab.server.name : '')" @click="closeTab(tab.id)"><X :size="13" /></button></div></div>
       <div v-show="page === 'workspace'" class="workspace-stack">
         <OperationsHome v-if="servers.length" v-show="!activeTab" :active="homeActive" :servers="servers" :groups="groups" :snapshot="watchState" :monitor="serviceWatch" :service-request="serviceRequest" @service-seen="serviceRequest=null" @open="openTool" @inspect="openInspection" @watch="openWatch"/>
-        <section v-else v-show="!activeTab" class="workspace-home"><div class="eyebrow">SERVER WORKSPACE</div><h1>选择服务器，开始工作。</h1><p>单击打开概览，双击进入 SSH；右键直接打开文件和监控。</p><div class="home-secondary"><button @click="openEditor()">添加服务器</button><button @click="migration.openImport()">导入连接包</button></div></section>
+        <section v-else v-show="!activeTab" class="workspace-home first-host"><img :src="logo" alt="" /><h1>选择服务器，开始工作。</h1><p>单击打开概览，双击进入 SSH；右键直接打开文件和监控。</p><div class="home-secondary"><button class="primary" @click="openEditor()"><Plus :size="16"/>添加服务器</button><button @click="migration.openImport()"><Download :size="16"/>导入连接包</button></div></section>
       <template v-for="tab in tabs" :key="tab.id"><SchedulerPane v-if="tab.kind === 'schedule'" v-show="activeTab === tab.id" :task-id="tab.taskId" :snapshot="scheduleState" :servers="servers" :sessions="sessions" :models="cp.models" @changed="refreshSchedules" @open="openSchedule" @conversation="openRun"/><InspectionPane v-else-if="tab.kind === 'inspection'" :thresholds="thresholdsByConnection" v-show="activeTab === tab.id" :scope="tab.scope" :servers="servers" :groups="groups" :active="page === 'workspace' && activeTab === tab.id && !expanded && (!compactWorkspace || !copilot)" @overview="openOverview" @open="openTool" @watch="groupId => openWatch({groupId})"/>
         <InspectionWatchPane v-else-if="tab.kind === 'watch'" v-show="activeTab === tab.id" :scope="tab.scope" :snapshot="watchState" :servers="servers" :groups="groups" @open="openTool"/>
         <ServerOverview v-else-if="tab.kind === 'overview'" v-show="activeTab === tab.id" :server="servers.find(s => s.id === tab.server.id) || tab.server" :testing="testing" @open="openTool" @edit="openEditor" @test="checkConnection" @chat="server => newChat(server.id)" @migrate="server => migration.openExport([server.id])" /><div v-else-if="tab.kind !== 'files' && staleTab(tab)" v-show="activeTab === tab.id" class="pane-error" role="alert">服务器连接配置已变化，旧工具已停用。请核对目标后从服务器列表重新打开。</div><TerminalPane v-else-if="tab.kind === 'ssh'" :initial-directory="tab.path" @new-terminal="newTerminal" v-show="activeTab === tab.id" :server="tab.server" :active="page === 'workspace' && activeTab === tab.id && !expanded && (!compactWorkspace || !copilot)" /><FilesPane v-else-if="tab.kind === 'files'" v-show="activeTab === tab.id" :ref="pane => registerFilePane(tab.id, pane)" :server="tab.server" :initial-path="tab.path" :path-request="tab.pathRequest" :active="page==='workspace' && activeTab===tab.id && !expanded && (!compactWorkspace || !copilot)" :stale="staleTab(tab)" @dirty="setFileDirty(tab.id, $event)" @operation="setFileOperation(tab.id, $event)" @terminal="newTerminal" @new-files="newFiles" @transfers="transferCenter?.open()" @ask="ask" /><MonitorPane v-else :event-focus="tab.eventFocus" @clear-event="tab.eventFocus=null;tab.title=toolKinds.find(t=>t.kind==='bandwidth').title" :thresholds="thresholdsByConnection.get(tab.server.connectionVersion)" v-show="activeTab === tab.id" :server="tab.server" :active="page === 'workspace' && activeTab === tab.id && !expanded && (!compactWorkspace || !copilot)" @ask="ask" /></template></div>
       <section v-if="page === 'settings'" class="settings-page">
-        <div class="eyebrow">ENGINE / LOCAL RUNTIME</div><h1>运行时设置</h1><p>打开客户端时自动启动 Codex 并读取已有登录状态，关闭窗口后保留托盘运行；选择“退出 NodeTern”才会停止。</p>
+        <h1>运行时设置</h1><p>打开客户端时自动启动 Codex 并读取已有登录状态，关闭窗口后保留托盘运行；选择“退出 NodeTern”才会停止。</p>
+        <div class="setting-row appearance" id="appearance">
+          <div><h3>界面外观</h3><p>设置保存在本机，切换外观会保留当前标签和草稿。</p></div>
+          <div class="setting-actions">
+            <VeilSwitch label="深色模式" v-model="dark" />
+            <VeilSwitch label="实色面板" v-model="solid" />
+          </div>
+        </div>
         <UpdateSettings :state="updateState" @action="updateAction"/>
-        <BackupCenter />
+        <div id="backup"><BackupCenter /></div>
         <RecoveryDrafts />
-        <div class="setting-row"><div><h3>本机排障</h3><p>核对版本、组件状态和错误分类，选择是否保存诊断摘要。</p></div><SupportReport/></div>
-        <div class="setting-row"><div><h3>后台与启动</h3><p>关闭窗口收起到托盘。定时任务需要电脑开机且应用运行。</p><label><input type="checkbox" v-model="desktop.loginStartup" @change="saveDesktop"/>登录 Windows 后启动</label><label><input type="checkbox" v-model="desktop.startHidden" @change="saveDesktop"/>登录启动时隐藏窗口</label></div><button @click="perform(()=>api.quit())">退出 NodeTern</button></div><div class="setting-row"><div><h3>Codex runtime</h3><p>{{ runtimeVersion || '内置 codex-rs' }} · 本地 stdio 通信</p></div><div class="setting-actions"><span class="runtime-indicator"><span class="status-dot" :class="state" />{{ statusText }}</span><button v-if="state === 'ready'" :disabled="busy" @click="stop">停止运行时</button><button v-else class="primary" :disabled="!api || busy" @click="start">{{ busy ? '启动中…' : '启动运行时' }}</button></div></div>
+        <div class="setting-row" id="support"><div><h3>本机排障</h3><p>核对版本、组件状态和错误分类，选择是否保存诊断摘要。</p></div><SupportReport/></div>
+        <div class="setting-row" id="startup"><div><h3>后台与启动</h3><p>关闭窗口收起到托盘。定时任务需要电脑开机且应用运行。</p><label><input type="checkbox" v-model="desktop.loginStartup" @change="saveDesktop"/>登录 Windows 后启动</label><label><input type="checkbox" v-model="desktop.startHidden" @change="saveDesktop"/>登录启动时隐藏窗口</label></div><button @click="perform(()=>api.quit())">退出 NodeTern</button></div><div class="setting-row" id="runtime"><div><h3>Codex runtime</h3><p>{{ runtimeVersion || '内置 codex-rs' }} · 本地 stdio 通信</p></div><div class="setting-actions"><span class="runtime-indicator"><span class="status-dot" :class="state" />{{ statusText }}</span><button v-if="state === 'ready'" :disabled="busy" @click="stop">停止运行时</button><button v-else class="primary" :disabled="!api || busy" @click="start">{{ busy ? '启动中…' : '启动运行时' }}</button></div></div>
         <p v-if="detail" class="runtime-detail">{{ detail }}</p>
         <div class="setting-row"><div><h3>ChatGPT 账号</h3><p>{{ account ? (account.email || '已登录') : loginPending ? '请在浏览器完成登录，随后回到这里。' : '使用 Codex 的登录流程连接账号。' }}</p></div><div class="setting-actions"><button class="icon-button" aria-label="刷新登录状态" :disabled="state !== 'ready' || busy" @click="perform(refreshAccount)"><RefreshCw :size="16" /></button><button :disabled="state !== 'ready' || busy || loginPending" @click="login">{{ account ? '重新登录' : loginPending ? '等待登录…' : '登录 ChatGPT' }}</button></div></div>
         <div class="setting-row"><div><h3>SSH 连接</h3><p>支持通用 SSH 命令执行：查询端口、进程、服务和日志，按任务执行配置操作并记录历史。窗口隐藏后连接保持；退出应用时关闭连接。</p></div><span class="tag">通用远程执行</span></div>
@@ -509,18 +586,18 @@ function keyResize(event, target) { if (['ArrowLeft', 'ArrowRight'].includes(eve
     </main>
     <div v-if="copilot && !expanded" class="splitter copilot-splitter" role="separator" aria-label="调整 Copilot 宽度" aria-orientation="vertical" :aria-valuenow="copilotWidth" tabindex="0" @pointerdown="beginDrag($event, 'copilot')" @keydown="keyResize($event, 'copilot')" />
     <aside v-show="copilot" class="copilot-panel" :class="{ 'with-sessions': sessionList }" aria-label="Copilot 独立面板">
-      <div class="copilot-chat"><div class="panel-heading"><MessageSquare :size="16" /><strong>Copilot</strong><div class="panel-actions"><button aria-label="新建对话" @click="newChat()"><Plus :size="16" /></button><button aria-label="切换会话列表" :aria-pressed="sessionList" @click="sessionList = !sessionList"><List :size="16" /></button><button :aria-label="expanded ? '还原 Copilot' : '展开 Copilot'" @click="expanded = !expanded"><Minimize2 v-if="expanded" :size="15" /><Maximize2 v-else :size="15" /></button><button aria-label="收起 Copilot" @click="copilot = false; expanded = false"><X :size="16" /></button></div></div>
-      <div class="chat-context"><span>{{ chatServer?.name || '全局工作区' }}</span><code>{{ chatServer?.host || '跨服务器规划' }}</code><span v-if="running && runningConversation !== conversationId">其他会话执行中</span></div>
+      <div class="copilot-chat"><div class="panel-heading"><Sparkles :size="20" /><strong>Copilot</strong><div class="panel-actions"><button aria-label="新建对话" @click="newChat()"><Plus :size="16" /></button><button aria-label="切换会话列表" :aria-pressed="sessionList" @click="sessionList = !sessionList"><List :size="16" /></button><button :aria-label="expanded ? '还原 Copilot' : '展开 Copilot'" @click="expanded = !expanded"><Minimize2 v-if="expanded" :size="15" /><Maximize2 v-else :size="15" /></button><button aria-label="收起 Copilot" @click="copilot = false; expanded = false"><X :size="16" /></button></div></div>
+      <div class="chat-context"><VeilIcon icon="B163" :size="16"/><span>{{ chatServer?.name || '全局工作区' }}</span><code>{{ chatServer?.host || '跨服务器规划' }}</code><span v-if="running && runningConversation !== conversationId">其他会话执行中</span></div>
       <div v-if="error" class="error-banner" role="alert"><span>{{ error }}</span><button aria-label="关闭错误提示" @click="error = ''"><X :size="15" /></button></div><div v-if="savedNotice" class="save-banner" :class="{ failed: savedNoticeFailed }" role="status"><span>{{ savedNotice }}</span><button aria-label="关闭保存提示" @click="savedNotice = ''"><X :size="15" /></button></div>
-      <div class="conversation" ref="feed" aria-live="polite" aria-label="运维对话"><div v-if="!visibleMessages.length" class="chat-welcome"><div class="eyebrow">COPILOT / OPERATIONS</div><h2>{{ chatServer ? '开始管理 ' + chatServer.name : '一起处理服务器上的工作。' }}</h2><p>描述目标，Copilot 会执行命令、检查结果并继续排查。</p><div class="chat-prompts"><button v-for="prompt in prompts" :key="prompt.title" @click="useServerPrompt(prompt)"><component :is="prompt.icon" :size="16" />{{ prompt.title }}<ArrowRight :size="14" /></button></div></div><div v-else class="messages"><article v-for="message in visibleMessages" :key="message.id" :class="message.role"><div class="message-author"><Terminal v-if="message.role !== 'user'" :size="15" />{{ message.role === 'user' ? '你' : message.role === 'tool' ? '客户端工具' : 'Codex' }}</div><MarkdownMessage v-if="message.role === 'assistant'" :source="message.text" /><div v-else class="message-text">{{ message.text }}</div><div v-if="message.attachments?.length" class="message-attachments"><button v-for="file in message.attachments" :key="file.id" @click="cp.view(file, message.conversationId)">{{ file.name }}</button></div><small v-if="message.failed" class="form-error">{{ message.failure || '任务未成功，请检查运行记录' }}</small></article></div><div v-if="ownRun" class="working"><span class="status-dot starting" />{{ ownRun?.status==='queued'?'等待前面的任务完成…':approvals.length ? '等待操作审批' : 'Codex 正在处理…' }}</div></div>
+      <div class="conversation" ref="feed" aria-live="polite" aria-label="运维对话"><div v-if="!visibleMessages.length" class="chat-welcome"><img :src="logo" alt="" class="chat-mark" /><h2>{{ chatServer ? '开始管理 ' + chatServer.name : '今天想检查什么？' }}</h2><p>描述目标，Copilot 会执行命令、检查结果并继续排查。</p><div class="chat-prompts"><button v-for="prompt in prompts" :key="prompt.title" @click="useServerPrompt(prompt)"><component :is="prompt.icon" :size="16" />{{ prompt.title }}<ArrowRight :size="14" /></button></div></div><div v-else class="messages"><article v-for="message in visibleMessages" :key="message.id" :class="message.role"><div class="message-author"><Sparkles v-if="message.role === 'assistant'" :size="16"/><Terminal v-else-if="message.role !== 'user'" :size="15" />{{ message.role === 'user' ? '你' : message.role === 'tool' ? '客户端工具' : 'Codex' }}</div><MarkdownMessage v-if="message.role === 'assistant'" :source="message.text" /><div v-else class="message-text">{{ message.text }}</div><div v-if="message.attachments?.length" class="message-attachments"><button v-for="file in message.attachments" :key="file.id" @click="cp.view(file, message.conversationId)">{{ file.name }}</button></div><small v-if="message.failed" class="form-error">{{ message.failure || '任务未成功，请检查运行记录' }}</small></article></div><div v-if="ownRun" class="working"><span class="status-dot starting" />{{ ownRun?.status==='queued'?'等待前面的任务完成…':approvals.length ? '等待操作审批' : 'Codex 正在处理…' }}</div></div>
       <div class="composer-area"><div v-if="cp.preferencesError" class="error-banner" role="alert">{{ cp.preferencesError }}<button @click="cp.refreshPreferences">重试读取权限</button></div><TaskState :state="cp.state" :running="running" :conversation-id="conversationId" @execute="executePlan" @answer="cp.answer"/><div v-for="approval in approvals" :key="approval.id" class="approval"><strong>{{ approval.params.cross?'跨服务器操作，需单独批准':'需要批准此操作' }}</strong><p v-if="approval.params.targetLabel">{{approval.params.targetLabel}} · {{approval.params.arguments?.purpose||approval.params.tool}}</p><p v-else-if="approval.params.arguments?.id">{{servers.find(s=>s.id===approval.params.arguments.id)?.name||approval.params.arguments.id}} · {{approval.params.arguments.purpose||approval.params.tool}}</p><pre>{{ approvalSummary(approval) }}</pre><div><button :disabled="submittingApprovals.has(approval.id)" @click="approve(approval, 'decline')">拒绝</button><button :disabled="submittingApprovals.has(approval.id)" @click="approve(approval, 'accept')">批准本次</button></div></div><div v-if="state !== 'ready' || !account" class="connect-hint"><span>{{ state === 'starting' ? '正在启动 Codex…' : state !== 'ready' ? 'Codex 已停止' : '登录后开始对话' }}</span><button v-if="state !== 'ready' && state !== 'starting'" :disabled="busy" @click="start">启动</button><button v-else-if="state === 'ready' && !account" :disabled="busy || loginPending" @click="login">登录 ChatGPT</button></div><form class="composer" @submit.prevent="send" @dragover.prevent @drop.stop="cp.drop" @paste="cp.paste"><div v-if="cp.attachments.length" class="attachment-chips"><div v-for="file in cp.attachments" :key="file.id"><button type="button" :title="file.name" @click="cp.view(file)">{{ file.name }}</button><button type="button" :disabled="running" :aria-label="'移除附件 ' + file.name" @click="cp.remove(file.id)"><X :size="12"/></button></div></div><textarea v-model="input" aria-label="发送给 Codex 的任务" placeholder="描述你想完成的运维工作…" rows="3" maxlength="30000" @keydown.enter.exact.prevent="send" /><div class="composer-footer"><ComposerOptions :settings="cp.settings" :models="cp.models" :modes="cp.modes" :loading="cp.loading" :saving="cp.saving || !cp.settingsReady" :attaching="cp.attaching" :error="cp.catalogError" @settings="cp.changeSettings" @refresh="cp.catalog(true)" @attach="cp.add()"/><button v-if="ownRun" type="button" class="stop-button" @click="perform(() => api.cancelRun(ownRun.id))"><Square :size="13" />{{ownRun.status==='queued'?'取消排队':'停止任务'}}</button><button v-else type="submit" class="send-button" aria-label="发送任务" :disabled="!api || (!input.trim() && !cp.attachments.length) || state !== 'ready' || !account || busy || submitting || cp.attaching || cp.saving || !cp.settingsReady || !cp.model"><ArrowUp :size="18" /></button></div></form><div class="composer-note"><span>{{ !cp.settingsReady && !cp.preferencesError ? '正在核对会话权限…' : cp.loading ? '正在获取模型…' : cp.catalogError ? '模型列表加载失败，点击模型图标重试' : 'Enter 发送 · Shift + Enter 换行' }}</span><span>{{ account ? '已登录' : '等待登录' }}</span></div></div>
       </div><aside v-show="sessionList" class="session-panel" aria-label="会话列表"><div class="panel-heading"><strong>会话</strong><button aria-label="收起会话列表" @click="sessionList = false"><PanelRight :size="15" /></button></div><button class="panel-item" @click="newChat()"><Plus :size="16" />新对话</button><label class="search"><Search :size="14" /><input v-model="sessionQuery" placeholder="搜索会话" aria-label="搜索会话" /></label><div class="session-items"><button v-for="session in filteredSessions" :key="session.id" class="session-row" :class="{ active: session.id === conversationId }" @click="switchChat(session.id)"><strong>{{ session.title }}</strong><span>{{ servers.find(s => s.id === session.serverId)?.name || '全局工作区' }}</span><small>{{ new Date(session.updatedAt).toLocaleDateString('zh-CN') }}{{ running && runningConversation === session.id ? ' · 执行中' : '' }}</small></button></div></aside>
     </aside>
   </div>
   <div v-if="error && !copilot" class="global-error" role="alert">{{ error }}<button @click="error = ''">关闭</button></div>
   <div v-if="savedNotice && !copilot" class="global-notice" role="status">{{ savedNotice }}<button aria-label="关闭保存提示" @click="savedNotice = ''">关闭</button></div>
-  <footer class="statusbar"><span><span class="status-dot" :class="state" />{{ state === 'ready' ? 'Runtime ready' : statusText }}</span><span>{{ servers.length }} 台服务器<span class="divider" />{{ tabs.length }} 个标签页<span class="divider" />v{{ updateState.version }}</span><button style="font-size:11px" @click="selectNav('scheduler')">{{scheduleState.paused?'调度已暂停':scheduleState.current?'任务执行中':'Scheduler 就绪'}}</button><TransferCenter ref="transferCenter"/><button class="update-status" :class="{highlight:['available','ready','waiting'].includes(updateState.phase)}" :title="updateLabel" aria-label="软件更新" @click="showUpdates()"><Download :size="14"/><span>{{updateLabel}}</span></button><QuotaStatus :value="cp.limits" :error="cp.limitsError" :updated="cp.limitsAt" :loading="cp.limitsLoading" :plan="account?.planType" @refresh="cp.refreshLimits"/></footer>
-    <dialog ref="editor" @cancel.prevent="closeEditor">
+  <footer class="statusbar"><span><span class="status-dot" :class="state" />{{ state === 'ready' ? 'Runtime ready' : statusText }}</span><span>{{ servers.length }} 台服务器<span class="divider" />{{ tabs.length }} 个标签页<span class="divider" />v{{ updateState.version }}</span><button @click="selectNav('scheduler')"><VeilIcon icon="B128" :size="14"/>{{scheduleState.paused?'调度已暂停':scheduleState.current?'任务执行中':'Scheduler 就绪'}}</button><TransferCenter ref="transferCenter"/><button class="update-status" :class="{highlight:['available','ready','waiting'].includes(updateState.phase)}" :title="updateLabel" aria-label="软件更新" @click="showUpdates()"><Download :size="14"/><span>{{updateLabel}}</span></button><QuotaStatus :value="cp.limits" :error="cp.limitsError" :updated="cp.limitsAt" :loading="cp.limitsLoading" :plan="account?.planType" @refresh="cp.refreshLimits"/></footer>
+    <dialog class="server-editor" ref="editor" @cancel.prevent="closeEditor">
       <form @submit.prevent="save">
         <div class="dialog-header"><h2>{{ form.id ? '编辑服务器' : '添加服务器' }}</h2><button type="button" aria-label="关闭服务器表单" @click="closeEditor"><X :size="18" /></button></div>
         <p>名称和地址即可保存草稿，其余信息可稍后让 Agent 补全。保存不会自动连接。</p>

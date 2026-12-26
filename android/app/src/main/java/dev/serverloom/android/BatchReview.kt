@@ -1,7 +1,6 @@
 package dev.serverloom.android
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -16,7 +15,7 @@ internal fun BatchReview(manager: RemoteFiles, plan: TransferPlan) {
         Note(if (plan.download) "从 ${plan.dir} 下载到本机「${plan.destinationName}」"
             else "上传到 ${plan.dir}")
         Note("${plan.items.count { !it.directory }} 个文件 · ${plan.items.count { it.directory }} 个目录 · ${plan.size.sizeLabel()}", Accent)
-        LazyColumn(Modifier.weight(1f, false)) {
+        PhoneList(Modifier.weight(1f, false)) {
             items(plan.items, key = { it.relative }) { item ->
                 HorizontalDivider(color = Hair)
                 Row(Modifier.padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {

@@ -4,7 +4,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.*
@@ -60,7 +59,7 @@ internal fun FileRecoveryScreen(manager: RemoteFiles, close: () -> Unit) {
             TextButton(manager::cancel) { Text("取消操作") }
         }
         if (manager.receipts.isEmpty()) Note("暂无待核对或可恢复的记录。")
-        LazyColumn(Modifier.weight(1f, false)) {
+        PhoneList(Modifier.weight(1f, false)) {
             items(manager.receipts, key = { it.token }) { row ->
                 val result = manager.reviewed?.takeIf { it.first == row }?.second
                 HorizontalDivider(color = Hair)
@@ -75,7 +74,7 @@ internal fun FileRecoveryScreen(manager: RemoteFiles, close: () -> Unit) {
                     if (row.download != null) Note("上次保存进度 · " + row.download.received.sizeLabel())
                     else SelectionContainer { Note(row.hidden + if (row.before.isNotBlank()) "\n" + row.backup else "") }
                     if (result != null) ReceiptStatus(row, result)
-                    Row(Modifier.horizontalScroll(rememberScrollState())) {
+                    Row(Modifier.phoneHorizontal(rememberScrollState())) {
                         TextButton({ manager.inspectReceipt(row) }, enabled = !busy) { Text("只读核对") }
                         if (result?.restorable == true && row.recycle)
                             TextButton({ restore = row }, enabled = !busy) { Text("恢复原路径") }

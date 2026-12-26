@@ -1,8 +1,13 @@
 import { createApp } from 'vue'
 import App from './App.vue'
 import BackupCenter from './components/BackupCenter.vue'
+import '@veil-kit/ui/style.css'
+import './appearance.js'
 import './style.css'
 import './markdown.css'
 import './workbench.css'
+import './veil/theme.css'
+import './veil/desktop.css'
+import './veil/tools.css'
 const recovery = location.hash === '#recovery'
 createApp(recovery ? BackupCenter : App, recovery ? { isolated:true } : null).mount('#app')

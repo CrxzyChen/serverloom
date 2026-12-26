@@ -103,8 +103,7 @@ internal fun SwipeHostCard(
         Column(
             Modifier.fillMaxWidth()
                 .absoluteOffset { IntOffset(-(progress * distance).roundToInt(), 0) }
-                .clip(cardShape)
-                .background(Panel)
+                .phoneGlass()
                 .then(if (progress > 0f) Modifier.clearAndSetSemantics {} else Modifier)
                 .combinedClickable(
                     onClickLabel = "查看主机",

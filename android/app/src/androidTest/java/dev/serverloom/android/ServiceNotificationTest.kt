@@ -92,8 +92,9 @@ class ServiceNotificationTest {
                     .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP))
             }
             waitFor { vm.services.follows.noticeBatch == batch }
+            // Scrolling to the incident can dispose the filter row on shorter screens.
+            compose.onNodeWithText("未恢复 2").assertIsDisplayed()
             compose.onNodeWithText("服务异常 · 运行失败").performScrollTo().assertIsDisplayed()
-            compose.onNodeWithText("未恢复 2").assertExists()
             val name = selected.target.find(hosts)!!.name
             compose.onNodeWithContentDescription("变化记录 $id $name").assertExists()
             val before = ServiceMonitoring.read(ctx)

@@ -215,17 +215,17 @@ onBeforeUnmount(() => { disposed = true; cancel(); unsubscribe(); clearInterval(
 .top { min-height:auto; padding:12px 14px; }
 .top>svg { color:var(--accent); }
 .top select { padding:5px 9px; font-size:12px; max-width:180px; min-height:28px; }
-.progress { color:#9eaec0; margin-right:auto; }
+.progress { color:var(--muted); margin-right:auto; }
 progress { display:block; height:3px; flex-shrink:0; appearance:none; width:100%; border:0; }
 progress::-webkit-progress-bar { background:var(--line); }
 progress::-webkit-progress-value { background:var(--accent); }
 .inspector { flex:1; min-height:0; overflow:auto; }
 .facets, footer { display:flex; align-items:center; flex-wrap:wrap; gap:6px; padding:12px 14px; }
-.facets button { border-color:transparent; background:none; color:#a5b0c0; }
+.facets button { border-color:transparent; background:none; color:var(--muted); }
 .facets button[aria-pressed=true] { color:var(--accent); background:var(--accent-soft); }
 .facets button[data-key=issue] b { color:var(--warning); }
 .facets input { margin-left:auto; flex:1 1 135px; max-width:220px; padding:6px 9px; font-size:12px; }
-.report, .empty, footer { color:#9eaec0; font-size:12px; line-height:1.6; }
+.report, .empty, footer { color:var(--muted); font-size:12px; line-height:1.6; }
 .report { padding:0 16px 10px; border-bottom:1px solid var(--line); overflow-wrap:anywhere; }
 .empty { text-align:center; padding:64px 18px; }
 .empty h3 { color:var(--text); margin-bottom:10px; }
@@ -236,7 +236,7 @@ progress::-webkit-progress-value { background:var(--accent); }
 .results .resource-readings { grid-column:2/-1; }
 .machine,.health,.stamp { overflow-wrap:anywhere; min-width:0; line-height:1.5; }
 .machine strong { font-weight:550; }
-.machine code,.health p,.stamp { display:block; color:#99a9bc; font-size:12px; }
+.machine code,.health p,.stamp { display:block; color:var(--muted); font-size:12px; }
 .health p.change { color:var(--text); }
 .stamp time { display:block; color:var(--text); }
 .flag { display:flex; align-items:center; gap:6px; font-size:13px; font-weight:500; }
