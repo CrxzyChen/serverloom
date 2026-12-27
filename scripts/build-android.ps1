@@ -21,7 +21,7 @@ if ((Test-Path -LiteralPath $stage) -or $stage -match '[^\x00-\x7F]') {
 }
 if ($stage.StartsWith($repo + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Use a directory outside this checkout.' }
 if (-not $env:ANDROID_HOME -or -not $env:JAVA_HOME) { throw 'Set ANDROID_HOME and JAVA_HOME.' }
-if (-not $CmrSdkDir) { throw 'Set CMR_SDK_DIR or specify -CmrSdkDir with the CMR release directory.' }
+if (-not $CmrSdkDir) { throw 'Set CMR_SDK_DIR or specify -CmrSdkDir with the pinned CMR release directory.' }
 $CmrSdkDir = (Get-Item -LiteralPath $CmrSdkDir).FullName
 $cmr = Get-Content -LiteralPath "$repo/android/cmr.lock.json" -Raw | ConvertFrom-Json
 $cmrAar = Join-Path $CmrSdkDir $cmr.artifact

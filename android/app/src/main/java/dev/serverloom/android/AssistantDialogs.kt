@@ -62,6 +62,10 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
     var picked by remember { mutableStateOf(chat.targets.targets) }
     var access by remember { mutableStateOf(chat.targets.access) }
     var model by remember { mutableStateOf(chat.options) }
+    var request by remember(picked, access) {
+        mutableStateOf(ai.inspection?.takeIf { picked == chat.targets.targets && access == chat.targets.access })
+    }
+    val menu = ai.menus[model.model] ?: ThinkingMenu()
     var showModels by remember { mutableStateOf(false) }
     var filter by remember { mutableStateOf("") }
     val catalog = ai.catalog
@@ -89,7 +93,7 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
                             DropdownMenuItem(
                                 { Text(m) },
                                 {
-                                    model = model.copy(model = m)
+                                    model = ai.remembered(m, model.plan)
                                     showModels = false
                                 },
                             )
@@ -97,11 +101,12 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
                     }
                 }
                 if (pinned && catalog.any { it != chat.options.model })
-                    Note("在同一账号下换模型，下一轮会沿用当前对话。每次主机操作与回传仍需确认。")
+                    Note("同一账号下换模型，下一轮沿用对话，审批重新确认。")
+                if (selected != null) ThinkingControls(menu, model) { model = it }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Section("规划模式")
-                        Note("只制定计划，关闭命令和文件工具。")
+                        Note("先生成计划。规划时禁用命令和文件，执行前另行确认。")
                     }
                     Switch(
                         model.plan,
@@ -132,13 +137,17 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
                 Note(
                     when {
                         access == Access.Isolated -> "仅发送你输入的内容和已选的对话文字。"
-                        access == Access.Monitor || model.plan -> "只读所选主机的状态和历史。先确认查询，再审阅要发送的摘要。"
+                        access == Access.Monitor || model.plan -> "只读所选主机的状态和历史。默认逐次审批，可申请本轮委托。"
+                        ai.planRoot -> "只开放监控和逐次审批的命令。文件请另建对话。"
                         else -> "每次查询指标、执行命令、列目录或读取文本都需确认。回传内容另行审批。"
                     },
                     if (access == Access.Confirm && !model.plan) Warning else Muted,
                 )
             }
             if (access != Access.Isolated) {
+                if (picked.isNotEmpty()) item {
+                    InspectionControls(picked, vm.inventory.hosts, request) { request = it }
+                }
                 item {
                     if (vm.inventory.hosts.isEmpty()) Note("台账为空，请先从服务器页添加或导入连接。", Warning)
                     else {
@@ -192,12 +201,13 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
         }
         Button(
             {
-                ai.choose(DiagnosticTargets(picked, access), model)
+                ai.choose(DiagnosticTargets(picked, access), model, request)
                 close()
             },
             Modifier.fillMaxWidth(),
             enabled =
-                selected != null &&
+                selected != null && menu.permits(model) &&
+                    (request == null || (picked.isNotEmpty() && request!!.valid(DiagnosticTargets(picked, access)))) &&
                     (access == Access.Isolated ||
                         picked.isNotEmpty() &&
                             picked.all { it.find(vm.inventory.hosts)?.let(vm::available) == true }),
@@ -235,7 +245,9 @@ internal fun AssistantHistory(vm: LoomModel, showAudit: Boolean, close: () -> Un
                         Section("$name · ${row.title}")
                         Note("${row.at.moment(true)} · ${row.status.text}",
                             if (row.uncertain || row.status == Dispatch.Nonzero) Warning else Accent)
-                        Note("${row.disclosure.text} · 账号标识 ${row.actor.take(8)}")
+                        Note("操作决定 · ${row.admittedBy.label} · 账号标识 ${row.actor.take(8)}")
+                        Note(if (row.sentBy == DecisionBy.Unknown) row.disclosure.text
+                            else "已回传 · ${row.sentBy.label}")
                         Note("连接 ${row.target.id.take(8)} · 修订 ${row.target.revision.take(8)}")
                         Note("目标 ${row.goal.take(8)} · 操作 ${row.operation.take(10)}")
                         if (row.checkedAt > 0) Note("核实时间  ${row.checkedAt.moment(true)}")
@@ -338,6 +350,126 @@ internal fun AssistantHistory(vm: LoomModel, showAudit: Boolean, close: () -> Un
 }
 
 @Composable
+private fun ThinkingControls(menu: ThinkingMenu, options: AssistantOptions, change: (AssistantOptions) -> Unit) {
+    Section("推理强度")
+    Row(Modifier.phoneHorizontal(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        (listOf("") + menu.efforts.filterNot { it == "persistent" }).forEach { level ->
+            FilterChip(options.effort == level, { change(options.thinking(level)) },
+                { Text(effortName(level)) })
+        }
+    }
+    if (menu.defaultEffort.isNotEmpty()) Note("模型当前默认 · ${effortName(menu.defaultEffort)}")
+    if ("persistent" in menu.efforts) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Label("Persistent")
+                Note("持续推进本轮，不延长时限，也不增加权限。")
+            }
+            Switch(options.effort == "persistent", {
+                change(options.thinking(if (it) "persistent" else options.ordinary))
+            })
+        }
+    }
+    if (menu.fast) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Label("Fast")
+                Note("请求优先服务，可能消耗更多额度，响应速度视服务而定。")
+            }
+            Switch(options.fast, { change(options.copy(fast = it)) })
+        }
+    }
+    if (!menu.permits(options)) {
+        Note("原推理选项已不可用，请重新选择。", Warning)
+        TextButton({ change(AssistantOptions(options.model, options.plan)) }) { Text("使用模型默认与标准服务") }
+    }
+}
+
+@Composable
+private fun InspectionControls(picked: List<Binding>, hosts: List<Host>, value: InspectionRequest?,
+                               update: (InspectionRequest?) -> Unit) {
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Section("本轮连续巡检")
+                Note("仅此一次提问，发送前核对。命令和文件仍需逐次审批。")
+            }
+            Switch(value != null, { update(if (it) InspectionRequest("S1") else null) })
+        }
+        if (value == null) return@Column
+        Row(Modifier.phoneHorizontal(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            picked.forEachIndexed { index, binding ->
+                val alias = "S${index + 1}"
+                FilterChip(value.alias == alias, { update(value.copy(alias = alias)) },
+                    { Text("$alias · ${binding.find(hosts)?.name.orEmpty()}") })
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(value.current, { update(value.copy(current = it)) })
+            Text("当前状态")
+            Checkbox(value.history, { update(value.copy(history = it)) })
+            Text("历史趋势")
+        }
+        if (value.history) {
+            Row(Modifier.phoneHorizontal(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                defaults.forEach { metric ->
+                    FilterChip(value.metric == metric.id, { update(value.copy(metric = metric.id)) }, { Text(metric.label) })
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(1, 6, 24).forEach { hours ->
+                    FilterChip(value.hours == hours, { update(value.copy(hours = hours)) }, { Text("$hours 小时") })
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(value.share, { update(value.copy(share = it)) })
+            Text("允许回传所选统计摘要，每项一次")
+        }
+        if (!value.current && !value.history) Note("请选择至少一项。", Warning)
+    }
+}
+
+@Composable
+internal fun InspectionSheet(ai: Assistant, item: InspectionPreview) {
+    val cancel = { ai.answerPreview(item, false) }
+    AssistantSheet("确认本轮巡检", cancel) {
+        Column(Modifier.weight(1f, fill = false).phoneVertical(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Section("${item.alias} · ${item.host.name}")
+            Text(item.host.address, fontFamily = Mono)
+            Note(item.host.pins.joinToString("\n"))
+            Note("${ai.destination ?: ai.account} · ${item.model}")
+            Text(item.prompt)
+            item.rules.forEach { Note(it) }
+            Note("批准后仅前台 ${item.seconds} 秒有效。停止、锁屏或切出即失效。未列明的操作和回传仍需逐次确认。", Warning)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(cancel) { Text("取消发送") }
+            Button({ ai.answerPreview(item, true) }) { Text("同意本轮") }
+        }
+    }
+}
+
+@Composable
+internal fun DiagnosticPlanSheet(ai: Assistant, item: DiagnosticPlan, close: () -> Unit) {
+    AssistantSheet("核对完整计划", close) {
+        Column(Modifier.weight(1f, fill = false).phoneVertical(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Section("${ai.destination ?: ai.account} · ${ai.selectedModel}")
+            Note("将沿用当前对话历史、原主机与${item.discussion.targets.access.title}范围。新目标需重新授权，文件工具保持关闭。")
+            if (ai.inspection != null) Note("开始前还会核对本轮连续巡检。")
+            SelectionContainer { Text(item.text) }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(close) { Text("继续规划") }
+            Button({ close(); ai.executePlan(item) },
+                enabled = ai.draft.isBlank() && !ai.needsReset && !ai.busy && !ai.streaming) { Text("确认执行") }
+        }
+    }
+}
+
+@Composable
 internal fun ApprovalSheet(ai: Assistant, item: Consent) {
     val share = item.kind == ConsentKind.Share
     val execute = item.kind == ConsentKind.Execute
@@ -357,6 +489,7 @@ internal fun ApprovalSheet(ai: Assistant, item: Consent) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Label(item.title, if (execute) Warning else Accent)
+            Note(item.reason)
             item.target.let { h ->
                 Section(h.name)
                 SelectionContainer {

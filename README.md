@@ -4,11 +4,11 @@
 
 **Manage servers, work over SSH and SFTP, and investigate alerts on Windows and Android.**
 
-[Windows x64 安装包](https://github.com/CrxzyChen/serverloom/releases/download/v0.11.0-beta.12/NodeTern-Setup-0.11.0-beta.12-x64.exe) · [便携 ZIP](https://github.com/CrxzyChen/serverloom/releases/download/v0.11.0-beta.12/NodeTern-0.11.0-beta.12-x64.zip) · [Android ARM64](https://github.com/CrxzyChen/serverloom/releases/download/v0.11.0-beta.12/NodeTern-Android-0.1.0-beta.12-arm64.apk) · [Android 通用包](https://github.com/CrxzyChen/serverloom/releases/download/v0.11.0-beta.12/NodeTern-Android-0.1.0-beta.12.apk) · [Beta.12 说明与校验文件](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.12)
+[Windows x64 安装包](https://github.com/CrxzyChen/serverloom/releases/download/v0.11.0-beta.12/NodeTern-Setup-0.11.0-beta.12-x64.exe) · [便携 ZIP](https://github.com/CrxzyChen/serverloom/releases/download/v0.11.0-beta.12/NodeTern-0.11.0-beta.12-x64.zip) · [Android ARM64](https://github.com/CrxzyChen/serverloom/releases/download/v0.1.0-beta.13/NodeTern-Android-0.1.0-beta.13-arm64.apk) · [Android 通用包](https://github.com/CrxzyChen/serverloom/releases/download/v0.1.0-beta.13/NodeTern-Android-0.1.0-beta.13.apk) · [Windows Beta.12](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.12) · [Android Beta.13 说明与校验文件](https://github.com/CrxzyChen/serverloom/releases/tag/v0.1.0-beta.13)
 
 **Beta.12 · 局域网扫码迁移**　电脑端点 **迁移到我的设备 → 扫码迁移到手机**，选择 1–100 台主机。需要沿用私钥文件时，勾选 **包含私钥**。手机点 **＋ → 扫一扫**，核对两端的六位数字，在电脑上确认发送，最后在手机上核实指纹并导入。原有 `.servers` 加密文件仍可使用。[扫码与补钥指南](docs/lan-migration.md) · [Beta.12 升级说明](docs/beta.12.md)
 
-**Android Beta.12 · 构建 116**　手机助手已接入 CMR 0.3.2（Codex Core 0.180.0），支持查询 ChatGPT 套餐余量。由 Beta.11 首次升级后，使用助手需重新登录。现有主机、SSH 身份及巡检计划留在手机上。[升级与使用指南](docs/android-beta.12.md) · [移动端接入和验证](docs/android-cmr-03.md)
+**Android Beta.13 · 构建 117**　手机助手使用 CMR 0.3.3（Codex Core 0.180.0）。按模型能力选择推理强度、Persistent 和 Fast。可先生成只读计划，或限时委托单台主机的状态与趋势读取。SSH 命令和结果回传仍需分别确认。[使用与升级指南](docs/android-beta.13.md) · [移动端接入和验证](docs/android-cmr-03.md)
 
 Both platforms support service monitoring, incident tracking and maintenance windows. [服务监控与验收说明](docs/beta.9.md) · [构建空间](docs/build-space.md).
 
@@ -16,7 +16,7 @@ NodeTern was previously called ServerLoom. The new name starts with Windows x64 
 
 > The Windows Beta is unsigned. Start with a non-production server. Remote commands run with the permissions of your SSH account. NodeTern is an independent project and has no affiliation with OpenAI.
 
-**Android 0.1.0-beta.12** supports Android 10+ on ARM64 and x86-64. Scan a one-time QR code to import selected servers from Windows over a private LAN, or open an encrypted `.servers` file. The mobile assistant uses CMR 0.3.2 and Codex Core 0.180.0. Sign in again after upgrading from Beta.11 if you use the assistant. SSH, SFTP and monitoring work independently of model login. See the [Android guide](docs/android-beta.12.md), [desktop feature comparison](docs/roadmap.md) and [build and test instructions](android/README.md).
+**Android 0.1.0-beta.13** supports Android 10+ on ARM64 and x86-64. The assistant uses CMR 0.3.3 and Codex Core 0.180.0. Choose model-supported reasoning settings, review a read-only plan, or authorize a time-limited inspection of one host. Commands and sharing their output require separate approval. Import servers from Windows Beta.12 by QR code or use an encrypted `.servers` file. See the [Android guide](docs/android-beta.13.md), [desktop feature comparison](docs/roadmap.md) and [build and test instructions](android/README.md).
 
 ## Windows download
 

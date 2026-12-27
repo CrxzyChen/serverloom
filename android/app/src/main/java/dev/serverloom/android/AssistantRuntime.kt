@@ -9,6 +9,7 @@ import dev.cmr.sdk.Diagnostic
 import dev.cmr.sdk.GoalSession
 import dev.cmr.sdk.ModelConnections
 import dev.cmr.sdk.RuntimeStatus
+import dev.cmr.sdk.TaskGrant
 import dev.cmr.sdk.Workspace
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
@@ -34,6 +35,7 @@ internal data class AssistantIdentity(
     val selected: String,
     val destination: String?,
     val saved: List<SavedService>,
+    val thinking: Map<String, ThinkingMenu>,
 ) {
     val supportsQuota get() = type == Account.Type.CHATGPT && destination == null && actor != null
     val label get() = when (type) {
@@ -49,6 +51,8 @@ internal fun assistantError(code: String) = when (code) {
     "LOCAL_NETWORK_PERMISSION" -> "需要在系统设置中允许巡燕访问本地网络。"
     "PROFILE_CHANGED" -> "地址或密钥已变化，请重新核对接收方和模型。"
     "REQUIRED_CONTEXT" -> "已授权的必需资料无法完整装入，本次请求未发送。"
+    "MODEL_OPTIONS_CHANGED" -> "该模型的推理档位或 Fast 已变化，请刷新后重新选择。"
+    "PLAN_UNAVAILABLE" -> "此连接暂时无法使用原生规划。请刷新模型目录，或新建普通对话。"
     "MODEL_LIST_REQUIRED" -> "模型目录已过期，请刷新后重新选择。"
     "AUTH", "ACCOUNT_CHANGED" -> "账号已失效或发生变化，请重新登录。"
     "LOGIN_TIMEOUT", "LOGIN_STALE" -> "网页登录已过期，请重新登录。"
@@ -103,9 +107,16 @@ internal class AssistantRuntime(app: Context) {
     private suspend fun <T> session(block: (Cmr) -> T) =
         queue.async { block(checkNotNull(engine) { "请重新连接助手" }) }.await()
 
+    // Only read the live directory. Account mutations still go through ModelConnections.
+    private fun options(cmr: Cmr, id: String) = cmr.account().capabilities(id).inference
+
     private fun identity(state: ModelConnections.State): AssistantIdentity = AssistantIdentity(
         state.type, state.principal.ifBlank { null }, state.models, state.model, destination,
         connections.saved().filter { it.baseUrl != null }.map(::SavedService),
+        state.models.associateWith { id ->
+            val menu = options(checkNotNull(engine), id)
+            ThinkingMenu(menu.efforts, menu.defaultEffort, menu.supportsFast)
+        },
     )
 
     suspend fun open(
@@ -259,7 +270,10 @@ internal class AssistantRuntime(app: Context) {
         clearHandles()
     }
 
+    private var activeGrant: TaskGrant? = null
+
     private fun clearHandles() {
+        activeGrant = null
         engine = null
         destination = null
         browser = null
@@ -274,50 +288,84 @@ internal class AssistantRuntime(app: Context) {
         queue.launch { runCatching { closeCurrent() } }
     }
 
+    private data class Reservation(val engine: Cmr, val id: String, val preview: TaskGrant?)
+
+    private fun validate(cmr: Cmr, space: Workspace, model: String) {
+        val snapshot = connections.state()
+        val state = if (snapshot.catalogCurrent) snapshot else connections.refresh(false)
+        check(state.principal == space.scope.account && state.ready && state.model == model) {
+            assistantError("MODEL_LIST_REQUIRED")
+        }
+        check(options(cmr, model).permits(space.inference)) { assistantError("MODEL_OPTIONS_CHANGED") }
+    }
+
     suspend fun startRegistered(
         space: Workspace,
         model: String,
         text: String,
         previous: String?,
+        rules: List<TaskGrant.Rule>,
+        confirm: suspend (TaskGrant) -> Boolean,
         register: (String) -> Unit,
     ): String {
-        val started = queue.async {
+        val reserved = queue.async {
             val cmr = checkNotNull(engine)
-            val state = connections.state()
-            check(state.principal == space.scope.account)
-            check(state.ready && state.model == model) { "请刷新模型目录并重新选择模型" }
+            validate(cmr, space, model)
             val id = if (previous == null) cmr.createGoal(space, model, text)
-            else cmr.createFollowUp(previous, space, text, false, model)
+                else cmr.createFollowUp(previous, space, text, false, model)
             try {
                 register(id)
-                cmr.start(id, space)
+                val preview = if (rules.isEmpty()) null
+                    else cmr.prepareGrant(id, 120_000, *rules.toTypedArray())
+                Reservation(cmr, id, preview)
             } catch (e: Exception) {
                 runCatching { cmr.stop(id) }
                 runCatching { cmr.detach(id) }
                 throw e
             }
-            if (previous != null) runCatching { cmr.detach(previous) }
-            cmr to id
         }
         try {
-            return started.await().second
-        } catch (e: CancellationException) {
-            // Locking can race the handoff to the screen. The grant has already been revoked.
+            val (cmr, id, preview) = reserved.await()
+            // Return to the main coroutine to review. Never park the owner queue on a dialog.
+            val accepted = preview == null || confirm(preview)
+            return session { live ->
+                check(live === cmr)
+                if (accepted) validate(cmr, space, model)
+                if (preview == null) cmr.start(id, space) else {
+                    cmr.startApproved(preview, accepted)
+                    check(accepted) { "已取消本轮委托，未发送请求。" }
+                }
+                activeGrant = preview
+                if (previous != null) runCatching { cmr.detach(previous) }
+                id
+            }
+        } catch (e: Exception) {
+            // Cancellation can race either reservation or handoff. Never leave it resumable.
             queue.launch {
-                val (cmr, id) = runCatching { started.await() }.getOrNull() ?: return@launch
-                runCatching { cmr.invalidate(id) }
-                runCatching { cmr.detach(id) }
+                val hold = runCatching { reserved.await() }.getOrNull() ?: return@launch
+                runCatching { hold.engine.revokeGrant(hold.preview) }
+                runCatching { hold.engine.stop(hold.id) }
+                runCatching { hold.engine.detach(hold.id) }
+                if (activeGrant === hold.preview) activeGrant = null
             }
             throw e
         }
     }
 
     // Consume authoritative snapshots. A conflated UI update cannot authorize a stale review.
-    suspend fun watch(id: String, update: (GoalSession.Update, RuntimeStatus.Approval?) -> Boolean) =
+    suspend fun watch(id: String, audit: (GoalSession.Update) -> Unit, update: (GoalSession.Update, RuntimeStatus.Approval?) -> Boolean) =
         withContext(Dispatchers.IO) {
             val cmr = checkNotNull(engine)
             val channel = Channel<GoalSession.Update>(Channel.CONFLATED)
-            val watch = cmr.watch(id, 0) { channel.trySend(it) }
+            val watch = cmr.watch(id, 0) {
+                // Audit confirmed disclosures before coalescing UI snapshots.
+                try {
+                    audit(it)
+                    channel.trySend(it)
+                } catch (failure: Exception) {
+                    channel.close(failure)
+                }
+            }
             try {
                 for (batch in channel) {
                     val approval = if (batch.goal.review == null) null else
@@ -341,19 +389,30 @@ internal class AssistantRuntime(app: Context) {
         val snapshot = connections.state()
         val state = if (snapshot.catalogCurrent) snapshot else connections.refresh(false)
         check(state.ready && state.model == plan.goal.model)
+        check(space.inference.effort == plan.goal.inference.effort &&
+            space.inference.fast == plan.goal.inference.fast && space.inference.mode == plan.goal.inference.mode)
+        validate(cmr, space, plan.goal.model)
+        activeGrant = null
         cmr.resume(id, space, false)
     }
 
     fun stop(id: String, revoke: Boolean = false) {
         queue.launch {
             val cmr = engine ?: return@launch
+            activeGrant?.takeIf { it.goalId == id }?.let {
+                activeGrant = null
+                runCatching { cmr.revokeGrant(it) }
+            }
             runCatching { if (revoke) cmr.invalidate(id) else cmr.stop(id) }
             runCatching { cmr.detach(id) }
         }
     }
 
     fun unload(id: String) {
-        queue.launch { runCatching { engine?.detach(id) } }
+        queue.launch {
+            if (activeGrant?.goalId == id) activeGrant = null
+            runCatching { engine?.detach(id) }
+        }
     }
 
     /** The reader can attest one checked receipt. It has no SSH workspace or execution tools. */

@@ -9,7 +9,62 @@ internal enum class Access(val title: String) {
 internal data class AssistantOptions(
     val model: String = "",
     val plan: Boolean = false,
+    val effort: String = "",
+    val fast: Boolean = false,
+    val ordinary: String = "",
+) {
+    fun thinking(next: String): AssistantOptions = copy(
+        effort = next,
+        ordinary = if (next == "persistent") {
+            if (effort == "persistent") ordinary else effort
+        } else next,
+    )
+}
+
+internal data class ThinkingMenu(
+    val efforts: List<String> = emptyList(),
+    val defaultEffort: String = "",
+    val fast: Boolean = false,
+) {
+    fun permits(options: AssistantOptions) =
+        (options.effort.isEmpty() || options.effort in efforts) && (!options.fast || fast)
+}
+
+internal fun effortName(level: String) = when (level) {
+    "low" -> "低"
+    "medium" -> "中"
+    "high" -> "高"
+    "xhigh" -> "超高"
+    "max" -> "最高"
+    "ultra" -> "Ultra"
+    "persistent" -> "Persistent"
+    else -> "模型默认"
+}
+
+// A one-turn request only. Never serialize this or treat it as authority.
+internal data class InspectionRequest(
+    val alias: String,
+    val current: Boolean = true,
+    val history: Boolean = true,
+    val metric: String = "disk",
+    val hours: Int = 6,
+    val share: Boolean = false,
+) {
+    fun valid(targets: DiagnosticTargets) = alias in targets.aliases && (current || history) &&
+        defaults.any { it.id == metric } && hours in listOf(1, 6, 24)
+}
+
+internal class InspectionPreview(
+    val goal: String,
+    val model: String,
+    val prompt: String,
+    val host: Host,
+    val alias: String,
+    val rules: List<String>,
+    val seconds: Long,
 )
+
+internal class DiagnosticPlan(val parent: String, val text: String, val discussion: Discussion)
 
 internal data class DiagnosticTargets(
     val targets: List<Binding> = emptyList(),

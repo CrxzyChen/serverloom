@@ -12,13 +12,14 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Started after the Beta.11 preview workflow and an in-place app update. Never seeds data. */
+/** Started after the Beta.11 or Beta.12 preview workflow and an in-place update. Never seeds data. */
 @RunWith(AndroidJUnit4::class)
 class AssistantUpgradeTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
     @Test fun previousVersionKeepsBothDiscussionsWithoutReactivatingTheHost() {
-        Assume.assumeTrue(InstrumentationRegistry.getArguments().getString("loomConversationUpgrade") == "yes")
+        val source = InstrumentationRegistry.getArguments().getString("loomConversationUpgrade")
+        Assume.assumeTrue(source in listOf("yes", "beta12"))
         check(BuildConfig.DEBUG && Build.MODEL.contains("sdk", true))
         val device = InstrumentationRegistry.getInstrumentation()
         fun main(action: () -> Unit) = device.runOnMainSync(action)
@@ -35,6 +36,8 @@ class AssistantUpgradeTest {
         val host = hosts.single { it.user == "demo" }
         val ai = vm.assistant
         ResponsesFixture { n, _ -> ResponsesFixture.message(n, "已读取历史文字") }.use { fixture ->
+            // Beta.12 and this build share the default model. Exercise its disappearance explicitly.
+            fixture.models = listOf("synthetic-upgrade")
             main { ai.open(fixture.connection) }
             waitFor { !ai.busy && ai.connected && ai.account != null }
             assertFalse(ai.streaming)
@@ -42,8 +45,22 @@ class AssistantUpgradeTest {
             assertEquals(DiagnosticTargets(), ai.chat.targets)
             assertTrue(ai.chat.turns.isEmpty())
             val old = ai.book
-            assertEquals(2, old.history.size)
-            val plain = old.history.single { it.targets.access == Access.Isolated }
+            assertEquals(fixture.models, ai.catalog)
+            assertTrue(old.options.model !in fixture.models)
+            // Beta.12 opens restored text under a new discussion ID. Retain the original as well.
+            val isolated = old.history.filter { it.targets.access == Access.Isolated }
+            val plain = if (source == "beta12") {
+                assertEquals(3, old.history.size)
+                val original = isolated.single { it.turns.size == 1 }
+                isolated.single { it.turns.size == 2 }.also {
+                    assertNotEquals(original.id, it.id)
+                    assertEquals(original.turns.single(), it.turns.first())
+                    assertTrue(it.options.effort.isEmpty() && !it.options.fast)
+                }
+            } else {
+                assertEquals(2, old.history.size)
+                isolated.single()
+            }
             assertEquals(2, plain.turns.size)
             assertEquals(Exchange("磁盘空间不足，请帮我查一下。old-note", "仅对话没有检查主机。"), plain.turns.first())
             assertEquals(Exchange("IP 地址以 `127.` 开头的那台服务器", "仅对话"), plain.turns.last())
@@ -69,6 +86,7 @@ class AssistantUpgradeTest {
             compose.onNodeWithText("请选择模型").performClick()
             compose.onNodeWithText(fixture.models.single()).performClick()
             compose.onNodeWithText("应用设置").performClick()
+            waitFor { !ai.busy && ai.selectedModel == fixture.models.single() }
             assertTrue(ai.canSend)
             assertTrue(fixture.bodies.isEmpty())
             compose.onNodeWithContentDescription("发送给 Codex").performClick()

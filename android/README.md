@@ -1,14 +1,23 @@
 # NodeTern 巡燕 · Android 工程
 
-桌面启动名称由系统语言决定。中文显示「巡燕」，其他语言显示「NodeTern」。Beta.12 构建 116 沿用 `dev.serverloom.android` 及原签名库。修改图标请在仓库根目录执行 `npm run brand:render`，参见[图标规范](../docs/brand.md)。
+桌面启动名称由系统语言决定。中文显示「巡燕」，其他语言显示「NodeTern」。Beta.13 构建 117 沿用 `dev.serverloom.android` 及原签名库。修改图标请在仓库根目录执行 `npm run brand:render`，参见[图标规范](../docs/brand.md)。
 
-[Android Beta.12 预发布版指南](../docs/android-beta.12.md)说明升级后重新授权、记住登录、按 IP 前缀选主机、分别审批操作与回传，以及核实失联命令的步骤。[P4 接入与验收说明](../docs/android-cmr-p4.md)记录首次切换。[P6 联合验收](../docs/android-cmr-p6.md)记录当时的签名和升级范围。当前版本见 [CMR 0.3 接入与验证](../docs/android-cmr-03.md)。
+[Android Beta.13 指南](../docs/android-beta.13.md)介绍推理档位、规划、本轮巡检范围和审批记录。[Android Beta.12 预发布版指南](../docs/android-beta.12.md)说明升级后重新授权、记住登录、按 IP 前缀选主机、分别审批操作与回传，以及核实失联命令的步骤。[P4 接入与验收说明](../docs/android-cmr-p4.md)记录首次切换。[P6 联合验收](../docs/android-cmr-p6.md)记录当时的签名和升级范围。当前版本见 [CMR 0.3 接入与验证](../docs/android-cmr-03.md)。
 
 [Beta.11 使用指南](../docs/android-beta.11.md)仍可用于左滑管理主机及补充 SSH 私钥。导入的主机公钥只有与已固定指纹匹配时才能影响协商顺序。主机认证仍要求实际指纹命中已固定列表。
 
 [Android Beta.10 预发布版指南](../docs/android-beta.10.md)介绍浏览器登录、监控中断、后台诊断、维护静默、批量管理、按主机关注、后台服务监控、异常与恢复通知、变化记录、Docker 与 systemd 服务状态、运维总览、处理备注、只读复查、版本检查、安装包核对、手机直连、AI 诊断、定时巡检、文件编辑和桌面告警配对。[路线图](../docs/roadmap.md)列出与 Windows 版的能力对照，[初版方案](../docs/android.md)保留立项记录。
 
 [局域网扫码迁移](../docs/lan-migration.md)支持从桌面一次导入多台服务器或仅给已有连接补充私钥。可从主机列表 **＋ → 扫一扫** 进入。选择 `.servers` 文件导入仍然可用，无需相机权限。
+
+## Android Beta.13 助手接入
+
+以下说明适用于 CMR 0.3.3。Windows 仍为 Beta.12。
+
+- **推理与速度**　打开助手的模型选项。提供能力目录时，可选普通推理强度、Persistent 和 Fast。关闭 Persistent 会回到上次普通档位。Fast 请求优先处理，可能更快消耗额度。两者都不会扩大服务器权限。自建连接只提供模型名称时，使用模型默认与标准速度。
+- **本轮连续巡检**　选定一台已解锁的主机，可分别委托一次当前状态和一次历史趋势查询。历史范围绑定到一个指标和 1、6 或 24 小时窗口。当前状态包括 CPU、内存、磁盘和网络读数。只有勾选回传统计摘要，模型才能在相同范围内各收到一次过滤后的结果。发送前，在「确认本轮巡检」中检查主机、模型、问题和字段。批准后仅限前台 120 秒。锁屏、切出、停止或主机资料发生变化后需重新核对。
+- **规划和执行**　规划阶段只读监控信息，不访问文件或执行命令。拿到完整原生计划后可点「核对计划并执行」。执行沿用本对话的原主机和权限上限，重新发起目标。原来只读的任务仍然只读。逐次审批范围内的命令需查看原文后单独确认，命令结果是否回传也需另行决定。文件操作需另开授权对话。
+- **审计与恢复**　操作记录分别显示调用批准来源、执行状态与实际回传。拒绝回传不会撤销已经执行的操作。断连后有待核实命令时，应先核对回执，应用不会自动重发。恢复历史不会复用之前的本轮委托，旧版计划文字也无法直接触发执行。
 
 ## 项目布局
 
@@ -56,13 +65,13 @@
 
 需要 64 位 Windows、PowerShell 7.2+、Git、JDK 17、Node.js 22.12+、npm 和支持自动工具链选择的 Go。指定 `JAVA_HOME` 与 `ANDROID_HOME`。使用 Android SDK Platform 37、Build Tools 36.0.0、NDK 29.0.14206865 和 platform-tools。Gradle Wrapper 固定 9.4.1，构建脚本选择 Go 1.26.8 和模块锁定的 gomobile。首次构建需访问相应公共依赖仓库。
 
-准备 CMR `0.3.2` 发布目录，确认包含 `runtime-release.aar`。把 `CMR_SDK_DIR` 指向该目录，或在构建命令中传入 `-CmrSdkDir`。脚本与 Gradle 都会校验 `android/cmr.lock.json` 中的 SHA-256。构建读取二进制发行物，无需检出其他应用，也不会自行下载或修改模型引擎。
+使用 CMR `0.3.3` 发行目录中的 `runtime-release.aar`。把 `CMR_SDK_DIR` 指向该目录，或在构建命令中传入 `-CmrSdkDir`。脚本与 Gradle 都会校验 `android/cmr.lock.json` 中的 `sha256`。构建读取二进制发行物，无需检出其他应用，也不会自行下载或修改模型引擎。
 
 在新的 Git 检出目录根部准备锁定的 npm 依赖。下面的示例在 Windows 的 PowerShell 7 中执行，使用一个尚不存在、位于仓库外的 ASCII 工作目录。
 
 ```powershell
 npm ci --ignore-scripts
-$env:CMR_SDK_DIR = 'F:\SDK\cmr\0.3.2'  # 改为实际的 CMR 发布目录
+$env:CMR_SDK_DIR = 'F:\SDK\cmr\0.3.3'  # 改为实际的发行目录
 $work = node scripts/build-space.mjs plan android
 & ./scripts/build-android.ps1 -WorkDir $work
 ```
@@ -79,8 +88,8 @@ $work = node scripts/build-space.mjs plan android
 $work = node scripts/build-space.mjs plan android
 & ./scripts/build-android.ps1 -WorkDir $work -Sign
 $cert = '196dfedc447d2b6c3749683e9b3ff096242f1cfb0bcf7f5eaa21ebabe9c5f0ac'
-& ./scripts/check-android.ps1 -Apk "$work/packages/NodeTern-Android-0.1.0-beta.12.apk" -ExpectedCertificate $cert -ExpectedVersion 0.1.0-beta.12 -ExpectedVersionCode 116 -RequireCertBasename
-& ./scripts/check-android.ps1 -Apk "$work/packages/NodeTern-Android-0.1.0-beta.12-arm64.apk" -ExpectedCertificate $cert -ExpectedVersion 0.1.0-beta.12 -ExpectedVersionCode 116 -RequireCertBasename -Arm64Only
+& ./scripts/check-android.ps1 -Apk "$work/packages/NodeTern-Android-0.1.0-beta.13.apk" -ExpectedCertificate $cert -ExpectedVersion 0.1.0-beta.12 -ExpectedVersionCode 116 -RequireCertBasename
+& ./scripts/check-android.ps1 -Apk "$work/packages/NodeTern-Android-0.1.0-beta.13-arm64.apk" -ExpectedCertificate $cert -ExpectedVersion 0.1.0-beta.12 -ExpectedVersionCode 116 -RequireCertBasename -Arm64Only
 & ./scripts/package-android.ps1 -Packages "$work/packages" -OutputDirectory "$work/delivery" -ExpectedCertificate $cert
 ```
 
@@ -143,12 +152,14 @@ $runner = 'dev.serverloom.android.debug.test/androidx.test.runner.AndroidJUnitRu
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.MobileWorkflowTest -e loomFixture yes -e loomInbox yes -e loomExtended yes $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.MobileWorkflowTest -e loomKeyboard yes $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.FileWorkflowTest -e loomFixture yes $runner
+# 服务监控会先检查默认网络。若为 none，只记录离线状态，无法采到本用例期望的异常读数。
+& $adb -s $serial shell dumpsys connectivity | Select-String "Active default network"
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.ServiceWorkflowTest -e loomFixture yes $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.ServiceNotificationTest -e loomFixture yes $runner
 # 此步需要满足 WorkManager 的 CONNECTED 约束。先确认专用模拟器已联网。
 & $adb -s $serial shell dumpsys connectivity | Select-String "Active default network"
 & $adb -s $serial shell am instrument -w -e class 'dev.serverloom.android.PatrolWorkflowTest#realPeriodicJobHasScopedAlertsAndRejectsRevisedHosts' -e loomFixture yes $runner
-& $adb -s $serial install "$work/packages/NodeTern-Android-0.1.0-beta.12.apk"
+& $adb -s $serial install "$work/packages/NodeTern-Android-0.1.0-beta.13.apk"
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease fresh $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease brand $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease assistant $runner
@@ -156,7 +167,7 @@ $runner = 'dev.serverloom.android.debug.test/androidx.test.runner.AndroidJUnitRu
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease services $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease draftSave $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease favoriteSave $runner
-& $adb -s $serial install -r "$work/packages/NodeTern-Android-0.1.0-beta.12.apk"
+& $adb -s $serial install -r "$work/packages/NodeTern-Android-0.1.0-beta.13.apk"
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease draftRead $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease favoriteRead $runner
 ```
@@ -195,7 +206,9 @@ foreach ($phase in 'save','read') {
 }
 ```
 
-覆盖升级时先在两台空白模拟器安装同签名 Beta.11 通用包并运行 `direct`。用合成身份验证旧版登录可恢复，留下 `edge-01` 的手动巡检预览、收藏和加密文件草稿。再用 `adb install -r` 安装构建 116，依次运行 `assistant`、`audit`、`favoriteRead`、`draftRead`、`resume`、`services`。旧登录需要重新授权，已保存业务数据仍能读取。
+历史 Beta.11 到 Beta.12 覆盖升级时先在两台空白模拟器安装同签名 Beta.11 通用包并运行 `direct`。用合成身份验证旧版登录可恢复，留下 `edge-01` 的手动巡检预览、收藏和加密文件草稿。再用 `adb install -r` 安装构建 116，依次运行 `assistant`、`audit`、`favoriteRead`、`draftRead`、`resume`、`services`。旧登录需要重新授权，已保存业务数据仍能读取。
+
+复测 Beta.12 到 Beta.13 时在空白专用模拟器安装同签名构建 116，使用回环测试主机运行 `direct`、`draftSave` 和 `favoriteSave`。覆盖安装构建 117，再运行 `draftRead`、`favoriteRead` 和 `resume`。
 
 对话保全单独使用一组断网调试包。两个版本使用同一调试签名和同一应用 ID，测试 APK 也要随版本一起覆盖。先用 Beta.11 源码 `2a235e0` 在空白配置运行旧版的 `selectPreviewAndInspectWithoutSharingTheInventory`，留下两段对话。保持同一模拟器、回环样本和应用数据，换装新版。以下 `$runner`、`$debugPackage` 取这组调试包的真实值，默认调试包名为 `dev.serverloom.android.debug`。
 
@@ -207,9 +220,13 @@ foreach ($phase in 'save','read') {
 & $adb -s $serial shell am instrument -w -e class 'dev.serverloom.android.AssistantUpgradeTest#previousVersionKeepsBothDiscussionsWithoutReactivatingTheHost' -e loomConversationUpgrade yes $runner
 ```
 
-该测试要求旧版保存的模型不在当前样本目录中。它核对问答、主机版本和审计，实际打开一段对话、选择可用模型、发送追问并再次读盘。新版测试不会补写缺失的旧数据。
+从 Beta.12 覆盖到 Beta.13 时，用提交 `7c03121` 生成旧调试包和配套测试包，最后一行改用 `-e loomConversationUpgrade beta12`。Beta.12 保留最初的对话和重新打开后的副本，另有一段主机诊断对话。测试服务在新版只提供 `synthetic-upgrade`，明确模拟旧模型下架。
+
+测试核对问答、主机版本与审计，实际打开一段对话，确认旧授权未恢复、选择新模型前不能发送。手动选择可用模型后发送追问并再次读盘。新版测试不会补写缺失的旧数据。
 
 以下签名版登录测试要求已导入 `edge-01` 且没有活动的默认网络。输入随机生成的无效字符串，覆盖保存、进程结束后恢复和主动退出。
+
+在空白测试配置使用 `loginSave`。该步骤会切换一次「在此设备记住登录」。如果重用已退出的测试配置，请先核对勾选状态。验证跨版本审计时，先在旧版助手里点「选主机巡检」，选择 `edge-01` 并点「只读检查并预览」。退出合成身份后在原版和新版分别运行 `audit`。
 
 ```powershell
 foreach ($step in 'loginSave','loginRead','assistant') {
@@ -242,7 +259,7 @@ foreach ($step in 'loginSave','loginRead','assistant') {
 
 ```powershell
 $files = '/sdcard/Android/data/dev.serverloom.android.debug/files'
-$apk = "$work/packages/NodeTern-Android-0.1.0-beta.12.apk"
+$apk = "$work/packages/NodeTern-Android-0.1.0-beta.13.apk"
 & $adb -s $serial push $apk "$files/sameApk.apk"
 $sha = (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash.ToLowerInvariant()
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.SignedUpdateTest -e loomCandidateSHA256 $sha $runner
@@ -252,8 +269,8 @@ $sha = (Get-FileHash -LiteralPath $apk -Algorithm SHA256).Hash.ToLowerInvariant(
 
 ```powershell
 $files = '/sdcard/Android/data/dev.serverloom.android.debug/files'
-& $adb -s $serial push "$work/packages/NodeTern-Android-0.1.0-beta.12.apk" "$files/sameApk.apk"
-& $adb -s $serial push "$work/packages/NodeTern-Android-0.1.0-beta.12-arm64.apk" "$files/armApk.apk"
+& $adb -s $serial push "$work/packages/NodeTern-Android-0.1.0-beta.13.apk" "$files/sameApk.apk"
+& $adb -s $serial push "$work/packages/NodeTern-Android-0.1.0-beta.13-arm64.apk" "$files/armApk.apk"
 & $adb -s $serial push $prior "$files/oldApk.apk"
 foreach ($mode in 'sameApk','oldApk','armApk','debugApk') {
     & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.InstalledReleaseTest -e loomRelease $mode $runner

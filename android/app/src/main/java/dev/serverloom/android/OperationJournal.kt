@@ -30,6 +30,10 @@ internal enum class Dispatch(val text: String) {
     NotRun("已人工核实未执行"),
 }
 
+internal enum class DecisionBy(val label: String) {
+    Unknown("未记录"), User("逐次确认"), Task("本轮委托"), Host("宿主"),
+}
+
 internal enum class Disclosure(val text: String) {
     None("无回传授权"), Declined("已拒绝回传"), Allowed("已批准回传"), Draft("仅转入本机草稿"),
 }
@@ -50,6 +54,9 @@ internal data class OperationNote(
     val disclosure: Disclosure = Disclosure.None,
     val checkedAt: Long = 0,
     val synchronizedReceipt: Boolean = false,
+    val admittedBy: DecisionBy = DecisionBy.Unknown,
+    val sentBy: DecisionBy = DecisionBy.Unknown,
+    val attemptDigest: String = "",
 ) {
     val uncertain get() = status == Dispatch.Pending
     val needsInspection get() = tool == COMMAND_TOOL && !synchronizedReceipt &&
@@ -66,6 +73,7 @@ internal data class OperationNote(
         "at" to at, "goal" to goal, "operation" to operation, "actor" to actor,
         "resource" to resource, "id" to target.id, "revision" to target.revision,
         "endpoint" to endpoint, "tool" to tool, "title" to title, "digest" to digest,
+        "admittedBy" to admittedBy.name, "sentBy" to sentBy.name, "attempt" to attemptDigest,
         "status" to status.name, "disclosure" to disclosure.name, "checkedAt" to checkedAt, "synchronized" to synchronizedReceipt,
     )
 
@@ -76,6 +84,8 @@ internal data class OperationNote(
             o.getString("endpoint"), o.getString("tool"), o.getString("title"), o.getString("digest"),
             Dispatch.valueOf(o.getString("status")), Disclosure.valueOf(o.getString("disclosure")),
             o.getLong("checkedAt"), o.optBoolean("synchronized"),
+            DecisionBy.valueOf(o.optString("admittedBy", "Unknown")),
+            DecisionBy.valueOf(o.optString("sentBy", "Unknown")), o.optString("attempt"),
         )
     }
 }
@@ -90,7 +100,13 @@ internal fun List<OperationNote>.record(next: OperationNote): List<OperationNote
             }) { "此主机有未核实的命令，请先打开操作记录" }
         }
     } else {
-        check(prior.copy(status = next.status, disclosure = next.disclosure, checkedAt = next.checkedAt) == next)
+        check(prior.copy(status = next.status, disclosure = next.disclosure,
+            checkedAt = next.checkedAt, sentBy = next.sentBy) == next)
+        if (next.sentBy != prior.sentBy) {
+            check(prior.sentBy == DecisionBy.Unknown && next.disclosure == Disclosure.Allowed &&
+                prior.disclosure in setOf(Disclosure.None, Disclosure.Allowed) &&
+                prior.status in setOf(Dispatch.Read, Dispatch.Completed, Dispatch.Nonzero))
+        }
         if (prior.status != next.status) {
             check(when (prior.status) {
                 Dispatch.Approved ->

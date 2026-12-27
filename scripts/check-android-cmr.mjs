@@ -19,6 +19,7 @@ assert.equal(sdk.artifact, 'runtime-release.aar')
 assert.match(sdk.version, /^\d+\.\d+\.\d+[-.a-z0-9]*$/)
 const digest = /^[0-9a-f]{64}$/
 assert.match(sdk.sha256, digest)
+assert(!('development' in sdk), 'Use the published CMR SDK only')
 assert.match(sdk.commit, /^[0-9a-f]{40}$/)
 assert.match(sdk.coreVersion, /^\d+\.\d+\.\d+$/)
 assert.deepEqual(Object.keys(sdk.abis).sort(), ['arm64-v8a', 'x86_64'])
@@ -46,7 +47,8 @@ for (const path of files) {
   const text = await read(path)
   for (const pattern of disallowed) assert.doesNotMatch(text, pattern, `Direct engine path in ${path}`)
   if (text.includes('dev.cmr.sdk')) assert(adapters.has(path), `CMR outside the adapter in ${path}`)
-  assert.doesNotMatch(text, /\bCmr\.open\s*\(|\.account\s*\(\s*\)/, path)
+  const checked = path === owner ? text.replace('cmr.account().capabilities(id).inference', 'directoryOptions') : text
+  assert.doesNotMatch(checked, /\bCmr\.open\s*\(|\.account\s*\(\s*\)/, path)
   if (path !== owner) assert.doesNotMatch(text, /\bConnection\.responses\s*\(|\bdev\.cmr\.sdk\.(?:Cmr|Account|ModelConnections)\b/, path)
   if (path !== tools) assert.doesNotMatch(text, /\b(?:runApproved|readApprovedFile)\s*\(/, path)
   opens += text.match(/\bModelConnections\s*\(/g)?.length ?? 0
@@ -54,7 +56,7 @@ for (const path of files) {
 assert.equal(opens, 1, `Expected a single CMR owner in ${basename(owner)}`)
 const adapter = await read(owner)
 for (const method of ['createGoal', 'createFollowUp', 'start', 'watch', 'recover', 'inspectReceipts', 'choose',
-    'readQuota', 'runData', 'disconnect']) {
+    'readQuota', 'runData', 'disconnect', 'capabilities', 'prepareGrant', 'startApproved', 'revokeGrant']) {
   assert(adapter.includes('.' + method + '('), 'CMR integration missing ' + method)
 }
 assert.doesNotMatch(adapter, /\.(?:submit|follow|observe)\s*\(/)

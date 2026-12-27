@@ -1,6 +1,8 @@
 package dev.serverloom.android
 
+import dev.cmr.sdk.Goal
 import dev.cmr.sdk.RuntimeStatus
+import org.json.JSONArray
 import dev.cmr.sdk.Workspace
 import dev.cmr.sdk.Workspace.Arg
 import dev.cmr.sdk.Workspace.Capability
@@ -23,6 +25,13 @@ internal class Consent(
         else -> ConsentKind.Read
     }
     val title = "${action.alias} · ${action.title}"
+    val reason get() = when (review.reason) {
+        Goal.Review.Reason.HOST_ASK -> "此操作必须逐次确认。"
+        Goal.Review.Reason.NO_GRANT -> "本轮没有对应的委托。"
+        Goal.Review.Reason.OUTSIDE_GRANT -> "超出委托的目标、参数或回传范围。"
+        Goal.Review.Reason.LIMIT_REACHED -> "本轮对应的次数已用完。"
+        Goal.Review.Reason.AFTER_REFUSAL -> "你拒绝过一次，本轮其余请求改为逐次确认。"
+    }
     val content = if (kind == ConsentKind.Share) review.preview else action.preview
 }
 
@@ -50,21 +59,77 @@ internal const val COMMAND_TOOL = "run_command"
 internal const val DIRECTORY_TOOL = "list_directory"
 internal const val FILE_TOOL = "preview_file"
 
-internal fun DiagnosticTargets.tools(): List<Tool> {
+private val metricField = Arg.choice(*defaults.map { it.id }.toTypedArray())
+private val rateOrPercent = Arg.number(0.0, 10_000_000.0)
+private val sampleTime = Arg.number(0.0, 253_402_300_799.0)
+private val statusShape = Arg.`object`(
+    "sample", sampleTime, "stale", Arg.bool(), "state", Arg.text(48),
+    "metrics", Arg.array(Arg.`object`(
+        "metric", metricField, "high", rateOrPercent, "value", rateOrPercent.optional(),
+        "display", Arg.text(48), "incomplete", Arg.bool(),
+    ), 5, 5),
+)
+private val historyShape = Arg.`object`(
+    "metric", metricField, "from", sampleTime, "to", sampleTime,
+    "high", rateOrPercent, "valid", Arg.integer(0, 100000), "missing", Arg.integer(0, 100000),
+    "last", rateOrPercent.optional(), "peak", rateOrPercent.optional(),
+    "mean", rateOrPercent.optional(), "summary", Arg.text(1024),
+)
+
+private fun Metric.safeReading(value: Double?) =
+    value?.takeIf { it.isFinite() && it in 0.0..(if (rate) 10_000_000.0 else 100.0) }
+
+private fun Metric.local(limits: List<Metric>) = limits.firstOrNull { it.id == id && it.validate() }
+    ?.let { copy(high = it.high, clear = it.clear) } ?: this
+
+// Create every field here. No server text, addresses, paths, device names or custom labels.
+internal fun statusFields(status: Status, limits: List<Metric>, now: Long): JSONObject {
+    val safe = defaults.map { it.local(limits) }
+    val rows = safe.map { m ->
+        val value = m.safeReading(status.readings[m.id])
+        obj("metric" to m.id, "high" to m.high, "display" to m.display(value),
+            "incomplete" to (value == null || m.id in status.partial)).apply {
+            if (value != null) put("value", value)
+        }
+    }
+    return obj("sample" to status.sample, "stale" to status.expired(now),
+        "state" to status.label(safe, now), "metrics" to JSONArray(rows))
+}
+
+internal fun historyFields(metric: Metric, curve: Curve): JSONObject {
+    val m = defaults.single { it.id == metric.id }.local(listOf(metric))
+    val clean = curve.copy(points = curve.points.map {
+        it.copy(value = m.safeReading(it.value), peak = m.safeReading(it.peak))
+    })
+    val values = clean.points.mapNotNull { it.value }
+    return obj("metric" to m.id, "from" to clean.from, "to" to clean.to, "high" to m.high,
+        "valid" to values.size, "missing" to clean.points.count { it.value == null || it.interrupted },
+        "summary" to historySummary(m, clean)).apply {
+        if (values.isNotEmpty()) {
+            put("last", values.last())
+            put("peak", clean.points.filter { it.value != null }.maxOf { it.peak ?: it.value!! })
+            put("mean", values.average())
+        }
+    }
+}
+
+internal fun DiagnosticTargets.tools(files: Boolean = true): List<Tool> {
     if (access == Access.Isolated) return emptyList()
     val target = Arg.choice(*aliases.toTypedArray())
     return buildList {
         add(Tool(STATUS_TOOL, "Read the current monitoring sample, thresholds and missing data.",
-            Capability.READ, false, true, "target", target))
+            Capability.READ, false, false, "target", target).returning(statusShape))
         add(Tool(HISTORY_TOOL, "Read a monitoring trend over 1, 6 or 24 hours.",
-            Capability.READ, false, true, "target", target,
-            "metric", Arg.choice(*defaults.map { it.id }.toTypedArray()),
-            "hours", Arg.choice("1", "6", "24")))
-        if (access == Access.Confirm) {
+            Capability.READ, false, false, "target", target,
+            "metric", metricField,
+            "hours", Arg.choice("1", "6", "24")).returning(historyShape))
+        if (access == Access.Confirm && files) {
             add(Tool(DIRECTORY_TOOL, "List one absolute directory over SFTP after local review.",
                 Capability.READ, false, true, "target", target, "path", Arg.text(4096)))
             add(Tool(FILE_TOOL, "Preview a small, non-sensitive UTF-8 file by absolute path.",
                 Capability.READ, false, true, "target", target, "path", Arg.text(4096)))
+        }
+        if (access == Access.Confirm) {
             add(Tool(COMMAND_TOOL, "Request one exact non-interactive SSH command for explicit approval. Never retry.",
                 Capability.EXECUTE, true, true, "target", target, "command", Arg.text(4096)))
         }

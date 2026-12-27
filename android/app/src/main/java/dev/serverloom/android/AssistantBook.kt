@@ -41,6 +41,9 @@ internal data class Discussion(
                 JSONArray(targets.targets.map { obj("id" to it.id, "revision" to it.revision) }),
             "model" to options.model,
             "plan" to options.plan,
+            "thinking" to options.effort,
+            "priority" to options.fast,
+            "ordinary" to options.ordinary,
             "turns" to JSONArray(turns.map { it.json() }),
         )
 
@@ -53,7 +56,8 @@ internal data class Discussion(
             return Discussion(
                 o.getString("id"),
                 DiagnosticTargets(targets, Access.valueOf(o.getString("mode"))),
-                AssistantOptions(o.getString("model"), o.getBoolean("plan")),
+                AssistantOptions(o.getString("model"), o.getBoolean("plan"),
+                    o.optString("thinking"), o.optBoolean("priority"), o.optString("ordinary")),
                 o.getJSONArray("turns").mapObjects {
                     Exchange(it.getString("prompt"), it.getString("answer"))
                 },
@@ -127,6 +131,9 @@ internal data class AssistantBook(
             "audit" to JSONArray(audit.map { it.json() }),
             "model" to options.model,
             "plan" to options.plan,
+            "thinking" to options.effort,
+            "priority" to options.fast,
+            "ordinary" to options.ordinary,
         )
 
     companion object {
@@ -136,7 +143,8 @@ internal data class AssistantBook(
             return AssistantBook(
                 o.getJSONArray("history").mapObjects(Discussion::read),
                 o.getJSONArray("audit").mapObjects(Decision::read),
-                AssistantOptions(o.optString("model"), o.optBoolean("plan")),
+                AssistantOptions(o.optString("model"), o.optBoolean("plan"),
+                    o.optString("thinking"), o.optBoolean("priority"), o.optString("ordinary")),
             )
         }
     }

@@ -8,6 +8,59 @@ class OperationsPolicyTest {
     private val host = Host(name = "local-name", host = "192.0.2.13", user = "sample")
     private val first = DiagnosticTargets(listOf(host.binding()), Access.Confirm)
 
+    @Test fun capabilitiesAreIndependentOfHostAccessAndPersistOnlyAsPreferences() {
+        val plain = AssistantOptions("a", true, fast = true).thinking("high")
+        val continuous = plain.thinking("persistent")
+        assertEquals("high", continuous.ordinary)
+        assertEquals(plain, continuous.thinking(continuous.ordinary))
+        assertTrue(ThinkingMenu(listOf("high", "persistent"), "high", true).permits(continuous))
+        assertFalse(ThinkingMenu(listOf("high"), "high", true).permits(continuous))
+        assertFalse(ThinkingMenu().permits(plain))
+        assertTrue(ThinkingMenu().permits(AssistantOptions("a", true)))
+        val book = AssistantBook().save(Discussion(options = continuous))
+        assertEquals(book, AssistantBook.read(book.json()))
+        val before = book.json().apply { remove("thinking"); remove("priority"); remove("ordinary") }
+        assertEquals(AssistantOptions("a", true), AssistantBook.read(before).options)
+        assertFalse("grant" in before.toString())
+        assertFalse("proposedPlan" in before.toString())
+    }
+
+    @Test fun exactMonitoringIsTheOnlyAutomationSurface() {
+        val limited = first.tools(files = false)
+        assertEquals(setOf(STATUS_TOOL, HISTORY_TOOL, COMMAND_TOOL), limited.map { it.name }.toSet())
+        for (tool in first.tools()) {
+            val read = tool.name == STATUS_TOOL || tool.name == HISTORY_TOOL
+            assertEquals(read, !tool.needsUi)
+            assertEquals(read, tool.resultSchema() != null)
+        }
+        val scope = InspectionRequest("S1")
+        assertTrue(scope.valid(first))
+        assertFalse(scope.copy(alias = "S2").valid(first))
+        assertFalse(scope.copy(metric = "secret").valid(first))
+        assertFalse(scope.copy(hours = 5).valid(first))
+        assertFalse(scope.copy(current = false, history = false).valid(first))
+    }
+
+    @Test fun structuredMonitoringCannotSendFreeTextOrInvalidReadings() {
+        val secret = "sensitive-marker"
+        val data = Status("other", secret, sample = 100, at = 100,
+            readings = mapOf("cpu" to Double.NaN, "disk" to 94.0, "rx" to -1.0, secret to 1.0),
+            partial = listOf(secret), devices = mapOf("cpu" to secret), mounts = listOf(secret))
+        val limits = defaults.map { it.copy(label = secret) }
+        val status = statusFields(data, limits, 500)
+        assertFalse(secret in status.toString())
+        assertTrue(status.getBoolean("stale"))
+        val metrics = status.getJSONArray("metrics")
+        assertEquals(5, metrics.length())
+        assertFalse(metrics.getJSONObject(0).has("value"))
+        assertEquals("94%", metrics.getJSONObject(2).getString("display"))
+        val detail = historyFields(limits[2], Curve(100, 600, 10, listOf(
+            Point(110, Double.POSITIVE_INFINITY, 9.0, false), Point(210, 19.0, 105.0, false))))
+        assertFalse(secret in detail.toString())
+        assertEquals(1, detail.getInt("valid"))
+        assertEquals(19.0, detail.getDouble("peak"), 0.0)
+    }
+
     @Test fun modelNeverReceivesInventoryAndPlanningHasNoCommands() {
         assertTrue(DiagnosticTargets().tools().isEmpty())
         val tools = first.tools()

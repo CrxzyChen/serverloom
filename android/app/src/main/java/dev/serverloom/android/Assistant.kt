@@ -28,6 +28,17 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
     var usageVersion by mutableIntStateOf(0)
         private set
     private var activeId: String? = null
+    private var admission: CompletableDeferred<Boolean>? = null
+    var menus by mutableStateOf(emptyMap<String, ThinkingMenu>())
+        private set
+    var inspection by mutableStateOf<InspectionRequest?>(null)
+        private set
+    var preview by mutableStateOf<InspectionPreview?>(null)
+        private set
+    var proposal by mutableStateOf<DiagnosticPlan?>(null)
+        private set
+    var planRoot by mutableStateOf(false)
+        private set
     private var grant: DiagnosticGrant? = null
     private var workspace: OperationsWorkspace? = null
     @Volatile private var actor: String? = null
@@ -129,6 +140,17 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         if (generation == ticket && restored && vm.interactive) records = items
     }
 
+    private fun choiceKey(model: String) =
+        "choice-" + stableDigest(actor.orEmpty(), destination.orEmpty(), model)
+
+    fun remembered(model: String, plan: Boolean): AssistantOptions {
+        val key = choiceKey(model)
+        val menu = menus[model] ?: ThinkingMenu()
+        val saved = AssistantOptions(model, plan, prefs.getString(key, "").orEmpty(),
+            prefs.getBoolean("$key-fast", false), prefs.getString("$key-last", "").orEmpty())
+        return saved.copy(ordinary = saved.ordinary.takeIf { it != "persistent" && it in menu.efforts }.orEmpty())
+    }
+
     private fun identity(info: AssistantIdentity) {
         usageVersion++
         if (actor != null && info.actor != actor) clearChat()
@@ -137,6 +159,7 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         actor = info.actor
         connected = true
         catalog = info.models
+        menus = info.thinking
         destination = info.destination
         services = info.saved
         selectedModel = info.selected
@@ -144,8 +167,13 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         if (info.actor != null) {
             when {
                 catalog.isEmpty() -> message = "模型列表暂不可用，请在账号面板刷新。"
-                selectedModel.isNotEmpty() ->
-                    chat = chat.copy(options = chat.options.copy(model = selectedModel))
+                selectedModel.isNotEmpty() -> {
+                    val options = remembered(selectedModel, chat.options.plan)
+                    if (options != chat.options) proposal = null
+                    chat = chat.copy(options = options)
+                    if (menus[selectedModel]?.permits(options) != true)
+                        message = assistantError("MODEL_OPTIONS_CHANGED")
+                }
                 else -> message = "请在「模型与目标」中确认本次使用的模型。"
             }
         }
@@ -268,6 +296,7 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         account = null
         chatGptUsage = false
         catalog = emptyList()
+        menus = emptyMap()
         destination = null
         services = emptyList()
         selectedModel = ""
@@ -387,6 +416,8 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
     }
 
     private fun releaseConversation() {
+        proposal = null
+        inspection = null
         grant?.revoke()
         grant = null
         previous?.let(runtime::unload)
@@ -396,6 +427,7 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
     private fun clearChat() {
         releaseConversation()
         hasInspectionDraft = false
+        planRoot = false
         chat = Discussion(options = chat.options)
         draft = ""
         reply = ""
@@ -437,7 +469,7 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         vm.navigate(Page.Assistant)
     }
 
-    fun choose(target: DiagnosticTargets, options: AssistantOptions) {
+    fun choose(target: DiagnosticTargets, options: AssistantOptions, request: InspectionRequest? = null) {
         if (busy || streaming) return
         if (chat.turns.isNotEmpty() && (target != chat.targets || options.plan != chat.options.plan)) {
             message = "主机、权限或规划模式发生变化，请新建对话。"
@@ -455,10 +487,27 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
             message = "模型不可用，请重新选择"
             return
         }
+        if (request != null && !request.valid(target)) {
+            message = "请重新选择本轮巡检的主机、指标和时间。"
+            return
+        }
         fun applySelection() {
+            if (menus[options.model]?.permits(options) != true) {
+                message = assistantError("MODEL_OPTIONS_CHANGED")
+                return
+            }
+            val key = choiceKey(options.model)
+            prefs.edit {
+                putString(key, options.effort)
+                putBoolean("$key-fast", options.fast)
+                putString("$key-last", options.ordinary)
+            }
             // A model-only change preserves the live parent and its exact grant. A new turn
             // still creates a fresh tool host and cannot reuse an approval from a previous one.
             if (target != chat.targets || options.plan != chat.options.plan) releaseConversation()
+            if (options != chat.options) proposal = null
+            if (chat.turns.isEmpty()) planRoot = options.plan
+            inspection = request
             chat = chat.copy(targets = target, options = options)
             initialized = true
             message = ""
@@ -628,23 +677,63 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         }
     }
 
+    fun answerPreview(item: InspectionPreview, allow: Boolean) {
+        if (item !== preview || !streaming || !visible()) return
+        admission?.complete(allow && !vm.writing && !needsReset &&
+            vm.current(item.host) && vm.available(item.host))
+    }
+
+    private suspend fun confirmInspection(item: InspectionPreview): Boolean {
+        val decision = CompletableDeferred<Boolean>()
+        admission = decision
+        preview = item
+        phase = "核对本轮委托"
+        try {
+            return withTimeoutOrNull(119_000) { decision.await() } == true &&
+                visible() && !vm.writing && !needsReset && grant?.current() != null
+        } finally {
+            if (admission === decision) {
+                preview = null
+                admission = null
+            }
+        }
+    }
+
     fun send() {
-        if (!canSend || !visible() || vm.writing) return
+        if (canSend) startTurn(null)
+    }
+
+    fun executePlan(item: DiagnosticPlan) {
+        if (item !== proposal || item.parent != previous || item.discussion != chat ||
+            !chat.options.plan || !planRoot || streaming || busy || draft.isNotBlank() ||
+            !connected || account == null || selectedModel != chat.options.model ||
+            !visible() || grant?.current() == null) return
+        startTurn(item)
+    }
+
+    private fun startTurn(plan: DiagnosticPlan?) {
+        if (!visible() || vm.writing) return
         val owner = actor ?: return
-        val target = chat
-        val text = draft.trim()
+        val target = if (plan == null) chat else chat.copy(options = chat.options.copy(plan = false))
+        val text = if (plan == null) draft.trim() else
+            "按刚才核对的完整计划执行。只使用已授权的工具，遇到审批、缺失信息或未决操作时停下。"
+        if (menus[target.options.model]?.permits(target.options) != true) {
+            message = assistantError("MODEL_OPTIONS_CHANGED")
+            return
+        }
         if (text.length > 12_000) {
             message = "单条消息最多 12000 字"
             return
         }
-        val selected = target.targets.effective(target.options.plan)
+        val selected = target.targets
+        if (target.options.plan) planRoot = true
         val hosts = selected.targets.mapNotNull { it.find(vm.inventory.hosts) }
         if (hosts.size != selected.targets.size || hosts.any { !vm.available(it) }) {
             message = "连接已变化或需要解锁，请先核对所有主机。"
             return
         }
         val ticket = generation
-        val authorization = grant ?: DiagnosticGrant(owner, selected, hosts, target.turns) {
+        val authorization = grant ?: DiagnosticGrant(owner, selected, hosts, target.turns, planRoot) {
             generation == ticket && actor == owner && visible() && !vm.writing &&
                 hosts.all { vm.current(it) && vm.available(it) }
         }.also { grant = it }
@@ -662,6 +751,9 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         progress = ""
         phase = "准备诊断目标"
         val earlier = previous
+        val requested = inspection
+        inspection = null
+        proposal = null
         running = scope.launch {
             var id: String? = null
             var finished = false
@@ -677,19 +769,20 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
                     if (unsynced.isNotEmpty()) loadRecords()
                 }
                 val tools = OperationsWorkspace(
-                    authorization, selected, target.options.plan, journal, HostOperations(vm),
+                    authorization, selected, target.options, journal, HostOperations(vm),
                     records.filter { it.uncertain },
                 )
                 workspace = tools
                 val space = tools.workspace()
                 val request = newId()
-                id = runtime.startRegistered(space, target.options.model, text, earlier) { goalId ->
+                id = runtime.startRegistered(space, target.options.model, text, earlier,
+                    tools.rules(requested), { confirmInspection(tools.preview(it)) }) { goalId ->
                     tools.register(goalId, target.id, request, space)
                 }
                 activeId = id
                 previous = null
                 var last: Goal? = null
-                runtime.watch(id) { update, approval ->
+                runtime.watch(id, tools::audit) { update, approval ->
                     val goal = update.goal
                     if (goal.rootId == null || authorization.current() == null) {
                         pending = null
@@ -699,7 +792,7 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
                     last = goal
                     tokens = goal.tokens.toLong()
                     val report = goal.context
-                    val verified = goal.operations.count { it.status == Goal.Operation.Status.CONFIRMED }
+                    val verified = tools.verifiedCount
                     progress = buildList {
                         if (report != null) {
                             add("输入估算 ${report.estimatedTokens} tokens")
@@ -711,6 +804,8 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
                             if (report.historyTrimmed) add("历史已裁剪")
                         }
                         if (goal.calls > 0) add("已核实 $verified · 待核对 ${goal.pending}")
+                        val delegated = goal.decisions.count { it.allowed && it.source == Goal.Decision.Source.TASK }
+                        if (delegated > 0) add("委托准入 $delegated 次")
                     }.joinToString(" · ")
                     reply = goal.answer
                     pending = when {
@@ -740,7 +835,15 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
                     val next = target.append(text, result.answer)
                     chat = next
                     hasInspectionDraft = false
+                    if (target.options.plan && result.proposedPlan && result.pending == 0 &&
+                        result.answer.isNotBlank() && result.answer.length <= space.budget.characters / 2) {
+                        proposal = DiagnosticPlan(id, result.answer, next)
+                    }
                     if (tools.explanation.isNotEmpty()) message = tools.explanation
+                    else if (target.options.plan && result.proposedPlan && proposal == null)
+                        message = "计划过长或仍有待核对操作，无法直接执行。请缩小范围，重新规划。"
+                    else if (proposal != null && hosts.isNotEmpty() && !result.businessVerified)
+                        message = "计划已生成，尚未现场核实。"
                     else if (hosts.isNotEmpty() && !result.businessVerified && message.isEmpty())
                         message = "本轮没有核实成功的主机操作。请以操作记录为准。"
                     try {
@@ -752,14 +855,14 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
                     }
                 } else {
                     message = tools.explanation.ifEmpty { assistantError(result.reason) }
-                    if (result.calls == 0 && draft.isEmpty()) draft = text
+                    if (plan == null && result.calls == 0 && draft.isEmpty()) draft = text
                 }
                 loadRecords()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 message = e.assistantMessage()
-                if (id == null && draft.isBlank()) draft = text
+                if (plan == null && id == null && draft.isBlank()) draft = text
             } finally {
                 if (running === currentCoroutineContext().job) {
                     if (!finished) {
@@ -791,6 +894,9 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
     }
 
     private fun resetGoal() {
+        admission?.cancel()
+        admission = null
+        preview = null
         activeId = null
         pending = null
         workspace = null
@@ -854,6 +960,7 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         actor = null
         connected = false
         catalog = emptyList()
+        menus = emptyMap()
         if (!keepBrowserLogin || login == null || callbackReady) disconnect()
     }
 }

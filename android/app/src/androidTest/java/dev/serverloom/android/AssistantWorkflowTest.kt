@@ -294,7 +294,19 @@ class AssistantWorkflowTest {
                 assertTrue(fixture.bodies.isEmpty())
                 main { ai.newChat() }
                 waitFor("home") { vm.page == Page.Assistant }
+                val settings = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+                compose.onNodeWithText("普通 · 模型默认 · 标准", useUnmergedTree = true)
+                    .assertIsDisplayed()
+                    .performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) {
+                        it(settings)
+                    }
                 snap("assistant")
+                val layout = settings.single()
+                assertFalse(
+                    "Options ${layout.size}, lines=${layout.lineCount}, width=${layout.didOverflowWidth}, " +
+                        "height=${layout.didOverflowHeight}, constraints=${layout.layoutInput.constraints}",
+                    layout.hasVisualOverflow,
+                )
                 main {
                     ai.choose(
                         DiagnosticTargets(listOf(host.binding()), Access.Confirm),
@@ -402,6 +414,185 @@ class AssistantWorkflowTest {
                 assertFalse(ai.connected)
                 assertTrue(ai.book.history.isEmpty())
             }
+    }
+
+    @Test fun boundedInspectionStopsAtLimitAndCannotAuthorizeOtherHostsOrCommands() {
+        val host = loadFixture()
+        val other = vm.inventory.hosts.first { it.user == "limited" }
+        val count = commandCount(host)
+        ResponsesFixture { n, _ ->
+            when (n) {
+                1, 3 -> ResponsesFixture.call(n, STATUS_TOOL, obj("target" to "S1"))
+                2 -> ResponsesFixture.call(n, HISTORY_TOOL,
+                    obj("target" to "S1", "metric" to "disk", "hours" to "6"))
+                4 -> ResponsesFixture.call(n, STATUS_TOOL, obj("target" to "S2"))
+                5 -> ResponsesFixture.call(n, COMMAND_TOOL, obj("target" to "S1", "command" to "uptime"))
+                6 -> ResponsesFixture.message(n, "两项巡检已完成。")
+                7 -> ResponsesFixture.call(n, STATUS_TOOL, obj("target" to "S1"))
+                else -> ResponsesFixture.message(n, "没有新授权。")
+            }
+        }.use { fixture ->
+            attach(fixture)
+            main {
+                ai.choose(DiagnosticTargets(listOf(host.binding(), other.binding()), Access.Confirm),
+                    ai.chat.options.copy(plan = false), InspectionRequest("S1", share = true))
+                ai.draft = "只核对 S1 的当前状态和六小时磁盘趋势。"
+                ai.send()
+            }
+            waitFor("inspection preview") { ai.preview != null || !ai.streaming }
+            val offer = checkNotNull(ai.preview) { ai.message }
+            assertEquals(4, offer.rules.size)
+            assertEquals(host, offer.host)
+            assertTrue(fixture.bodies.isEmpty())
+            compose.onNodeWithText("同意本轮").performClick()
+            waitFor("exhausted") { ai.pending != null || !ai.streaming }
+            val extra = checkNotNull(ai.pending) { ai.message }
+            assertEquals("LIMIT_REACHED", extra.review.reason.name)
+            assertEquals(3, fixture.bodies.size)
+            assertTrue("94%" in fixture.bodies[1] && "分段均值" in fixture.bodies[2])
+            assertTrue(fixture.bodies.none { host.name in it || host.pins.first() in it || host.host in it })
+            main { ai.respond(extra, true) }
+            waitFor("manual disclosure") { !ai.deciding && ai.pending?.kind == ConsentKind.Share }
+            assertEquals("LIMIT_REACHED", ai.pending!!.review.reason.name)
+            main { ai.respond(ai.pending!!, false) }
+            waitFor("other host") { !ai.deciding && ai.pending?.target == other }
+            assertEquals("AFTER_REFUSAL", ai.pending!!.review.reason.name)
+            main { ai.respond(ai.pending!!, false) }
+            waitFor("manual command") { !ai.deciding && ai.pending?.kind == ConsentKind.Execute }
+            assertEquals("uptime", ai.pending!!.content)
+            main { ai.respond(ai.pending!!, false) }
+            waitFor("first answer") { !ai.streaming }
+            assertEquals(count, commandCount(host))
+            val notes = ai.records.filter { it.goal == offer.goal }
+            assertEquals(5, notes.size)
+            assertEquals(5, notes.map { it.attemptDigest }.distinct().size)
+            assertEquals(2, notes.count { it.status == Dispatch.Read &&
+                it.admittedBy == DecisionBy.Task && it.sentBy == DecisionBy.Task })
+            assertEquals(1, notes.count { it.disclosure == Disclosure.Declined &&
+                it.sentBy == DecisionBy.Unknown && it.admittedBy == DecisionBy.User })
+            assertEquals(2, notes.count { it.status == Dispatch.Refused })
+            assertNull(ai.inspection)
+            main { ai.draft = "再看一下。"; ai.send() }
+            waitFor("no inheritance") { ai.pending != null || !ai.streaming }
+            val next = checkNotNull(ai.pending) { ai.message }
+            assertNotEquals(offer.goal, next.goal)
+            assertEquals("NO_GRANT", next.review.reason.name)
+            main {
+                ai.answerPreview(offer, true)
+                ai.respond(extra, true)
+                assertSame(next, ai.pending)
+                ai.respond(next, false)
+            }
+            waitFor("turn finished") { !ai.streaming }
+            assertTrue(fixture.errors.isEmpty())
+        }
+    }
+
+    @Test fun newGrantRequiresFreshPreviewAndCannotEscapeToS2OrNewParameters() {
+        val host = loadFixture()
+        val other = vm.inventory.hosts.first { it.user == "limited" }
+        ResponsesFixture { n, _ ->
+            when (n) {
+                1 -> ResponsesFixture.call(n, STATUS_TOOL, obj("target" to "S2"))
+                2 -> ResponsesFixture.call(n, HISTORY_TOOL, obj("target" to "S1", "metric" to "disk", "hours" to "1"))
+                3 -> ResponsesFixture.call(n, STATUS_TOOL, obj("target" to "S1"))
+                else -> ResponsesFixture.message(n, "停止。")
+            }
+        }.use { fixture ->
+            attach(fixture)
+            val scope = DiagnosticTargets(listOf(host.binding(), other.binding()), Access.Monitor)
+            fun request() {
+                main {
+                    ai.choose(scope, ai.chat.options.copy(plan = false), InspectionRequest("S1"))
+                    ai.draft = "核对 S1。"
+                    ai.send()
+                }
+                waitFor("preview") { ai.preview != null || !ai.streaming }
+            }
+            request()
+            val canceled = checkNotNull(ai.preview)
+            main { ai.answerPreview(canceled, false) }
+            waitFor("cancel") { !ai.streaming }
+            assertTrue(fixture.bodies.isEmpty())
+            assertEquals("核对 S1。", ai.draft)
+            request()
+            val current = checkNotNull(ai.preview)
+            assertNotEquals(canceled.goal, current.goal)
+            main {
+                ai.answerPreview(canceled, true)
+                assertSame(current, ai.preview)
+                ai.answerPreview(current, true)
+            }
+            waitFor("other host") { !ai.deciding && ai.pending?.target == other }
+            assertEquals("OUTSIDE_GRANT", ai.pending!!.review.reason.name)
+            main { ai.respond(ai.pending!!, false) }
+            waitFor("other window") { !ai.deciding && ai.pending?.action?.hours == 1 }
+            assertEquals("AFTER_REFUSAL", ai.pending!!.review.reason.name)
+            main { ai.respond(ai.pending!!, false) }
+            waitFor("matching after refusal") { !ai.deciding && ai.pending?.action?.tool == STATUS_TOOL }
+            assertEquals("AFTER_REFUSAL", ai.pending!!.review.reason.name)
+            main { ai.respond(ai.pending!!, false) }
+            waitFor("no reads") { !ai.streaming }
+            assertEquals(3, ai.records.count { it.goal == current.goal && it.status == Dispatch.Refused })
+            assertTrue(fixture.errors.isEmpty())
+        }
+    }
+
+    @Test fun nativePlanHasNoFilesOrCommandsAndExecutionNeedsASeparateDecision() {
+        val host = loadFixture()
+        val count = commandCount(host)
+        ResponsesFixture { n, _ ->
+            when (n) {
+                1 -> ResponsesFixture.message(n, "<proposed_plan>\n# 检查运行时间\n\n先询问是否允许 uptime。\n</proposed_plan>")
+                2 -> ResponsesFixture.call(n, COMMAND_TOOL, obj("target" to "S1", "command" to "uptime"))
+                3 -> ResponsesFixture.message(n, "未运行命令。")
+                else -> ResponsesFixture.message(n, "只是建议，不是提案。")
+            }
+        }.use { fixture ->
+            attach(fixture)
+            val scope = DiagnosticTargets(listOf(host.binding()), Access.Confirm)
+            main {
+                ai.choose(scope, ai.chat.options.copy(plan = true))
+                ai.draft = "先规划如何检查运行时间。"
+                ai.send()
+            }
+            waitFor("plan finished") { !ai.streaming }
+            val plan = checkNotNull(ai.proposal) { ai.message }
+            val request = fixture.bodies.single()
+            assertTrue(STATUS_TOOL in request)
+            assertTrue(listOf(FILE_TOOL, DIRECTORY_TOOL, COMMAND_TOOL).none { it in request })
+            assertEquals(count, commandCount(host))
+            compose.onNodeWithText("核对计划并执行").performClick()
+            compose.onNodeWithText("继续规划").performClick()
+            assertEquals(1, fixture.bodies.size)
+            compose.onNodeWithText("核对计划并执行").performClick()
+            compose.onNodeWithText("确认执行").performClick()
+            waitFor("fresh approval") { ai.pending?.kind == ConsentKind.Execute || !ai.streaming }
+            val command = checkNotNull(ai.pending) { ai.message }
+            assertNotEquals(plan.parent, command.goal)
+            assertEquals("uptime", command.content)
+            val follow = fixture.bodies[1]
+            assertTrue(COMMAND_TOOL in follow && "检查运行时间" in follow)
+            assertFalse(FILE_TOOL in follow || DIRECTORY_TOOL in follow)
+            main { ai.respond(command, false) }
+            waitFor("declined") { !ai.streaming }
+            assertEquals(count, commandCount(host))
+            assertEquals(2, ai.chat.turns.size)
+            assertFalse(ai.chat.options.plan)
+            assertNull(ai.proposal)
+            main {
+                ai.executePlan(plan)
+                assertFalse(ai.streaming)
+                ai.newChat()
+                ai.choose(scope, ai.chat.options.copy(plan = true))
+                ai.draft = "不完整的计划。"
+                ai.send()
+            }
+            waitFor("ordinary answer") { !ai.streaming }
+            assertNull(ai.proposal)
+            assertEquals(4, fixture.bodies.size)
+            assertTrue(fixture.errors.isEmpty())
+        }
     }
 
     private fun confirmFixtureModel() {

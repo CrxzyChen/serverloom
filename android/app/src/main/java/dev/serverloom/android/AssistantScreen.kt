@@ -34,6 +34,7 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
     val chat = ai.chat
     val idle = !ai.streaming && !ai.busy
     var settings by remember { mutableStateOf(false) }
+    var reviewing by remember(ai.proposal) { mutableStateOf(false) }
     var history by remember { mutableStateOf(false) }
     var showAudit by remember { mutableStateOf(false) }
     var account by remember { mutableStateOf(false) }
@@ -113,6 +114,13 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
         }
     }
     if (showEditor) {
+        if (idle && ai.inspection != null)
+            Note("${ai.inspection?.alias} · 发送前核对本轮巡检", Accent, Modifier.padding(horizontal = 16.dp))
+        if (idle && ai.proposal != null) {
+            OutlinedButton({ reviewing = true },
+                Modifier.padding(horizontal = 16.dp).fillMaxWidth(),
+                enabled = !ai.needsReset && ai.draft.isBlank()) { Text("核对计划并执行") }
+        }
         Row(
             Modifier.fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 4.dp)
@@ -123,28 +131,44 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             val actual = chat.targets.effective(chat.options.plan)
-            Label(actual.access.title, if (actual.access == Access.Confirm) Warning else Accent)
             Column(Modifier.weight(1f)) {
                 val selected =
                     actual.targets.mapIndexed { i, t ->
                         "S${i+1} " + (t.find(vm.inventory.hosts)?.name ?: "目标失效")
                     }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Label(actual.access.title, if (actual.access == Access.Confirm) Warning else Accent)
+                    Text(
+                        selected.joinToString(" · ").ifEmpty { "未绑定服务器" },
+                        modifier = Modifier.weight(1f),
+                        fontSize = 14.sp,
+                        lineHeight = 18.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Text(
-                    selected.joinToString(" · ").ifEmpty { "未绑定服务器" },
-                    fontSize = 14.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    listOfNotNull(
-                            ai.selectedModel.ifBlank { "请选择模型" },
-                            if (chat.options.plan) "规划" else "普通",
-                        )
-                        .joinToString(" · "),
+                    ai.selectedModel.ifBlank { "未选择模型" },
                     fontSize = 12.sp,
+                    lineHeight = 16.sp,
                     color = Muted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                )
+                // Keep mode and service visible even with a long model name or the inspection button.
+                Text(
+                    listOf(
+                        if (chat.options.plan) "规划" else "普通",
+                        effortName(chat.options.effort),
+                        if (chat.options.fast) "Fast" else "标准",
+                    ).joinToString(" · "),
+                    modifier = Modifier.fillMaxWidth(),
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    color = Muted,
                 )
             }
             if (isolated && showEditor) {
@@ -290,6 +314,8 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
     }
     attachment?.let { DraftReview(vm, it, "本机 UTF-8 文本", chat.id) { attachment = null } }
     if (settings) AssistantSettings(vm) { settings = false }
+    if (reviewing) ai.proposal?.let { DiagnosticPlanSheet(ai, it) { reviewing = false } }
+    ai.preview?.let { InspectionSheet(ai, it) }
     if (inspect && showEditor && isolated) InspectionPicker(vm) { inspect = false }
     if (history) AssistantHistory(vm, showAudit) { history = false }
     if (account)

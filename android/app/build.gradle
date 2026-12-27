@@ -21,7 +21,7 @@ def verifyCmr = tasks.register('verifyCmr') {
             while ((n = input.read(block)) > 0) digest.update(block, 0, n)
         }
         if (digest.digest().encodeHex().toString() != cmr.sha256) {
-            throw new GradleException("Unexpected CMR AAR. Supply the verified ${cmr.version} distribution.")
+            throw new GradleException("Unexpected CMR AAR. Supply the pinned CMR release.")
         }
         if (!fileTree('src/main/jniLibs').isEmpty()) {
             throw new GradleException('Use a clean staging directory. CMR ships its own native files.')
@@ -38,8 +38,8 @@ android {
         applicationId 'dev.serverloom.android'
         minSdk 29
         targetSdk 37
-        versionCode 116
-        versionName '0.1.0-beta.12'
+        versionCode 117
+        versionName '0.1.0-beta.13'
         buildConfigField 'String', 'CMR_VERSION', '"' + cmr.version + '"'
         buildConfigField 'String', 'CMR_LIBRARIES', '"' + cmrLibraries.first().join(',') + '"'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
