@@ -2,7 +2,7 @@
 const { app, BrowserWindow } = require('electron')
 const { readFile, writeFile, mkdir } = require('node:fs/promises')
 const { resolve, dirname } = require('node:path')
-const { master, brandingFiles, sizes } = require('./branding.cjs')
+const { master, compact, brandingFiles, sizes } = require('./branding.cjs')
 app.commandLine.appendSwitch('force-device-scale-factor', '1')
 
 function ico(images) {
@@ -27,17 +27,23 @@ app.whenReady().then(async () => {
   try {
     const svg = await readFile(resolve(master), 'utf8')
     const files = brandingFiles(svg)
+    const small = await readFile(resolve(compact), 'utf8')
     const size = 1024
     window = new BrowserWindow({
       width: size, height: size, useContentSize: true, show: false, transparent: true, frame: false,
       webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false }
     })
-    const html = `<style>body{margin:0}svg{display:block;width:100vw;height:100vh}</style>${svg}`
-    await window.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html))
-    await window.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
-    const rendered = await window.webContents.capturePage({ x: 0, y: 0, width: size, height: size })
-    if (rendered.getSize().width !== size) throw new Error('Incorrect logo scale')
-    const png = width => rendered.resize({ width, height: width, quality: 'best' }).toPNG()
+    async function raster(source) {
+      const html = `<style>body{margin:0}svg{display:block;width:100vw;height:100vh}</style>${source}`
+      await window.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html))
+      await window.webContents.executeJavaScript('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+      const image = await window.webContents.capturePage({ x: 0, y: 0, width: size, height: size })
+      if (image.getSize().width !== size) throw new Error('Incorrect logo scale')
+      return image
+    }
+    const fullTile = await raster(svg)
+    const smallTile = await raster(small)
+    const png = width => (width <= 32 ? smallTile : fullTile).resize({ width, height: width, quality: 'best' }).toPNG()
     files.set('resources/branding/servers.png', png(512))
     files.set('resources/branding/servers.ico', ico(sizes.map(png)))
     for (const [file, content] of files) {

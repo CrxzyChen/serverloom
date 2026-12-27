@@ -19,6 +19,8 @@ assert.equal(sdk.artifact, 'runtime-release.aar')
 assert.match(sdk.version, /^\d+\.\d+\.\d+[-.a-z0-9]*$/)
 const digest = /^[0-9a-f]{64}$/
 assert.match(sdk.sha256, digest)
+assert.match(sdk.commit, /^[0-9a-f]{40}$/)
+assert.match(sdk.coreVersion, /^\d+\.\d+\.\d+$/)
 assert.deepEqual(Object.keys(sdk.abis).sort(), ['arm64-v8a', 'x86_64'])
 for (const contents of Object.values(sdk.abis)) {
   assert.deepEqual(Object.keys(contents).sort(), ['libcmc.so', 'libcmr.so', 'libcms.so'])
@@ -51,10 +53,13 @@ for (const path of files) {
 }
 assert.equal(opens, 1, `Expected a single CMR owner in ${basename(owner)}`)
 const adapter = await read(owner)
-for (const method of ['createGoal', 'createFollowUp', 'start', 'watch', 'recover', 'inspectReceipts', 'choose']) {
+for (const method of ['createGoal', 'createFollowUp', 'start', 'watch', 'recover', 'inspectReceipts', 'choose',
+    'readQuota', 'runData', 'disconnect']) {
   assert(adapter.includes('.' + method + '('), 'CMR integration missing ' + method)
 }
 assert.doesNotMatch(adapter, /\.(?:submit|follow|observe)\s*\(/)
+assert.match(adapter, /\.createFollowUp\(\s*previous,\s*space,\s*text,\s*false,\s*model\s*\)/)
+assert.doesNotMatch(adapter, /\.(?:prepareDeletion|delete|onIdle)\s*\(/, 'Runtime usage must be read-only')
 const gradle = await read('android/app/build.gradle')
 assert.match(gradle, /implementation files\(cmrRuntime\)/)
 assert.match(gradle, /dependsOn verifyCmr/)

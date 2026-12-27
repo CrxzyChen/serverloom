@@ -4,11 +4,11 @@
 
 **Manage servers, work over SSH and SFTP, and investigate alerts on Windows and Android.**
 
-[Download Android Beta.11 / 安卓下载](https://github.com/CrxzyChen/serverloom/releases/tag/v0.1.0-beta.11) · [Download Windows Beta.9 / 电脑下载](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.9)
+[Windows x64 安装包](https://github.com/CrxzyChen/serverloom/releases/download/v0.11.0-beta.12/NodeTern-Setup-0.11.0-beta.12-x64.exe) · [便携 ZIP](https://github.com/CrxzyChen/serverloom/releases/download/v0.11.0-beta.12/NodeTern-0.11.0-beta.12-x64.zip) · [Android ARM64](https://github.com/CrxzyChen/serverloom/releases/download/v0.11.0-beta.12/NodeTern-Android-0.1.0-beta.12-arm64.apk) · [Android 通用包](https://github.com/CrxzyChen/serverloom/releases/download/v0.11.0-beta.12/NodeTern-Android-0.1.0-beta.12.apk) · [Beta.12 说明与校验文件](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.12)
 
-**Android 开发分支 · 构建 116**　巡燕的手机助手已接入 Codex Mobile Runtime 0.3.0。请查看[当前接入、模型配置与验证](docs/android-cmr-03.md)。[Beta.12 使用指南](docs/android-beta.12.md)、[首次接入](docs/android-cmr-p4.md)和 [P6 联合验收](docs/android-cmr-p6.md)记录此前的交付。
+**Beta.12 · 局域网扫码迁移**　电脑端点 **迁移到我的设备 → 扫码迁移到手机**，选择 1–100 台主机。需要沿用私钥文件时，勾选 **包含私钥**。手机点 **＋ → 扫一扫**，核对两端的六位数字，在电脑上确认发送，最后在手机上核实指纹并导入。原有 `.servers` 加密文件仍可使用。[扫码与补钥指南](docs/lan-migration.md) · [Beta.12 升级说明](docs/beta.12.md)
 
-**Android Beta.11 · 构建 115**　助手可在本机记住登录，也可以按 IP 前缀选主机、预览磁盘读数。左滑主机卡片可编辑或删除连接。从电脑导入的主机缺少私钥时，可直接为原连接补充。[图文指南](docs/android-beta.11.md)
+**Android Beta.12 · 构建 116**　手机助手已接入 CMR 0.3.2（Codex Core 0.180.0），支持查询 ChatGPT 套餐余量。由 Beta.11 首次升级后，使用助手需重新登录。现有主机、SSH 身份及巡检计划留在手机上。[升级与使用指南](docs/android-beta.12.md) · [移动端接入和验证](docs/android-cmr-03.md)
 
 Both platforms support service monitoring, incident tracking and maintenance windows. [服务监控与验收说明](docs/beta.9.md) · [构建空间](docs/build-space.md).
 
@@ -16,13 +16,13 @@ NodeTern was previously called ServerLoom. The new name starts with Windows x64 
 
 > The Windows Beta is unsigned. Start with a non-production server. Remote commands run with the permissions of your SSH account. NodeTern is an independent project and has no affiliation with OpenAI.
 
-**Android 0.1.0-beta.11** supports Android 10+ on arm64 and x86-64. Sign in to ChatGPT in your phone’s browser or use an API key. The assistant can remember your sign-in on this device. Select a server locally by IP prefix and review its disk readings before sharing them with Codex. NodeTern runs Codex Core 0.177.4 on the phone, with online inference and individual approval for SSH commands. You can schedule checks, follow logs, edit remote text with a backup and use multiple SSH sessions while the PC is off. See the [Android guide / 安卓试用说明](docs/android-beta.11.md), [desktop feature comparison](docs/roadmap.md) and [build and test instructions](android/README.md).
+**Android 0.1.0-beta.12** supports Android 10+ on ARM64 and x86-64. Scan a one-time QR code to import selected servers from Windows over a private LAN, or open an encrypted `.servers` file. The mobile assistant uses CMR 0.3.2 and Codex Core 0.180.0. Sign in again after upgrading from Beta.11 if you use the assistant. SSH, SFTP and monitoring work independently of model login. See the [Android guide](docs/android-beta.12.md), [desktop feature comparison](docs/roadmap.md) and [build and test instructions](android/README.md).
 
 ## Windows download
 
-Download the installer for in-app updates or choose a portable ZIP from [Windows Beta.9](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.9). Extract the **entire archive** and open `NodeTern.exe`. The previous [ServerLoom 0.11.0-beta.1 release](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.1) uses `ServerLoom.exe`. Its [release notes](docs/beta.1.md) describe that build.
+Download the installer for in-app updates or choose a portable ZIP from [Windows Beta.12](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.12). Extract the **entire archive** and open `NodeTern.exe`. The previous [ServerLoom 0.11.0-beta.1 release](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.1) uses `ServerLoom.exe`. Its [release notes](docs/beta.1.md) describe that build.
 
-The Windows development build bundles the public [Codex 0.177.4](https://github.com/openai/codex/releases/tag/rust-v0.177.4) runtime. Sign in with your own supported account. Model access and usage limits depend on that account. The bundle contains no accounts, credentials, API keys or server connections.
+Windows Beta.12 bundles the public [Codex 0.177.4](https://github.com/openai/codex/releases/tag/rust-v0.177.4) runtime. Sign in with your own supported account. Model access and usage limits depend on that account. The bundle contains no accounts, credentials, API keys or server connections.
 
 ## Features
 
@@ -58,7 +58,7 @@ The Windows development build bundles the public [Codex 0.177.4](https://github.
 4. Click the server to open its overview; use its menu for SSH, files or bandwidth. Ask Copilot to perform work within the intended scope.
 5. Open **Scheduler** to create a task. Keep the PC powered on and the application running; closing to tray is supported, shutting down the PC is not.
 
-简体中文界面。服务器支持分组、直接打开终端和文件管理器。Copilot 可创建连接配置、执行运维任务和安排定时任务。通过 **多服务器巡检 → 定时巡检 → 新建计划** 可单独启用后台检查，关闭窗口后留在托盘继续运行。点 [**资源阈值**](docs/workspace.md#自定义资源告警) 分别设置 CPU、内存、磁盘、入站和出站网速的告警值与恢复值。远端采集器需单独升级。资源告警从 `0.1.0-alpha.4` 起可用，CPU、内存和分区使用率历史从 `0.1.0-alpha.5` 起记录。托盘菜单可查看告警、暂停调度或完全退出。分享私钥时仅使用应用的加密连接包，并通过独立安全渠道传递口令。
+简体中文界面。服务器支持分组、直接打开终端和文件管理器。Copilot 可创建连接配置、执行运维任务和安排定时任务。通过 **多服务器巡检 → 定时巡检 → 新建计划** 可单独启用后台检查，关闭窗口后留在托盘继续运行。点 [**资源阈值**](docs/workspace.md#自定义资源告警) 分别设置 CPU、内存、磁盘、入站和出站网速的告警值与恢复值。远端采集器需单独升级。资源告警从 `0.1.0-alpha.4` 起可用，CPU、内存和分区使用率历史从 `0.1.0-alpha.5` 起记录。托盘菜单可查看告警、暂停调度或完全退出。在 **迁移到我的设备** 中可以选择[局域网扫码迁移到手机](docs/lan-migration.md)或导出 `.servers` 加密连接包。两种方式均需主动勾选才会包含私钥。文件与口令请分开传递。
 
 文件管理、终端快捷键、断线恢复和监控异常的处理步骤见[工作台使用指南](docs/workspace.md)。
 

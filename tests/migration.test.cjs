@@ -63,6 +63,9 @@ test('desktop export carries public trust by default and only opted-in file iden
   assert.equal(b.config.authType, 'sshAgent')
   assert.ok(payload.servers.every(row => !Object.hasOwn(row.config, 'privateKeyPath')))
  }
+ await writeFile(path, '')
+ await assert.rejects(migration.export([file.id], pass, true), /私钥文件无效/)
+ assert.ok((await migration.export([file.id], pass, false)).length > 0)
 })
 test('device migration imports generated key to a new local path and handles duplicate updates', async () => {
  const a = await fixture(), b = await fixture(); const privateKey = generateKeyPairSync('ed25519').privateKey.export({ type: 'pkcs8', format: 'pem' }); const keyPath = join(a.dir, 'fixture.key'); await writeFile(keyPath, privateKey)

@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="1024" height="1024">
+<title>巡燕 NodeTern · Veil 暗色</title>
+<defs>
+<linearGradient id="tone1" x1="58" y1="8" x2="332" y2="508" gradientUnits="userSpaceOnUse"><stop offset="0.0%" stop-color="#134e71" stop-opacity="1"/><stop offset="50.0%" stop-color="#092840" stop-opacity="1"/><stop offset="100.0%" stop-color="#060f2c" stop-opacity="1"/></linearGradient>
+<radialGradient id="bloom2" cx="504" cy="386" r="396" gradientUnits="userSpaceOnUse"><stop offset="0.0%" stop-color="#326bff" stop-opacity="0.47"/><stop offset="100.0%" stop-color="#326bff" stop-opacity="0"/></radialGradient>
+<radialGradient id="bloom3" cx="62" cy="495" r="347" gradientUnits="userSpaceOnUse"><stop offset="0.0%" stop-color="#0bbfbd" stop-opacity="0.42"/><stop offset="100.0%" stop-color="#0bbfbd" stop-opacity="0"/></radialGradient>
+<radialGradient id="bloom4" cx="111" cy="10" r="290" gradientUnits="userSpaceOnUse"><stop offset="0.0%" stop-color="#ffffff" stop-opacity="0.105"/><stop offset="100.0%" stop-color="#ffffff" stop-opacity="0"/></radialGradient>
+<linearGradient id="tone5" x1="94" y1="86" x2="354" y2="231" gradientUnits="userSpaceOnUse"><stop offset="0.0%" stop-color="#61ffe6" stop-opacity="1"/><stop offset="100.0%" stop-color="#03d2d8" stop-opacity="1"/></linearGradient>
+<clipPath id="outline6"><path d="M156 4H356C410 4 440 10 466 32C499 60 508 94 508 156V356C508 410 502 440 480 466C452 499 418 508 356 508H156C102 508 72 502 46 480C13 452 4 418 4 356V156C4 102 10 72 32 46C60 13 94 4 156 4Z" clip-rule="evenodd"/></clipPath>
+</defs>
+<path d="M156 4H356C410 4 440 10 466 32C499 60 508 94 508 156V356C508 410 502 440 480 466C452 499 418 508 356 508H156C102 508 72 502 46 480C13 452 4 418 4 356V156C4 102 10 72 32 46C60 13 94 4 156 4Z" fill="url(#tone1)"/>
+<path d="M156 4H356C410 4 440 10 466 32C499 60 508 94 508 156V356C508 410 502 440 480 466C452 499 418 508 356 508H156C102 508 72 502 46 480C13 452 4 418 4 356V156C4 102 10 72 32 46C60 13 94 4 156 4Z" fill="url(#bloom2)"/>
+<path d="M156 4H356C410 4 440 10 466 32C499 60 508 94 508 156V356C508 410 502 440 480 466C452 499 418 508 356 508H156C102 508 72 502 46 480C13 452 4 418 4 356V156C4 102 10 72 32 46C60 13 94 4 156 4Z" fill="url(#bloom3)"/>
+<path d="M156 4H356C410 4 440 10 466 32C499 60 508 94 508 156V356C508 410 502 440 480 466C452 499 418 508 356 508H156C102 508 72 502 46 480C13 452 4 418 4 356V156C4 102 10 72 32 46C60 13 94 4 156 4Z" fill="url(#bloom4)"/>
+<g clip-path="url(#outline6)">
+<g transform="translate(259 266) scale(1) translate(-256 -256)">
+<path d="M50 81C165 100 267 134 319 198Q350 163 388 167L466 154Q391 196 377 239Q362 285 280 327L128 428L204 322L65 353L287 249Q128 178 50 81Z" fill="url(#tone5)"/>
+<path d="M287 249L280 327L128 428L204 322L65 353Z" fill="#78b5ff"/>
+</g>
+</g>
+</svg>

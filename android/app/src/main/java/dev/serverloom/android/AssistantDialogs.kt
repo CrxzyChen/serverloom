@@ -96,6 +96,8 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
                         }
                     }
                 }
+                if (pinned && catalog.any { it != chat.options.model })
+                    Note("在同一账号下换模型，下一轮会沿用当前对话。每次主机操作与回传仍需确认。")
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Section("规划模式")
@@ -224,7 +226,10 @@ internal fun AssistantHistory(vm: LoomModel, showAudit: Boolean, close: () -> Un
                 Modifier.weight(1f, fill = false),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                items(ai.records.sortedByDescending { it.uncertain }, key = { it.operation }) { row ->
+                val ordered = ai.records.sortedWith(
+                    compareByDescending<OperationNote> { it.uncertain }.thenByDescending(ai::canReconcile)
+                )
+                items(ordered, key = { it.operation }) { row ->
                     val name = row.target.find(vm.inventory.hosts)?.name ?: "原连接已变更"
                     Column {
                         Section("$name · ${row.title}")
@@ -243,6 +248,12 @@ internal fun AssistantHistory(vm: LoomModel, showAudit: Boolean, close: () -> Un
                                     TextButton({ check = row to false }, enabled = !ai.busy) { Text("已确认未执行") }
                                 }
                             } else Note("登录并解锁后可登记人工核对结果。")
+                        } else if (ai.canReconcile(row)) {
+                            Note("仅核对本机已记录的结果，不会重发命令。")
+                            TextButton({
+                                ai.reconcileSaved(row)
+                                close()
+                            }, enabled = !ai.busy) { Text("核对本机回执") }
                         }
                     }
                     HorizontalDivider(color = Hair)
@@ -306,7 +317,7 @@ internal fun AssistantHistory(vm: LoomModel, showAudit: Boolean, close: () -> Un
         }
     }
     remove?.let { item ->
-        Confirm("从本机移除对话？", "操作记录会保留，已发送给模型服务的内容不受影响。", "移除", { remove = null }) {
+        Confirm("从本机移除对话？", "仅移除巡燕保存的对话文字。操作记录和 CMR 运行数据会保留，已发送给模型服务的内容不受影响。", "移除", { remove = null }) {
             ai.forget(item)
             remove = null
         }

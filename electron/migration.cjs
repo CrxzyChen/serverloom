@@ -5,7 +5,7 @@ const { execFile } = require('node:child_process')
 const { readFile, writeFile, mkdir, stat, unlink } = require('node:fs/promises')
 const { join, basename } = require('node:path')
 const { homedir } = require('node:os')
-const { validateServer, assignGroup } = require('./store.cjs')
+const { validateServer, assignGroup, targetsCurrent } = require('./store.cjs')
 const derive = promisify(scrypt), exec = promisify(execFile)
 const LIMIT = 12 * 1024 * 1024
 // Protocol identity is immutable, even when the product is renamed.
@@ -17,7 +17,21 @@ async function keyFor(value, salt) { password(value); return derive(value, salt,
 function decode(value, length) { if (typeof value !== 'string' || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) throw new Error('连接包格式无效'); const b = Buffer.from(value, 'base64'); if ((length && b.length !== length) || b.toString('base64') !== value) throw new Error('连接包格式无效'); return b }
 async function seal(payload, passphrase) {
   const salt = randomBytes(16), iv = randomBytes(12), key = await keyFor(passphrase, salt)
-  try { const cipher = createCipheriv('aes-256-gcm', key, iv); cipher.setAAD(AAD); const plain = Buffer.from(JSON.stringify(payload)); if (plain.length > LIMIT / 2) throw new Error('连接包过大，请分批导出'); const data = Buffer.concat([cipher.update(plain), cipher.final()]); plain.fill(0); return Buffer.from(JSON.stringify({ format: 'servers-encrypted', version: 1, salt: salt.toString('base64'), iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), data: data.toString('base64') })) } finally { key.fill(0) }
+  let plain
+  try {
+    const cipher = createCipheriv('aes-256-gcm', key, iv)
+    cipher.setAAD(AAD)
+    plain = Buffer.from(JSON.stringify(payload))
+    if (plain.length > LIMIT / 2) throw new Error('连接包过大，请分批导出')
+    const data = Buffer.concat([cipher.update(plain), cipher.final()])
+    return Buffer.from(JSON.stringify({
+      format: 'servers-encrypted', version: 1, salt: salt.toString('base64'), iv: iv.toString('base64'),
+      tag: cipher.getAuthTag().toString('base64'), data: data.toString('base64')
+    }))
+  } finally {
+    plain?.fill(0)
+    key.fill(0)
+  }
 }
 async function unseal(bytes, passphrase) {
   if (bytes.length > LIMIT) throw new Error('连接包超过 12 MiB 上限')
@@ -77,18 +91,31 @@ class Migration {
   discard(token) { clearTimeout(this.pending.get(token)?.timer); this.pending.delete(token) }
   prune() { for (const [token, value] of this.pending) if (Date.now() - value.at > 5 * 60 * 1000) this.discard(token) }
   get(token) { this.prune(); const item = this.pending.get(token); if (!item) throw new Error('导入预览已过期，请重新选择连接包'); return item }
-  async export(ids, passphrase, includeKeys, includeNotes = false) {
+  async export(ids, passphrase, includeKeys, includeNotes = false, pairing = null) {
     password(passphrase)
     if (!Array.isArray(ids) || ids.length < 1 || ids.length > 100 || new Set(ids).size !== ids.length || typeof includeKeys !== 'boolean' || typeof includeNotes !== 'boolean') throw new Error('请选择 1–100 台服务器')
     const data = await this.store.read(), entries = []
+    if (pairing && !targetsCurrent(data, pairing.targets)) throw new Error('服务器已变化，请重新选择')
     for (const id of ids) {
+      pairing?.signal.throwIfAborted()
       const server = data.servers.find(s => s.id === id); if (!server) throw new Error('服务器已变化，请重新选择')
       let privateKey
-      if (includeKeys && server.authType === 'privateKey' && server.privateKeyPath) { const info = await stat(server.privateKeyPath); if (!info.isFile() || info.size > 65536) throw new Error(`${server.name} 的私钥文件无效或过大`); privateKey = (await readFile(server.privateKeyPath)).toString('base64') }
+      if (includeKeys && server.authType === 'privateKey' && server.privateKeyPath) {
+        const info = await stat(server.privateKeyPath)
+        if (!info.isFile() || !info.size || info.size > 65536) {
+          throw Object.assign(new Error(`${server.name} 的私钥文件无效或过大`), { code: 'INVALID_MIGRATION_KEY' })
+        }
+        const raw = await readFile(server.privateKeyPath, { signal: pairing?.signal })
+        try {
+          if (raw.length !== info.size) throw new Error('私钥文件已变化，请重新选择')
+          privateKey = raw.toString('base64')
+        } finally { raw.fill(0) }
+      }
       const known = await this.readHosts(server)
       if (known.some(k => k.revoked)) throw new Error(`${server.name} 存在已撤销主机密钥，请先核实`)
       entries.push({ config: { ...portable(server), ...(includeNotes ? { notes: server.notes } : {}) }, privateKey, hostKeys: known })
     }
+    pairing?.signal.throwIfAborted()
     const payload = { version: 1, servers: entries }; validatePayload(payload)
     return seal(payload, passphrase)
   }

@@ -502,12 +502,14 @@ class AssistantWorkflowTest {
                 assertEquals(note, OperationJournal(vm.app).list().single { it.uncertain })
                 return
             }
-            main { vm.lock() }
-            assertTrue(ai.records.isEmpty())
-            assertFalse(ai.connected)
-            attach(fixture)
-            assertEquals(note, ai.records.single { it.uncertain })
-            assertNull(ai.pending)
+            // A blocked switch must leave the owner available for inspection. Even a new
+            // goal under that same selection cannot perform the command twice.
+            val selected = ai.selectedModel
+            main { ai.logout() }
+            waitFor("unsettled receipt blocks logout") { !ai.busy }
+            assertEquals(assistantError("RECEIPT_REQUIRED"), ai.message)
+            assertTrue(ai.connected)
+            assertEquals(selected, ai.selectedModel)
             main { ai.respond(ticket, true) }
             askCommand(host)
             waitFor("second goal denied") { !ai.streaming || ai.pending != null }
@@ -515,6 +517,19 @@ class AssistantWorkflowTest {
             assertEquals(3, fixture.bodies.size)
             assertEquals(count + 1, commandCount(host))
             assertEquals(1, ai.records.count { it.uncertain })
+            main { vm.lock() }
+            assertTrue(ai.records.isEmpty())
+            assertFalse(ai.connected)
+            main { ai.open(fixture.connection) }
+            waitFor("original owner restored") { !ai.busy && ai.connected && ai.account != null }
+            main { vm.navigate(Page.Assistant) }
+            assertEquals(note, ai.records.single { it.uncertain })
+            assertNull(ai.pending)
+            main { ai.choose(ai.chat.targets, ai.chat.options.copy(model = selected)) }
+            waitFor("durable receipt blocks selection") { !ai.busy }
+            assertEquals(assistantError("RECEIPT_REQUIRED"), ai.message)
+            assertEquals("", ai.selectedModel)
+            assertEquals(3, fixture.bodies.size)
             compose.onNodeWithText("核对记录").performClick()
             compose.onNodeWithText("已确认执行").assertIsDisplayed()
             snap("uncertain")
@@ -527,6 +542,7 @@ class AssistantWorkflowTest {
             assertEquals(3, fixture.bodies.size)
             assertEquals(count + 1, commandCount(host))
             // Resolving the old entry is not approval of a new goal.
+            confirmFixtureModel()
             askCommand(host)
             waitFor("new consent") { ai.pending?.kind == ConsentKind.Execute }
             val fresh = checkNotNull(ai.pending)
@@ -539,6 +555,61 @@ class AssistantWorkflowTest {
             waitFor("new approval declined") { !ai.streaming }
             assertEquals(count + 1, commandCount(host))
             assertTrue(fixture.errors.isEmpty())
+            main { vm.lock() }
+        }
+    }
+
+    @Test fun onlyOriginalPrincipalCanReconcileKnownReceiptBeforeChoosingAModel() {
+        val host = loadFixture()
+        val initial = commandCount(host)
+        ResponsesFixture { n, _ ->
+            ResponsesFixture.call(n, COMMAND_TOOL, obj("target" to "S1", "command" to "fixture-drop"))
+        }.use { source ->
+            attach(source)
+            askCommand(host)
+            waitFor("one-shot approval") { ai.pending?.kind == ConsentKind.Execute }
+            main { ai.respond(checkNotNull(ai.pending), true) }
+            waitFor("lost result") { !ai.streaming && ai.records.any { it.uncertain } }
+            val note = ai.records.single { it.uncertain }
+            assertEquals(initial + 1, commandCount(host))
+            main { vm.lock() }
+
+            // A manual check under another identity can record the fact locally, but cannot
+            // attest to the original CMR account or read its runtime state.
+            ResponsesFixture { _, _ -> error("No inference during inspection") }.use { other ->
+                attach(other)
+                main { ai.resolve(note, true) }
+                waitFor("local confirmation") { !ai.busy }
+                val local = ai.records.single { it.operation == note.operation }
+                assertTrue(local.needsInspection)
+                assertFalse(ai.canReconcile(local))
+                main { ai.reconcileSaved(local) }
+                assertFalse(ai.busy)
+                assertTrue(other.bodies.isEmpty() && other.errors.isEmpty())
+                main { vm.lock() }
+            }
+
+            main { ai.open(source.connection) }
+            waitFor("original identity") { !ai.busy && ai.connected && ai.account != null }
+            main { vm.navigate(Page.Assistant) }
+            assertEquals("", ai.selectedModel)
+            val local = ai.records.single { it.operation == note.operation }
+            assertTrue(ai.canReconcile(local))
+            main { ai.choose(ai.chat.targets, ai.chat.options.copy(model = ai.catalog.single())) }
+            waitFor("blocked pending local receipt") { !ai.busy }
+            assertTrue(ai.message, ai.receiptRequired)
+            compose.onNodeWithText("核对记录").performClick()
+            compose.onNodeWithText("核对本机回执").performScrollTo().performClick()
+            waitFor("reconcile") { !ai.busy }
+            val confirmed = ai.records.single { it.operation == note.operation }
+            assertTrue(ai.message, confirmed.synchronizedReceipt)
+            assertFalse(ai.canReconcile(confirmed))
+            main { ai.reconcileSaved(local) }
+            assertFalse(ai.busy)
+            confirmFixtureModel()
+            assertEquals(1, source.bodies.size)
+            assertEquals(initial + 1, commandCount(host))
+            assertTrue(source.errors.isEmpty())
             main { vm.lock() }
         }
     }
@@ -639,15 +710,157 @@ class AssistantWorkflowTest {
                 ai.draft = "模型发生变化"
                 assertFalse(ai.canSend)
                 ai.send()
-                ai.choose(ai.chat.targets, ai.chat.options.copy(model = ai.catalog.single()))
             }
+            compose.onNodeWithContentDescription("模型与目标").performClick()
+            compose.onNodeWithText("请选择模型").performClick()
+            compose.onNodeWithText("synthetic-new").performClick()
+            compose.onNodeWithText("应用设置").performClick()
             waitFor("explicit replacement") { !ai.busy && ai.selectedModel == "synthetic-new" }
             main {
                 assertTrue(ai.canSend)
-                vm.lock()
+                assertTrue(ai.hasRunUsage)
+                assertFalse(ai.chatGptUsage)
+                ai.send()
             }
-            assertEquals(3, fixture.bodies.size)
+            waitFor("new model follow-up") { !ai.streaming }
+            assertEquals(ai.message, 4, ai.chat.turns.size)
+            assertEquals(4, fixture.bodies.size)
+            val last = fixture.bodies.last()
+            assertEquals("synthetic-new", org.json.JSONObject(last).getString("model"))
+            assertTrue("mark-41" in last && "合成回答 3" in last)
+            assertFalse(STATUS_TOOL in last || COMMAND_TOOL in last || host.host in last)
+            val goals = Vault(vm.app, "diagnostic-goals").load()!!.getJSONArray("goals")
+            val parent = goals.getJSONObject(1)
+            val followUp = goals.getJSONObject(0)
+            assertNotEquals(parent.getString("id"), followUp.getString("id"))
+            for (field in listOf("account", "discussion", "resource", "grantDigest")) {
+                assertEquals(parent.getString(field), followUp.getString(field))
+            }
+            compose.onNodeWithContentDescription("账号和用量").performClick()
+            compose.onNodeWithText("查询 ChatGPT 套餐余量").assertDoesNotExist()
+            compose.onNodeWithText("查看上一轮运行占用").performScrollTo().performClick()
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText("上一轮本机运行记录约", substring = true)
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText("上一轮本机运行记录约", substring = true).performScrollTo().assertIsDisplayed()
+            snap("run-data")
+            compose.onNodeWithContentDescription("关闭").performClick()
+            kotlinx.coroutines.runBlocking {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) {
+                    assertNull(ai.readQuota())
+                    assertTrue(checkNotNull(ai.lastRunBytes()) > 0)
+                    ai.newChat()
+                    assertFalse(ai.hasRunUsage)
+                    assertNull(ai.lastRunBytes())
+                    vm.lock()
+                }
+            }
             assertTrue(fixture.errors.isEmpty())
+        }
+    }
+
+    @Test fun switchingModelsKeepsTheHostScopeButNeverACommandApproval() {
+        val host = loadFixture()
+        ResponsesFixture { n, _ ->
+            if (n == 1 || n == 3) ResponsesFixture.call(
+                n, COMMAND_TOOL, obj("target" to "S1", "command" to "uptime"),
+            ) else ResponsesFixture.message(n, "没有执行命令。")
+        }.use { fixture ->
+            attach(fixture)
+            val original = ai.selectedModel
+            fixture.models = listOf(original, "synthetic-new")
+            main { ai.refresh() }
+            waitFor("two models") { !ai.busy && ai.catalog.size == 2 }
+            askCommand(host)
+            waitFor("first approval") { ai.pending?.kind == ConsentKind.Execute }
+            val first = checkNotNull(ai.pending)
+            val target = ai.chat.targets
+            val next = ai.chat.options.copy(model = "synthetic-new")
+            main {
+                ai.choose(target, next)
+                assertEquals(original, ai.selectedModel)
+                assertSame(first, ai.pending)
+                ai.respond(first, false)
+            }
+            waitFor("first answer") { !ai.streaming }
+            assertEquals(ai.message, 1, ai.chat.turns.size)
+            main {
+                ai.choose(target, next.copy(plan = !next.plan))
+                assertEquals(original, ai.selectedModel)
+                assertFalse(ai.busy)
+                ai.choose(target, next)
+            }
+            waitFor("new selection") { !ai.busy }
+            assertEquals(ai.message, next.model, ai.selectedModel)
+            assertEquals(target, ai.chat.targets)
+            main {
+                ai.draft = "再检查一次运行时间。"
+                ai.send()
+            }
+            waitFor("new approval") { !ai.streaming || ai.pending?.kind == ConsentKind.Execute }
+            val second = checkNotNull(ai.pending) { ai.message }
+            assertNotEquals(first.review.ticket, second.review.ticket)
+            assertNotEquals(first.goal, second.goal)
+            assertEquals(host, second.target)
+            assertEquals(next.model, org.json.JSONObject(fixture.bodies[2]).getString("model"))
+            main {
+                ai.respond(first, true)
+                assertSame(second, ai.pending)
+                assertFalse(ai.deciding)
+                ai.respond(second, false)
+            }
+            waitFor("second answer") { !ai.streaming }
+            assertEquals(2, ai.chat.turns.size)
+            val ids = setOf(first.review.operationId, second.review.operationId)
+            assertEquals(2, ai.records.count { it.operation in ids && it.status == Dispatch.Refused })
+            assertTrue(fixture.errors.isEmpty())
+            main { vm.lock() }
+        }
+    }
+
+    @Test fun modelCheckBlocksSwitchAndLogoutWithoutDroppingTheDraftOrConnection() {
+        loadFixture()
+        ResponsesFixture { n, _ -> ResponsesFixture.message(n, "合成回答") }.use { fixture ->
+            attach(fixture)
+            val original = ai.selectedModel
+            val account = ai.account
+            val destination = ai.destination
+            fixture.models = listOf(original, "synthetic-new")
+            main { ai.refresh() }
+            waitFor("two choices") { !ai.busy && ai.catalog.size == 2 }
+            main { ai.reviewModel(ProbeKind.Text) }
+            waitFor("pending diagnostic") { !ai.busy && ai.checkRequest != null }
+            val check = checkNotNull(ai.checkRequest)
+            fun switch() = ai.choose(ai.chat.targets, ai.chat.options.copy(model = "synthetic-new"))
+            fun assertBlocked() {
+                waitFor("rejected while busy") { !ai.busy }
+                assertEquals(assistantError("SWITCH_BUSY"), ai.message)
+                assertEquals(original, ai.selectedModel)
+                assertEquals(account, ai.account)
+                assertEquals(destination, ai.destination)
+                assertTrue(ai.connected)
+                assertSame(check, ai.checkRequest)
+                assertTrue(fixture.bodies.isEmpty())
+            }
+            main { ai.connect(ServiceReview(fixture.connection.baseUrl(), "", null)) }
+            assertBlocked()
+            main { ai.draft = "合成测试草稿"; switch() }
+            assertBlocked()
+            main { ai.logout() }
+            assertBlocked()
+            assertEquals("合成测试草稿", ai.draft)
+            main { ai.testModel(check, false) }
+            waitFor("cancel probe") { !ai.busy && ai.checkRequest == null }
+            main { switch() }
+            waitFor("select after cancel") { !ai.busy }
+            assertEquals(ai.message, "synthetic-new", ai.selectedModel)
+            main { assertTrue(ai.canSend); ai.send() }
+            waitFor("new model usable") { !ai.streaming }
+            assertEquals(1, ai.chat.turns.size)
+            assertEquals("synthetic-new", org.json.JSONObject(fixture.bodies.single()).getString("model"))
+            assertTrue(fixture.errors.isEmpty())
+            main { vm.lock() }
         }
     }
 

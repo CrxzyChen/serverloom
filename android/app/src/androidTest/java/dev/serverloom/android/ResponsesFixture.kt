@@ -71,14 +71,15 @@ internal class ResponsesFixture(val respond: (Int, JSONObject) -> JSONObject) : 
                         bodies.add(body)
                         val n = bodies.size
                         val request = JSONObject(body)
-                        require(request.getString("model") == "gpt-6.1-terra")
+                        val model = request.getString("model")
+                        require(model in models) { "Request must use an advertised model" }
                         val item = respond(n, request)
                         val id = "resp_$n"
                         val events =
                             mutableListOf(
                                 obj(
                                     "type" to "response.created",
-                                    "response" to obj("id" to id, "model" to "gpt-6.1-terra", "status" to "in_progress"),
+                                    "response" to obj("id" to id, "model" to model, "status" to "in_progress"),
                                 )
                             )
                         if (item.getString("type") == "message") {
@@ -121,7 +122,7 @@ internal class ResponsesFixture(val respond: (Int, JSONObject) -> JSONObject) : 
                                         "id" to id,
                                         "status" to "completed",
                                         "output" to JSONArray().put(item),
-                                        "model" to "gpt-6.1-terra",
+                                        "model" to model,
                                         "usage" to obj("input_tokens" to 30, "output_tokens" to 4, "total_tokens" to 34),
                                     ),
                             )

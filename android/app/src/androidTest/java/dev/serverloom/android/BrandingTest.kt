@@ -33,20 +33,33 @@ class BrandingTest {
 
     @Test
     fun launcherAndNotificationRenderNatively() {
-        val launcher = app.getDrawable(app.applicationInfo.icon) as AdaptiveIconDrawable
-        assertNotNull(launcher.background)
-        assertNotNull(launcher.foreground)
-        if (Build.VERSION.SDK_INT >= 33) assertNotNull(launcher.monochrome)
-
         val image = Bitmap.createBitmap(128, 128, Bitmap.Config.ARGB_8888)
         fun pixels(): List<Int> =
             IntArray(128 * 128).apply { image.getPixels(this, 0, 128, 0, 0, 128, 128) }.toList()
-        launcher.setBounds(0, 0, 128, 128)
-        launcher.draw(Canvas(image))
-        val colors = pixels()
-        assertTrue(colors.contains(Color.rgb(50, 226, 198)))
-        assertTrue(colors.contains(Color.rgb(96, 179, 255)))
-        assertTrue(colors.contains(Color.rgb(11, 19, 33)))
+        for (night in listOf(false, true)) {
+            val config = Configuration(app.resources.configuration).apply {
+                val mode = if (night) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
+                uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or mode
+            }
+            val context = app.createConfigurationContext(config)
+            val launcher = context.getDrawable(app.applicationInfo.icon) as AdaptiveIconDrawable
+            assertNotNull(launcher.background)
+            assertNotNull(launcher.foreground)
+            if (Build.VERSION.SDK_INT >= 33) assertNotNull(launcher.monochrome)
+            image.eraseColor(Color.TRANSPARENT)
+            launcher.setBounds(0, 0, 128, 128)
+            launcher.draw(Canvas(image))
+
+            // The wing and tail now use gradients. Check their positions and hues
+            // inside the safe zone without depending on a device's exact interpolation.
+            val wing = image.getPixel(50, 43)
+            val tail = image.getPixel(59, 78)
+            val glass = image.getPixel(64, 24)
+            assertTrue(Color.green(wing) > Color.red(wing) + 55 && Color.green(wing) > 165)
+            assertTrue(Color.blue(tail) > Color.green(tail) + 25 && Color.blue(tail) > 180)
+            assertEquals(255, Color.alpha(glass))
+            assertTrue(if (night) Color.red(glass) < 80 else Color.red(glass) > 175)
+        }
 
         image.eraseColor(Color.TRANSPARENT)
         val notification = checkNotNull(app.getDrawable(R.drawable.ic_event))

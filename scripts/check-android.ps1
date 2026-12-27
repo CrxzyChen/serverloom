@@ -130,6 +130,16 @@ try {
         if ($entry.FullName.EndsWith('.so')) { Assert-AndroidLibrary $entry }
     }
     $lock = Get-Content -LiteralPath "$PSScriptRoot/../android/cmr.lock.json" -Raw | ConvertFrom-Json -AsHashtable
+    $evidence = @{
+        'assets/cmr/NOTICE.txt' = "OpenAI Codex CLI $($lock.coreVersion) "
+        'assets/generated/licenses.txt' = "Codex Mobile Runtime $($lock.version) · SHA-256 $($lock.sha256)"
+    }
+    foreach ($path in $evidence.Keys) {
+        $reader = [IO.StreamReader]::new($archive.GetEntry($path).Open())
+        try {
+            if (!$reader.ReadToEnd().Contains($evidence[$path])) { throw "Unexpected runtime identity in $path" }
+        } finally { $reader.Dispose() }
+    }
     foreach ($abi in $abis) {
         foreach ($pair in $lock.abis[$abi].GetEnumerator()) {
             $name = "lib/$abi/" + $pair.Key

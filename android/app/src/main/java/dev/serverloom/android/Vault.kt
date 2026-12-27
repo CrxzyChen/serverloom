@@ -128,8 +128,14 @@ internal class Vault(private val context: Context, private val store: String) {
         phrase: String,
         inventory: Inventory,
         keyTarget: Host? = null,
+    ): List<ImportRow> = previewDecoded(Mobilecore.decodeBundle(bytes, phrase), inventory, keyTarget)
+
+    fun previewDecoded(
+        decoded: String,
+        inventory: Inventory,
+        keyTarget: Host?,
     ): List<ImportRow> {
-        val payload = JSONArray(Mobilecore.decodeBundle(bytes, phrase))
+        val payload = JSONArray(decoded)
         val rows = payload.mapObjects { it }
         val selected =
             if (keyTarget == null) rows

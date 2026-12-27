@@ -1,12 +1,14 @@
 # NodeTern 巡燕 · Android 工程
 
-桌面启动名称由系统语言决定。中文显示「巡燕」，其他语言显示「NodeTern」。本地候选构建 116 沿用 `dev.serverloom.android` 及原签名库。修改图标请在仓库根目录执行 `npm run brand:render`，参见[图标规范](../docs/brand.md)。
+桌面启动名称由系统语言决定。中文显示「巡燕」，其他语言显示「NodeTern」。Beta.12 构建 116 沿用 `dev.serverloom.android` 及原签名库。修改图标请在仓库根目录执行 `npm run brand:render`，参见[图标规范](../docs/brand.md)。
 
-[Android Beta.12 本地候选版指南](../docs/android-beta.12.md)说明升级后重新授权、记住登录、按 IP 前缀选主机、分别审批操作与回传，以及核实失联命令的步骤。[P4 接入与验收说明](../docs/android-cmr-p4.md)记录首次切换。[P6 联合验收](../docs/android-cmr-p6.md)记录当时的签名和升级范围。当前版本见 [CMR 0.3 接入与验证](../docs/android-cmr-03.md)。
+[Android Beta.12 预发布版指南](../docs/android-beta.12.md)说明升级后重新授权、记住登录、按 IP 前缀选主机、分别审批操作与回传，以及核实失联命令的步骤。[P4 接入与验收说明](../docs/android-cmr-p4.md)记录首次切换。[P6 联合验收](../docs/android-cmr-p6.md)记录当时的签名和升级范围。当前版本见 [CMR 0.3 接入与验证](../docs/android-cmr-03.md)。
 
 [Beta.11 使用指南](../docs/android-beta.11.md)仍可用于左滑管理主机及补充 SSH 私钥。导入的主机公钥只有与已固定指纹匹配时才能影响协商顺序。主机认证仍要求实际指纹命中已固定列表。
 
 [Android Beta.10 预发布版指南](../docs/android-beta.10.md)介绍浏览器登录、监控中断、后台诊断、维护静默、批量管理、按主机关注、后台服务监控、异常与恢复通知、变化记录、Docker 与 systemd 服务状态、运维总览、处理备注、只读复查、版本检查、安装包核对、手机直连、AI 诊断、定时巡检、文件编辑和桌面告警配对。[路线图](../docs/roadmap.md)列出与 Windows 版的能力对照，[初版方案](../docs/android.md)保留立项记录。
+
+[局域网扫码迁移](../docs/lan-migration.md)支持从桌面一次导入多台服务器或仅给已有连接补充私钥。可从主机列表 **＋ → 扫一扫** 进入。选择 `.servers` 文件导入仍然可用，无需相机权限。
 
 ## 项目布局
 
@@ -54,13 +56,13 @@
 
 需要 64 位 Windows、PowerShell 7.2+、Git、JDK 17、Node.js 22.12+、npm 和支持自动工具链选择的 Go。指定 `JAVA_HOME` 与 `ANDROID_HOME`。使用 Android SDK Platform 37、Build Tools 36.0.0、NDK 29.0.14206865 和 platform-tools。Gradle Wrapper 固定 9.4.1，构建脚本选择 Go 1.26.8 和模块锁定的 gomobile。首次构建需访问相应公共依赖仓库。
 
-准备 CMR `0.3.0` 发布目录，确认包含 `runtime-release.aar`。把 `CMR_SDK_DIR` 指向该目录，或在构建命令中传入 `-CmrSdkDir`。脚本与 Gradle 都会校验 `android/cmr.lock.json` 中的 SHA-256。构建读取二进制发行物，无需检出其他应用，也不会自行下载或修改模型引擎。
+准备 CMR `0.3.2` 发布目录，确认包含 `runtime-release.aar`。把 `CMR_SDK_DIR` 指向该目录，或在构建命令中传入 `-CmrSdkDir`。脚本与 Gradle 都会校验 `android/cmr.lock.json` 中的 SHA-256。构建读取二进制发行物，无需检出其他应用，也不会自行下载或修改模型引擎。
 
 在新的 Git 检出目录根部准备锁定的 npm 依赖。下面的示例在 Windows 的 PowerShell 7 中执行，使用一个尚不存在、位于仓库外的 ASCII 工作目录。
 
 ```powershell
 npm ci --ignore-scripts
-$env:CMR_SDK_DIR = 'F:\SDK\cmr\0.3.0'  # 改为实际的 CMR 发布目录
+$env:CMR_SDK_DIR = 'F:\SDK\cmr\0.3.2'  # 改为实际的 CMR 发布目录
 $work = node scripts/build-space.mjs plan android
 & ./scripts/build-android.ps1 -WorkDir $work
 ```
@@ -170,6 +172,7 @@ $runner = 'dev.serverloom.android.debug.test/androidx.test.runner.AndroidJUnitRu
 & $adb -s $serial shell dumpsys connectivity | Select-String "Active default network"
 # 等到默认网络变成 none 后继续
 & $adb -s $serial shell am instrument -w -e class 'dev.serverloom.android.PatrolWorkflowTest#resumeHistoryFromPreviousProcess' -e loomHistory yes $runner
+& $adb -s $serial shell am instrument -w -e class dev.serverloom.android.UsagePanelTest -e loomFixture yes $runner
 & $adb -s $serial shell am instrument -w -e class dev.serverloom.android.AssistantWorkflowTest -e loomFixture yes -e loomScreen yes $runner
 $drop = 'dev.serverloom.android.AssistantWorkflowTest#disconnectAfterExecutionFencesRetriesUntilManualInspection'
 foreach ($phase in 'save','read') {
@@ -177,6 +180,8 @@ foreach ($phase in 'save','read') {
     & $adb -s $serial shell am instrument -w -e class $drop -e loomFixture yes -e interruptionPhase $phase $runner
 }
 ```
+
+`UsagePanelTest` 只注入本地配额样本，覆盖按需查询、刷新和关闭后丢弃迟到结果。`AssistantWorkflowTest` 用实际运行时核对同账号切换后的模型与历史、上一轮存储占用、拒绝切换后保留原会话、回执核对和审批防重。跨版覆盖时，使用同一份合成主机包、同一调试签名与同一模拟服务。在旧版执行 `save`，用 `install -t -r` 覆盖应用和测试 APK，再执行对应的 `read`。每组分阶段用例先完成读取再开始下一组。身份用例要求没有待核实命令。
 
 继续保持断网。身份测试拦截浏览器意图，只向本机运行时输入随机无效测试值，不提交推理目标。先验证浏览器只打开一次、锁屏取消和仅本次登录，再在两个进程之间验证主动保存和退出。
 

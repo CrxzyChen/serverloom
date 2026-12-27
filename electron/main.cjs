@@ -31,6 +31,8 @@ let recoveryMode = false, leavingForRecovery = false
 let updates, scheduler, tray, quitting = false, quitReady = false
 let fileEditorDirty = false, fileJobs, inspections, inspectionWatch, serviceStatus, serviceWatch
 const { Migration } = require('./migration.cjs')
+const { LanMigration, lanInterfaces } = require('./lan-migration.cjs')
+let lanMigration
 let window, runtime, store, workbench, migration, attachments, copilot, migrationBusy = false, active = null, sending = false
 const threads = new Map()
 const connectionChecks = new Set()
@@ -108,7 +110,7 @@ if (primaryInstance) app.whenReady().then(async () => {
       window.webContents.on('will-navigate',e=>e.preventDefault())
       return window
     },
-    blocked: () => quitting || fileEditorDirty || fileJobs?.busy || migrationBusy || updateOperations.size > 1 ||
+    blocked: () => quitting || fileEditorDirty || fileJobs?.busy || migrationBusy || lanMigration?.active || updateOperations.size > 1 ||
       scheduler?.current || scheduler?.draining || scheduler?.ticking || active || sending || updates?.blockNew ||
       ['saving','checking','picking','verifying','downloading','canceling','confirming','installing','waiting','resuming'].includes(updates?.state.phase),
     prepareRestart: async () => {
@@ -142,6 +144,9 @@ if (primaryInstance) app.whenReady().then(async () => {
   copilot = new Copilot(runtime, store, attachments)
   require('./key-permissions.cjs').setManagedKeyDirectory(join(app.getPath('userData'), 'imported-credentials'))
   migration = new Migration(store, join(app.getPath('userData'), 'imported-credentials'))
+  lanMigration = new LanMigration(migration)
+  powerMonitor.on('lock-screen', () => lanMigration.stop())
+  powerMonitor.on('suspend', () => lanMigration.stop())
   async function migrationJob(fn) { if (migrationBusy) throw new Error('请等待当前迁移操作完成'); migrationBusy = true; try { return await fn() } finally { migrationBusy = false } }
   workbench = new Workbench(store, event => window?.webContents.send('runtime:event', event))
   const hostTrust=new (require('./host-trust.cjs').HostTrust)(workbench,join(app.getPath('userData'),'trusted-hosts'))
@@ -369,6 +374,12 @@ if (primaryInstance) app.whenReady().then(async () => {
   handle('group:remove', id => store.removeGroup(id))
   handle('group:reorder', value => store.reorderGroup(value.id, value.direction))
   handle('server:moveGroup', value => store.upsertServer({ id: value.id, groupId: value.groupId }))
+  handle('migration:lan-interfaces', () => lanInterfaces().map(({ name, address }) => ({ name, address })))
+  handle('migration:lan-start', value => migrationJob(() => lanMigration.start(value)))
+  handle('migration:lan-approve', ({ id, code }) => migrationJob(() => lanMigration.approve(id, code)))
+  // Poll and cancel must remain available even when an update is waiting for the transfer.
+  handle('lan:status', id => lanMigration.status(id))
+  handle('lan:cancel', id => lanMigration.cancel(id))
   handle('migration:select', async path => {
     if (path !== undefined && (typeof path !== 'string' || !path.toLowerCase().endsWith('.servers'))) throw new Error('请选择 .servers 连接包')
     if (!path) { const result = await dialog.showOpenDialog(window, { title: '导入设备连接包', filters: [{ name: 'NodeTern 加密连接包', extensions: ['servers'] }], properties: ['openFile'] }); if (result.canceled) return null; path = result.filePaths[0] }
@@ -540,7 +551,7 @@ if (primaryInstance) app.whenReady().then(async () => {
     },
     fetch: (...args) => require('electron').net.fetch(...args),
     emit: params => window?.webContents.send('runtime:event', { method: 'updates/changed', params }),
-    activity: () => ({ tasks: Number(!!scheduler.current || scheduler.draining || scheduler.ticking || !!active || sending), operations: updateOperations.size + connectionChecks.size + Number(migrationBusy), sessions: workbench.sessions.size, fileEditorDirty }),
+    activity: () => ({ tasks: Number(!!scheduler.current || scheduler.draining || scheduler.ticking || !!active || sending), operations: updateOperations.size + connectionChecks.size + Number(migrationBusy || lanMigration.active), sessions: workbench.sessions.size, fileEditorDirty }),
     suspend: () => { serviceStatus.cancel(); inspectionWatch.suspend('update'); serviceWatch.suspend('update'); inspections.cancel(undefined, '等待更新，巡检已停止'); return scheduler.suspendForUpdate() },
     resume: () => { inspectionWatch.resume('update'); serviceWatch.resume('update'); return scheduler.resumeAfterUpdate() },
     confirm: async status => {
@@ -644,6 +655,9 @@ if (primaryInstance) app.whenReady().then(async () => {
     window.setMenuBarVisibility(false)
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
     window.webContents.on('will-navigate', event => event.preventDefault())
+    window.webContents.on('did-navigate', () => lanMigration.stop())
+    window.webContents.on('render-process-gone', () => lanMigration.stop())
+    for (const event of ['hide', 'closed', 'minimize']) window.on(event, () => lanMigration.stop())
     window.webContents.on('will-prevent-unload', event => {
       // Electron continues unloading when this event's default is prevented.
       if (quitting || (finishFileJobs('重新加载') && (!fileEditorDirty || confirmDiscardEdits('重新加载')))) event.preventDefault()
@@ -668,6 +682,7 @@ if (primaryInstance) app.whenReady().then(async () => {
   app.on('activate', () => { if (!window) createWindow() })
 })
 app.on('before-quit', event => {
+  lanMigration?.stop()
   if(recoveryMode || quitReady)return
   event.preventDefault(); if(quitting)return
   if (!finishFileJobs('退出')) return

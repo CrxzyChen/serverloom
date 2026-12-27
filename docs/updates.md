@@ -22,7 +22,7 @@ Installed builds respect the updater's system and rollout eligibility decision a
 
 The client hashes the downloaded installer and checks its size, then repeats those checks after the queue and backup are prepared. A changed or missing file stops the handoff, releases the scheduler and requires a new check. The next check creates a fresh updater instance so a cached file is revalidated. A new unsaved edit during final preparation also stops the handoff. The caller must confirm again after saving. File integrity and Windows publisher identity are separate checks.
 
-Android uses the same public release index only on request. The APK filename supplies the Android version independently of the desktop tag. See the [Android guide](android-beta.11.md#安装与核对) for channel selection, local file review and manual installation.
+Android uses the same public release index only on request. The APK filename supplies the Android version independently of the desktop tag. See the [Android guide](android-beta.12.md#选择安装包) for channel selection, local file review and manual installation.
 
 ## Task coordination
 
@@ -52,7 +52,7 @@ The Windows release workflow builds on a version tag matching `package.json`, th
 
 ### Windows code signing
 
-Windows Beta.1 through Beta.9 are unsigned. The project is considering free signing options only. Prerelease builds can continue with an explicit warning and file checksums. Checksums establish file integrity relative to the supplied digest. They cannot identify the publisher. The existing stable release check still requires valid, matching Authenticode signatures on the application and installer.
+Windows Beta.12 and the earlier public Windows Betas are unsigned. The project is considering free signing options only. Prerelease builds can continue with an explicit warning and file checksums. Checksums establish file integrity relative to the supplied digest. They cannot identify the publisher. The existing stable release check still requires valid, matching Authenticode signatures on the application and installer.
 
 [SignPath Foundation](https://signpath.org/terms) offers free signing for eligible open-source projects under the foundation's publisher name. Its [application](https://signpath.org/apply) asks for evidence of adoption and a verifiable build process. If pursuing this option, document the review and approval roles and privacy policy, and keep upstream executables outside the project signing scope. No integration is active. [Microsoft Store signing](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/code-signing-options) covers MSIX distribution through the Store. It does not sign the NSIS installer distributed on GitHub.
 
@@ -60,7 +60,7 @@ For trusted version tags the build step reads optional repository secrets `WINDO
 
 ### Portable migration
 
-The portable migration test runs the previous executable and the candidate sequentially in a fresh synthetic profile. It checks the server identity, connection version, paused schedule, saved update channel, disabled automatic checks and both 880 px and 1360 px layouts. Beta.9 covers upgrades from Beta.1 through Beta.8. The test never invokes an installed user's application or publishes an update.
+The portable migration test runs the previous executable and the candidate sequentially in a fresh synthetic profile. It checks the server identity, connection version, paused schedule, saved update channel, disabled automatic checks and both 880 px and 1360 px layouts. Beta.12 adds an upgrade check from Windows Beta.9. Earlier checks covered Beta.1 through Beta.8. The test never invokes an installed user's application or publishes an update.
 
 Beta.4 also handles an application-managed key that already belongs to the current user on a volume granting Modify access. Windows distinguishes [changing permissions and assigning an owner](https://learn.microsoft.com/en-us/windows/win32/secauthz/standard-access-rights). The app requests an owner change only if needed. After writing permissions, it reads them back and verifies the owner and a protected list granting full control exclusively to that user. A failed check stops the connection attempt. External key files remain untouched.
 

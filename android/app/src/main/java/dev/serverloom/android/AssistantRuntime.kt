@@ -35,6 +35,7 @@ internal data class AssistantIdentity(
     val destination: String?,
     val saved: List<SavedService>,
 ) {
+    val supportsQuota get() = type == Account.Type.CHATGPT && destination == null && actor != null
     val label get() = when (type) {
         Account.Type.CHATGPT -> "ChatGPT"
         Account.Type.API_KEY -> "OpenAI API Key"
@@ -58,11 +59,16 @@ internal fun assistantError(code: String) = when (code) {
     "RATE_LIMIT" -> "当前账号受到用量限制，请稍后重试。"
     "MODEL_CONTEXT", "LIMIT", "CALL_LIMIT" -> "本轮达到使用上限，请缩小范围后再试。"
     "NETWORK_INTERRUPTED" -> "网络中断，当前目标已暂停。"
-    "RECEIPT_REQUIRED" -> "远端结果尚未核实，请打开操作记录。"
+    "RECEIPT_REQUIRED" -> "远端结果尚未核实，请先在「操作记录」核对回执。"
+    "SWITCH_BUSY" -> "请先结束诊断、审批或模型检查，再切换模型或账号。"
     "SCOPE_CHANGED" -> "连接或授权已变化，请重新选择主机。"
     "ENGINE_NOT_EXTRACTED", "ENGINE_ENDED", "ENGINE_IO" -> "移动运行时不可用。请重新连接或核对安装包。"
     else -> "本轮未完成，请核对账号、所选模型和网络。"
 }
+
+// CMR rejects these operations before changing the active connection.
+internal fun Exception.switchBlocked() =
+    this is CmrException && (code == "SWITCH_BUSY" || code == "RECEIPT_REQUIRED")
 
 internal fun Exception.assistantMessage() =
     if (this is CmrException) assistantError(code) else present()
@@ -109,8 +115,10 @@ internal class AssistantRuntime(app: Context) {
     ): AssistantIdentity = queue.async {
         if (service != null) {
             check(visible() && connection === service.endpoint)
-            check(engine?.status()?.active.isNullOrEmpty())
-            closeCurrent()
+            // The SDK checks live approvals, pending diagnostics and durable receipts together.
+            // close() is for app shutdown/lock and would bypass that check here.
+            connections.disconnect()
+            clearHandles()
         }
         if (engine == null) {
             val saved = service?.saved
@@ -143,6 +151,46 @@ internal class AssistantRuntime(app: Context) {
         }
     }
     suspend fun select(model: String) = session { identity(connections.choose(model)) }
+
+    // Do not serialize a network read ahead of foreground revocation or logout.
+    suspend fun quota(owner: String): PlanQuota? = withContext(Dispatchers.IO) {
+        val active = engine ?: return@withContext null
+        fun current(): Boolean {
+            val state = connections.state()
+            return engine === active && state.type == Account.Type.CHATGPT &&
+                state.principal == owner && !state.signingIn
+        }
+        if (!current()) return@withContext null
+        val sample = connections.readQuota()
+        if (!current()) return@withContext null
+        fun Account.Quota.Window.window() =
+            QuotaWindow(remainingPercent, durationMinutes, resetsAtMillis)
+        when (sample.status) {
+            Account.Quota.Status.AVAILABLE -> PlanQuota(
+                sample.primary?.window(), sample.secondary?.window(), sample.ordinaryUsageAllowed,
+            )
+            Account.Quota.Status.NOT_REPORTED -> PlanQuota(allowed = sample.ordinaryUsageAllowed)
+            Account.Quota.Status.NOT_APPLICABLE -> null
+            else -> PlanQuota(unavailable = true)
+        }
+    }
+
+    // No SSH host, tools, history, credentials or executable grant in the metadata workspace.
+    suspend fun recordBytes(id: String, owner: String, resource: String, authorized: () -> Boolean) = session { cmr ->
+        check(connections.state().principal == owner && authorized())
+        val scope = Workspace.Scope(owner, resource, "usage", newId())
+        val host = object : Workspace.Host {
+            override fun current() = scope.takeIf { engine === cmr && authorized() }
+            override fun authorize(call: Workspace.Call, step: Workspace.Step, localResult: String) =
+                Workspace.Permission.DENY
+            override fun perform(call: Workspace.Call) = Workspace.Receipt.rejected()
+        }
+        val space = Workspace(host, "Local storage usage only", Workspace.Policy.FOREGROUND,
+            Workspace.Limit.standard(), emptySet())
+        // The SDK also lists other goals in this resource. Return only the requested byte count.
+        cmr.runData().inspect(space, listOf(id)).entries.single { it.id == id }.bytes
+    }
+
     suspend fun rememberService() = session {
         check(destination != null)
         connections.remember()
@@ -170,6 +218,10 @@ internal class AssistantRuntime(app: Context) {
         val state = connections.state()
         check(state.ready)
         ModelCheck(kind, it.prepareDiagnostic(state.model, kind.kind))
+    }
+
+    fun dismissCheck(item: ModelCheck) {
+        queue.launch { engine?.cancelDiagnostic(item.request) }
     }
 
     suspend fun probe(check: ModelCheck, approved: Boolean): String {
@@ -200,15 +252,21 @@ internal class AssistantRuntime(app: Context) {
     suspend fun logout() = session {
         try {
             connections.logout()
-        } finally {
-            closeCurrent()
+        } catch (failure: Exception) {
+            if (!failure.switchBlocked()) closeCurrent()
+            throw failure
         }
+        clearHandles()
     }
 
-    private fun closeCurrent() {
+    private fun clearHandles() {
         engine = null
         destination = null
         browser = null
+    }
+
+    private fun closeCurrent() {
+        clearHandles()
         connections.close()
     }
 
@@ -229,10 +287,7 @@ internal class AssistantRuntime(app: Context) {
             check(state.principal == space.scope.account)
             check(state.ready && state.model == model) { "请刷新模型目录并重新选择模型" }
             val id = if (previous == null) cmr.createGoal(space, model, text)
-            else {
-                check(cmr.snapshot(previous).model == model) { "请新建对话后更换模型" }
-                cmr.createFollowUp(previous, space, text, false)
-            }
+            else cmr.createFollowUp(previous, space, text, false, model)
             try {
                 register(id)
                 cmr.start(id, space)

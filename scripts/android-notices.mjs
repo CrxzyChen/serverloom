@@ -32,6 +32,7 @@ const lines = [
   'AndroidX and Compose © The Android Open Source Project',
   'Kotlin and Kotlinx © JetBrains and contributors',
   'UnifiedPush Android Connector © UnifiedPush contributors',
+  'ZXing Core © ZXing authors · Apache License 2.0 · https://github.com/zxing/zxing',
   'Gson, Guava, Tink and Error Prone © Google and contributors',
   'JSR 305 © University of Maryland. JSpecify © JSpecify contributors.',
   await read(join(repo, 'node_modules/playwright/LICENSE')),

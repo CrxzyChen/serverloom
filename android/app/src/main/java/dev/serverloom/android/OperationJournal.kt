@@ -112,9 +112,10 @@ internal fun List<OperationNote>.record(next: OperationNote): List<OperationNote
                 prior.status in setOf(Dispatch.Read, Dispatch.Completed, Dispatch.Nonzero))
     }
     val all = listOf(next) + filterNot { it.operation == next.operation }
-    // Outstanding operations must never age out of the duplicate guard.
+    // Keep the only evidence for both an unknown result and a known result that CMR may
+    // still require before switching. Only settled entries count towards the history limit.
     var done = 0
-    return all.filter { it.uncertain || ++done <= 200 }
+    return all.filter { it.uncertain || it.needsInspection || ++done <= 200 }
 }
 
 /** One serialized read-modify-write for every local decision, across all screens and accounts. */

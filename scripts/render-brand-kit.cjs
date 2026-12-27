@@ -15,7 +15,7 @@ const wrap = (w, h, contents) => `<svg xmlns="http://www.w3.org/2000/svg" width=
 </svg>
 `
 
-function layout(icon, word, tile) {
+function layout(icon, word, tile, android) {
   const dark = icon.background
   const white = '#F4F8FF'
   const bare = inner(mark(icon))
@@ -32,10 +32,14 @@ function layout(icon, word, tile) {
   }
   const round = (background, symbol) => `<circle cx="64" cy="64" r="64" fill="${background}"/>
   <g transform="translate(64 64) scale(.93) translate(-64 -64)">${symbol}</g>`
-  const launcher = round(dark, bare)
-  const themed = round('#BBF5E9', mono('#0C544F'))
+  const launcher = `<clipPath id="launcher"><circle cx="64" cy="64" r="64"/></clipPath>
+  <g clip-path="url(#launcher)">
+    <image href="${android.glass}" x="-32" y="-32" width="192" height="192"/>
+    <image href="${android.tern}" x="6.4" y="6.4" width="115.2" height="115.2"/>
+  </g>`
+  const themed = round('#BBF5E9', mono('#0C544F').replace(icon.wing.d, icon.silhouette))
   const samples = [
-    [inner(tile), 'Windows'],
+    [`<g transform="scale(.25)">${inner(tile)}</g>`, 'Windows'],
     [launcher, 'Android'],
     [themed, '主题图标'],
     [mono(dark), '单色标志']
@@ -98,7 +102,17 @@ app.on('window-all-closed', () => {})
 app.whenReady().then(async () => {
   const tile = await readFile(resolve(master), 'utf8')
   const word = await readFile(resolve('docs/images/nodetern-wordmark.svg'), 'utf8')
-  const files = layout(artwork(tile), word, tile)
+  const layers = new Map()
+  const android = {}
+  for (const density of ['drawable-xxxhdpi', 'drawable-night-xxxhdpi']) {
+    for (const name of ['glass', 'tern']) {
+      const file = `android/app/src/main/res/${density}/veil_${name}.png`
+      const data = await readFile(resolve(file))
+      layers.set(file, data)
+      if (density === 'drawable-xxxhdpi') android[name] = 'data:image/png;base64,' + data.toString('base64')
+    }
+  }
+  const files = layout(artwork(tile), word, tile, android)
   await mkdir(output, { recursive: true })
   for (const [name, [svg, w, h]] of files) {
     const base = join(output, name)
@@ -106,7 +120,7 @@ app.whenReady().then(async () => {
     await writeFile(base + '.png', await rasterize(svg, w, h))
   }
   await copyFile(resolve('resources/branding/servers.ico'), join(output, 'NodeTern.ico'))
-  for (const [file, xml] of brandingFiles(tile)) {
+  for (const [file, xml] of [...brandingFiles(tile), ...layers]) {
     if (!file.startsWith('android/')) continue
     const destination = join(output, 'Android', file.split('/res/')[1])
     await mkdir(resolve(destination, '..'), { recursive: true })

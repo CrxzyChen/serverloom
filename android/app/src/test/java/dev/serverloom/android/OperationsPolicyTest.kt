@@ -101,6 +101,9 @@ class OperationsPolicyTest {
         val checked = pending.copy(status = Dispatch.Checked, checkedAt = 100)
         ledger = ledger.record(checked)
         assertFalse(ledger.any { it.uncertain })
+        repeat(205) { ledger = ledger.record(note(Dispatch.Refused)) }
+        assertTrue(checked.needsInspection && checked in ledger)
+        assertEquals(201, ledger.size)
         assertThrows(IllegalStateException::class.java) { ledger.record(pending) }
         ledger.record(second)
     }

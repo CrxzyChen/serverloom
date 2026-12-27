@@ -428,6 +428,10 @@ internal fun RemoveHostDialog(vm: LoomModel, host: Host, dismiss: () -> Unit) {
 @Composable
 internal fun ImportScreen(vm: LoomModel) {
     val keyTarget = vm.target
+    if (vm.scanning) {
+        LanScanScreen(vm)
+        return
+    }
     var phrase by remember { mutableStateOf("") }
     var trust by remember(vm.preview) { mutableStateOf(false) }
     var selected by
@@ -447,7 +451,8 @@ internal fun ImportScreen(vm: LoomModel) {
                 vm.incoming = uri
             }
         }
-    Top(if (keyTarget == null) "导入桌面连接" else "补充 SSH 私钥", "仅支持 .servers 加密包", vm::back)
+    Top(if (keyTarget == null) "导入桌面连接" else "补充 SSH 私钥",
+        if (vm.preview.isEmpty()) "局域网扫码或 .servers 文件" else "核对连接与指纹", vm::back)
     if (vm.previewBusy) LinearProgressIndicator(Modifier.fillMaxWidth())
     if (vm.preview.isEmpty()) {
         Column(
@@ -462,9 +467,16 @@ internal fun ImportScreen(vm: LoomModel) {
                     Note("只匹配这台主机的地址、端口和 SSH 用户名。保留手机上的名称、分组、备注和已核验的指纹。")
                 }
                 Section("在桌面版选择「迁移到我的设备」")
-                Note("要在自己的手机使用电脑上的私钥文件，导出时需勾选「包含私钥」。Windows SSH Agent 中的密钥无法导出。")
-                Note("请使用独立渠道传递口令。导入不包含定时任务、登录账户或巡检计划。")
+                Note("要沿用电脑的私钥文件，请在生成二维码或导出文件前勾选「包含私钥」。Windows SSH Agent 中的密钥无法导出。")
+                Note("导入不包含定时任务、登录账户或巡检计划。")
             }
+            veil.ui.VeilButton(
+                if (keyTarget == null) "扫一扫" else "扫码补充私钥",
+                { vm.scanMigration(keyTarget) },
+                Modifier.fillMaxWidth(),
+                enabled = !vm.previewBusy,
+            )
+            Note("也可导入加密连接包。请通过独立渠道传递口令。")
             OutlinedButton(
                 { picker.launch(arrayOf("*/*")) },
                 Modifier.fillMaxWidth(),

@@ -3,6 +3,7 @@ package dev.serverloom.android
 import android.content.Context
 import androidx.compose.runtime.*
 import androidx.core.content.edit
+import dev.cmr.sdk.CmrException
 import dev.cmr.sdk.Connection
 import dev.cmr.sdk.Goal
 import kotlinx.coroutines.*
@@ -23,7 +24,9 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
     private var previewJob: Job? = null
     private var running: Job? = null
     private var decision: Job? = null
-    private var previous: String? = null
+    private var previous by mutableStateOf<String?>(null)
+    var usageVersion by mutableIntStateOf(0)
+        private set
     private var activeId: String? = null
     private var grant: DiagnosticGrant? = null
     private var workspace: OperationsWorkspace? = null
@@ -49,6 +52,8 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         private set
     var account by mutableStateOf<String?>(null)
         private set
+    var chatGptUsage by mutableStateOf(false)
+        private set
     var rememberLogin by mutableStateOf(prefs.getBoolean("remember", false))
         private set
     var loginRecovery by mutableStateOf(false)
@@ -73,6 +78,8 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
     var hasInspectionDraft by mutableStateOf(false)
         private set
     var message by mutableStateOf("")
+    var receiptRequired by mutableStateOf(false)
+        private set
     var checkRequest by mutableStateOf<ModelCheck?>(null)
         private set
     var progress by mutableStateOf("")
@@ -95,13 +102,17 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         busy = true
         phase = label
         message = ""
+        receiptRequired = false
         operation = scope.launch {
             try {
                 block()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                if (generation == ticket) message = e.assistantMessage()
+                if (generation == ticket) {
+                    receiptRequired = e is CmrException && e.code == "RECEIPT_REQUIRED"
+                    message = e.assistantMessage()
+                }
             } finally {
                 if (generation == ticket) {
                     phase = ""
@@ -119,8 +130,10 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
     }
 
     private fun identity(info: AssistantIdentity) {
+        usageVersion++
         if (actor != null && info.actor != actor) clearChat()
         account = info.label
+        chatGptUsage = info.supportsQuota
         actor = info.actor
         connected = true
         catalog = info.models
@@ -144,23 +157,48 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
             return
         }
         action("读取自建服务模型目录") {
-            val unsent = draft
-            clearChat()
-            draft = unsent
-            try {
-                val info = runtime.open(service.endpoint, ::visible, service)
-                identity(info)
+            val info = try {
+                runtime.open(service.endpoint, ::visible, service)
             } catch (failure: Exception) {
-                disconnect()
+                if (failure !is CancellationException && !failure.switchBlocked()) {
+                    val unsent = draft
+                    clearChat()
+                    draft = unsent
+                    disconnect()
+                }
                 throw failure
             }
+            val unsent = draft
+            clearChat()
+            identity(info)
+            draft = unsent
         }
+    }
+
+    val hasRunUsage get() = previous != null && !streaming && !needsReset
+
+    suspend fun readQuota(): PlanQuota? {
+        val owner = actor ?: return null
+        val version = usageVersion
+        if (!visible() || !chatGptUsage || busy || streaming) return null
+        val sample = runtime.quota(owner)
+        return sample.takeIf { visible() && chatGptUsage && version == usageVersion && actor == owner }
+    }
+
+    suspend fun lastRunBytes(): Long? {
+        val id = previous ?: return null
+        val access = grant ?: return null
+        if (!visible() || !hasRunUsage || busy || access.current() == null) return null
+        val bytes = runtime.recordBytes(id, access.scope.account, access.scope.resource) {
+            access.current() != null
+        }
+        return bytes.takeIf { visible() && previous == id && access.current() != null }
     }
 
     fun reviewModel(kind: ProbeKind) = action("准备能力检查") {
         if (visible() && selectedModel.isNotEmpty()) {
             val review = runtime.review(kind)
-            if (visible()) checkRequest = review
+            if (visible()) checkRequest = review else runtime.dismissCheck(review)
         }
     }
 
@@ -219,6 +257,8 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
     }
 
     private fun disconnect() {
+        usageVersion++
+        receiptRequired = false
         loginWait?.cancel()
         loginWait = null
         login = null
@@ -226,6 +266,7 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         connected = false
         actor = null
         account = null
+        chatGptUsage = false
         catalog = emptyList()
         destination = null
         services = emptyList()
@@ -332,11 +373,16 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         val ticket = generation
         try {
             runtime.logout()
-        } finally {
-            if (generation == ticket) {
+        } catch (failure: Exception) {
+            if (generation == ticket && !failure.switchBlocked()) {
                 clearChat()
                 disconnect()
             }
+            throw failure
+        }
+        if (generation == ticket) {
+            clearChat()
+            disconnect()
         }
     }
 
@@ -392,7 +438,11 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
     }
 
     fun choose(target: DiagnosticTargets, options: AssistantOptions) {
-        if (busy || streaming || (chat.turns.isNotEmpty() && target != chat.targets)) return
+        if (busy || streaming) return
+        if (chat.turns.isNotEmpty() && (target != chat.targets || options.plan != chat.options.plan)) {
+            message = "主机、权限或规划模式发生变化，请新建对话。"
+            return
+        }
         if (hasInspectionDraft && target.targets != chat.targets.targets) {
             message = "巡检草稿中的 S1 已绑定主机，请新建对话后更换"
             return
@@ -405,17 +455,24 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
             message = "模型不可用，请重新选择"
             return
         }
-        if (chat.options != options || target != chat.targets) releaseConversation()
-        if (selectedModel != options.model) {
-            action("确认本次模型") {
-                identity(runtime.select(options.model))
-                chat = chat.copy(targets = target, options = options)
-                initialized = true
-            }
-        } else {
+        fun applySelection() {
+            // A model-only change preserves the live parent and its exact grant. A new turn
+            // still creates a fresh tool host and cannot reuse an approval from a previous one.
+            if (target != chat.targets || options.plan != chat.options.plan) releaseConversation()
             chat = chat.copy(targets = target, options = options)
             initialized = true
             message = ""
+        }
+        if (selectedModel == options.model) return applySelection()
+        val owner = actor
+        action("确认本次模型") {
+            val info = runtime.select(options.model)
+            identity(info)
+            if (info.actor != null && owner == info.actor && info.selected == options.model) {
+                applySelection()
+            } else {
+                message = "账号或模型已变化，请重新选择。"
+            }
         }
     }
 
@@ -531,6 +588,24 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         } catch (_: Exception) {
             // CMR may already have the receipt. Never remove a runtime guard on failure.
             false
+        }
+    }
+
+    // The SDK can block selection before the first send after process death. Let the same
+    // principal replay only a durable local fact, even when no model is currently selected.
+    fun canReconcile(note: OperationNote): Boolean =
+        note.needsInspection && actor?.let { stableDigest(it) } == note.actor
+
+    fun reconcileSaved(note: OperationNote) {
+        if (!visible() || note !in records || !canReconcile(note)) return
+        val ticket = generation
+        action("核对本机回执") {
+            val synced = reconcile(note) {
+                visible() && ticket == generation && note in records && canReconcile(note)
+            }
+            loadRecords()
+            message = if (synced) "已核对本机回执，没有重新执行命令。"
+                else "暂时无法核对回执。请确认使用原账号，稍后重试。"
         }
     }
 
@@ -743,6 +818,8 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
     }
 
     fun leave() {
+        usageVersion++
+        checkRequest?.let(runtime::dismissCheck)
         checkRequest = null
         stop(true)
         releaseConversation()
@@ -773,6 +850,7 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         chat = Discussion()
         initialized = false
         account = null
+        chatGptUsage = false
         actor = null
         connected = false
         catalog = emptyList()

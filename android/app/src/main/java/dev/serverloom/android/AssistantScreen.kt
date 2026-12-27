@@ -103,9 +103,12 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
     val showEditor = ai.connected && ai.account != null
     val isolated = chat.targets.access == Access.Isolated
     val outstanding = ai.records.count { it.uncertain }
-    if (outstanding > 0 && idle) {
+    if (idle && (outstanding > 0 || (ai.receiptRequired && ai.records.any(ai::canReconcile)))) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Note("仍有 ${outstanding} 条命令待核实，已暂停相关主机的命令执行。", Warning, Modifier.weight(1f))
+            val notice = if (outstanding > 0)
+                "仍有 ${outstanding} 条命令待核实，已暂停相关主机的命令执行。"
+            else "有本机回执待核对，核对时不会重新执行命令。"
+            Note(notice, Warning, Modifier.weight(1f))
             TextButton({ showAudit = true; history = true }) { Text("核对记录") }
         }
     }
@@ -426,6 +429,11 @@ private fun AccountPanel(vm: LoomModel) {
                         enabled = !ai.busy && ai.selectedModel.isNotEmpty()) { Text("保存地址和当前模型") }
                 }
                 if (ai.tokens > 0) Note("本轮用量  ${ai.tokens} tokens", Accent)
+                if (!ai.busy && !ai.streaming && (ai.chatGptUsage || ai.hasRunUsage)) {
+                    key(ai.usageVersion) {
+                        AssistantUsage(ai.chatGptUsage, ai.hasRunUsage, ai::readQuota, ai::lastRunBytes)
+                    }
+                }
                 val usagePage = when (current) {
                     "ChatGPT" -> "https://chatgpt.com/codex/settings/usage"
                     "OpenAI API Key" -> "https://platform.openai.com/usage"

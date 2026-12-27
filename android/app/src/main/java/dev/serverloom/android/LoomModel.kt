@@ -88,6 +88,12 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
     var previewBusy by mutableStateOf(false)
         private set
 
+    var scanning by mutableStateOf(false)
+        private set
+    var pairingCode by mutableStateOf("")
+        private set
+    private var lanReceiver: mobilecore.LanReceiver? = null
+
     var previewAt = 0L
         private set
 
@@ -209,6 +215,7 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
     }
 
     fun pause() {
+        if (lanReceiver != null) clearImport()
         services.close()
         services.follows.pause()
         isForeground = false
@@ -399,7 +406,12 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
 
     fun clearImport() {
         review?.cancel()
+        review = null
         expire?.cancel()
+        lanReceiver?.close()
+        lanReceiver = null
+        pairingCode = ""
+        scanning = false
         previewBusy = false
         preview = emptyList()
         incoming = null
@@ -408,21 +420,48 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
 
     fun reviewImport(phrase: String) {
         val uri = incoming ?: return
-        if (previewBusy) return
+        if (previewBusy || scanning) return
+        reviewBundle { snapshot, keyTarget ->
+            withContext(Dispatchers.IO) {
+                val bytes = app.readBounded(uri, 12 * 1024 * 1024)
+                try {
+                    vault.preview(bytes, phrase, snapshot, keyTarget)
+                } finally {
+                    bytes.fill(0)
+                }
+            }
+        }
+    }
+
+    fun scanMigration(host: Host? = null) {
+        if (locked || !ready || writing || previewBusy) return
+        clearImport()
+        navigate(Page.Import, host)
+        scanning = true
+    }
+
+    fun receiveMigration(value: String) {
+        if (!scanning || page != Page.Import || locked || !isForeground || previewBusy) return
+        val receiver = Mobilecore.newLanReceiver()
+        lanReceiver = receiver
+        reviewBundle { snapshot, keyTarget ->
+            pairingCode = withContext(Dispatchers.IO) { receiver.connect(value) }
+            withContext(Dispatchers.IO) {
+                val decoded = receiver.receive()
+                ensureActive()
+                vault.previewDecoded(decoded, snapshot, keyTarget)
+            }
+        }
+    }
+
+    private fun reviewBundle(read: suspend (Inventory, Host?) -> List<ImportRow>) {
         previewBusy = true
         val snapshot = inventory
         val keyTarget = if (page == Page.Import) target else null
         review = viewModelScope.launch {
             try {
-                val result =
-                    withContext(Dispatchers.IO) {
-                        val bytes = app.readBounded(uri, 12 * 1024 * 1024)
-                        try {
-                            vault.preview(bytes, phrase, snapshot, keyTarget)
-                        } finally {
-                            bytes.fill(0)
-                        }
-                    }
+                check(page == Page.Import && (targetId == null || keyTarget != null)) { "原连接已变化，请重新选择" }
+                val result = read(snapshot, keyTarget)
                 importSnapshot = snapshot
                 previewAt = android.os.SystemClock.elapsedRealtime()
                 preview = result
@@ -436,7 +475,13 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
             } catch (e: Exception) {
                 error = e.present()
             } finally {
-                previewBusy = false
+                if (isActive) {
+                    lanReceiver?.close()
+                    lanReceiver = null
+                    scanning = false
+                    pairingCode = ""
+                    previewBusy = false
+                }
             }
         }
     }
@@ -653,6 +698,7 @@ internal class LoomModel(val app: Application) : AndroidViewModel(app) {
     }
 
     override fun onCleared() {
+        clearImport()
         services.close()
         assistant.lock()
         shell.closeAll()

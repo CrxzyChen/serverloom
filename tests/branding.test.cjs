@@ -25,12 +25,12 @@ test('display names and package names can change without replacing either app id
   assert.match(source('index.html'), /<title>NodeTern · 巡燕<\/title>/)
 })
 
-test('desktop and native Android assets match the two paths in the vector master', () => {
+test('Veil desktop and native Android assets match the vector master and adaptive layers', () => {
   const files = brandingFiles(svg)
   for (const [file, expected] of files) {
     assert.equal(source(file), expected, 'Regenerate with npm run brand:render — ' + file)
   }
-  const { wing } = artwork(svg)
+  const { wing, silhouette } = artwork(svg)
   assert.ok(source('src/style.css').includes('--brand-wing:' + wing.color + ';'))
   assert.match(source('src/veil/desktop.css'), /var\(--brand-wing\)/)
   assert.match(source('src/veil/theme.css'), /--accent:\s*var\(--v-link\)/)
@@ -39,13 +39,32 @@ test('desktop and native Android assets match the two paths in the vector master
   assert.match(compose, /val Accent: Color\s+@Composable get\(\) = LocalVeil\.current\.colors\.link/)
   const res = 'android/app/src/main/res/'
   const adaptive = files.get(res + 'drawable/ic_nodetern_foreground.xml')
-  const scale = Number(adaptive.match(/android:scaleX="([0-9.]+)"/)[1])
+  assert.match(adaptive, /@drawable\/veil_tern/)
+  const inset = Number(adaptive.match(/android:inset="([\d.]+)%"/)[1]) / 100
+  assert.equal(inset, 0.2)
+  for (const directory of ['drawable-xxxhdpi', 'drawable-night-xxxhdpi']) {
+    for (const [name, size] of [['glass', 432], ['tern', Math.round(432 * (1 - 2 * inset))]]) {
+      const png = readFileSync(resolve(__dirname, '..', res, directory, 'veil_' + name + '.png'))
+      assert.equal(png.readUInt32BE(16), size)
+      assert.equal(png.readUInt32BE(20), size)
+    }
+  }
+  assert.match(files.get(res + 'values/brand.xml'), /@drawable\/veil_glass/)
+  const mono = files.get(res + 'drawable/ic_nodetern_mono.xml')
+  const scale = Number(mono.match(/android:scaleX="([0-9.]+)"/)[1])
   // All control points are inside the adaptive icon safe circle. The convex
   // hull property keeps the entire Bézier curve inside it, including the tips.
-  const points = wing.d.match(/[\d.]+/g).map(Number)
+  const points = silhouette.match(/[\d.]+/g).map(Number)
   for (let i = 0; i < points.length; i += 2) {
     const radius = Math.hypot(points[i] - 64, points[i + 1] - 64) * scale * 108 / 128
     assert.ok(radius <= 33, 'adaptive mask clips the mark')
+  }
+  // Check the colored wing too, including the optical offset in the Veil master.
+  const outline = wing.d.match(/[\d.]+/g).map(Number)
+  for (let i = 0; i < outline.length; i += 2) {
+    const x = (outline[i] - 64) * 1.01 + 1.25
+    const y = (outline[i + 1] - 64) * 1.01 + 2.75
+    assert.ok(Math.hypot(x, y) * 0.955 * 72 / 128 <= 33, 'adaptive mask clips a wing tip')
   }
   assert.match(files.get(res + 'mipmap-anydpi/ic_launcher.xml'), /<monochrome /)
   assert.equal(files.get(res + 'mipmap-anydpi-v33/ic_launcher.xml'), files.get(res + 'mipmap-anydpi/ic_launcher.xml'))

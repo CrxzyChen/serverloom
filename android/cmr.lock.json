@@ -1,15 +1,17 @@
 {
-  "version": "0.3.0",
+  "version": "0.3.2",
+  "commit": "0426d4fbf44608d737d72b299c6a843ba6e9f204",
+  "coreVersion": "0.180.0",
   "artifact": "runtime-release.aar",
-  "sha256": "33fa02dfd39f16c40b0b820bb4700b6a3a19d7e1397db5b9a9d2d73ad1399520",
+  "sha256": "6482620d3171962c049f41fe4c7d56af57dc5c53685418cf2a596251591ff583",
   "abis": {
     "arm64-v8a": {
-      "libcmr.so": "8ef9468ec32af8e83cd84641c83dbcf6682445a89ffe7c1a75daa1925e940c9c",
+      "libcmr.so": "3db3bdaf9ac44e4ebfc5dad8593f3851b29efeb854668ebb288174cf219c987a",
       "libcmc.so": "215b4fc3cd8a9d276b350bec512cabc05c759d5fae52675e96c0a9101e07e584",
       "libcms.so": "7282261733c93e7e80b952b9cc122af6435aa657cb31a02a13a7bc3a443a5a21"
     },
     "x86_64": {
-      "libcmr.so": "688dd721059118dea8b4373e437ae789750ca1e5b72ea5c45f7e76ba7dc75d64",
+      "libcmr.so": "5b1f24dfe55c5e80e277809626261876cb2ff551425da30aece1d16a013f75a1",
       "libcmc.so": "fe0c4194a8b666c592ae79c83d6390d8bb888accc437ab1325b5b5d8300ea47e",
       "libcms.so": "dd72111f1e5f53c445dbe08492e8c38037aefd10c2c6a40ebaa42ec30153e8e4"
     }
