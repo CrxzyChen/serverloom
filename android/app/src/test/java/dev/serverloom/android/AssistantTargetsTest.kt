@@ -72,18 +72,17 @@ class AssistantTargetsTest {
     }
 
     @Test
-    fun carryOnlyTheEditedQuestionOrTheDiskTopicAcrossScopes() {
-        val chat = Discussion().append("private-note 磁盘空间不足", "请确认主机")
-        assertEquals("检查 S1 的磁盘", inspectionQuestion("检查80.开头那台主机的磁盘", chat))
-        assertEquals("检查 S1 的CPU", inspectionQuestion("检查80.1.2.3的CPU", chat))
-        assertEquals("用量 80%", inspectionQuestion("用量 80%", chat))
-        val comparison = "对比 80.1.2.3 与 80.1.2.4"
-        assertEquals(comparison, inspectionQuestion(comparison, chat))
+    fun explicitInspectionOnlyMasksTheSelectedAddressAndNeverInventsATask() {
+        val selected = Host(host = "80.1.2.3")
+        assertEquals("检查 S1 的磁盘", inspectionQuestion("检查80.开头那台主机的磁盘", selected))
+        assertEquals("检查 S1 的CPU", inspectionQuestion("检查80.1.2.3的CPU", selected))
+        for (text in listOf("用量 80%", "对比 80.1.2.3 与 80.1.2.4", "检查 80.1.2.30", "不要查 180. 开头的主机"))
+            assertEquals(text, inspectionQuestion(text, selected))
+        assertEquals("", inspectionQuestion("", selected))
         for (reply in listOf("", "IP 地址以 `80.` 开头的那台服务器", "80开头的", "80.")) {
-            val text = inspectionQuestion(reply, chat)
-            assertTrue("S1" in text && "磁盘" in text && "6 小时" in text)
-            assertFalse("80." in text || "private-note" in text || "请确认主机" in text)
+            val question = inspectionQuestion(reply, selected)
+            assertEquals("S1\n读数", inspectionDraft(question, "读数"))
         }
-        assertFalse("磁盘" in inspectionQuestion("", Discussion().append("查主机", "磁盘空间不足")))
+        assertEquals("只解释网络，不查磁盘\n\nS1\n读数", inspectionDraft("只解释网络，不查磁盘", "读数"))
     }
 }

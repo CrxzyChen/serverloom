@@ -23,8 +23,7 @@ internal fun InspectionPicker(vm: LoomModel, close: () -> Unit) {
     val ai = vm.assistant
     val source = remember { ai.chat }
     val original = remember { ai.draft }
-    val input = original.ifBlank { source.turns.lastOrNull()?.prompt.orEmpty() }
-    var filter by remember { mutableStateOf(inspectionAddress(input).orEmpty()) }
+    var filter by remember { mutableStateOf(inspectionAddress(original).orEmpty()) }
     var picked by remember { mutableStateOf<Binding?>(null) }
     val hosts = vm.inventory.hosts.assistantMatches(filter)
     val host = picked?.find(hosts)
@@ -33,7 +32,7 @@ internal fun InspectionPicker(vm: LoomModel, close: () -> Unit) {
     var error by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val sample = result
-    val ready = host != null && vm.available(host) && !vm.writing && ai.draft == original
+    val ready = host != null && vm.available(host) && !vm.writing && ai.chat == source && ai.draft == original
     AssistantSheet(if (sample == null) "选择巡检主机" else "本机巡检结果", close) {
         if (sample == null) {
             val focus = LocalFocusManager.current
@@ -137,28 +136,13 @@ internal fun InspectionPicker(vm: LoomModel, close: () -> Unit) {
             ) {
                 Text(if (reading) "正在读取采集器…" else "只读检查并预览")
             }
-            if (!editing && original.isNotBlank())
-                TextButton(
-                    {
-                        if (ai.chat == source && ai.draft == original) {
-                            close()
-                            ai.send()
-                        }
-                    },
-                    Modifier.fillMaxWidth(),
-                    enabled = !reading && ai.canSend,
-                ) {
-                    Text("仅发送原文，不查主机")
-                }
         } else if (host == null || !ready) {
             Note("连接或草稿已变化，请关闭后重新选择。", Warning)
         } else {
-            val draft =
-                remember(sample) {
-                    inspectionQuestion(original, source) +
-                        "\n\nS1\n" +
-                        diagnostic(sample, vm.inventory.metrics, nowSeconds())
-                }
+            val question = remember(original, host) { inspectionQuestion(original, host) }
+            val draft = remember(sample, question) {
+                inspectionDraft(question, diagnostic(sample, vm.inventory.metrics, nowSeconds()))
+            }
             Column(
                 Modifier.weight(1f, fill = false).phoneVertical(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -169,6 +153,8 @@ internal fun InspectionPicker(vm: LoomModel, close: () -> Unit) {
                 LocalDiskReadings(sample, vm.inventory.metrics.first { it.id == "disk" })
                 HorizontalDivider(color = Hair)
                 Note("下方内容将放入新的只读巡检对话。旧对话保留，检查草稿后再手动发送。", Accent)
+                if (question != original.trim()) Note("已用 S1 代替问题中匹配的地址。")
+                else if (question.isNotBlank()) Note("原问题会保留，请检查其中的地址等信息。")
                 Text(draft)
                 if (draft.length > 12000) Note("内容超过 12000 字，请缩短问题后重试。", Warning)
                 Note("如需查看分区容量或目录，请在新对话发送前打开「模型与目标」，关闭规划模式并选择「逐次审批」。")
@@ -176,7 +162,7 @@ internal fun InspectionPicker(vm: LoomModel, close: () -> Unit) {
             }
             Button(
                 {
-                    if (ai.useInspection(source, host, draft)) close()
+                    if (ai.draft == original && ai.useInspection(source, host, draft)) close()
                     else error = "无法创建巡检对话，请核对主机和草稿后重试。"
                 },
                 Modifier.fillMaxWidth(),

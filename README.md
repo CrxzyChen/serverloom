@@ -4,11 +4,11 @@
 
 **Manage servers, work over SSH and SFTP, and investigate alerts on Windows and Android.**
 
-[Windows x64 安装包](https://github.com/CrxzyChen/serverloom/releases/download/v0.11.0-beta.12/NodeTern-Setup-0.11.0-beta.12-x64.exe) · [便携 ZIP](https://github.com/CrxzyChen/serverloom/releases/download/v0.11.0-beta.12/NodeTern-0.11.0-beta.12-x64.zip) · [Android ARM64](https://github.com/CrxzyChen/serverloom/releases/download/v0.1.0-beta.14/NodeTern-Android-0.1.0-beta.14-arm64.apk) · [Android 通用包](https://github.com/CrxzyChen/serverloom/releases/download/v0.1.0-beta.14/NodeTern-Android-0.1.0-beta.14.apk) · [Windows Beta.12](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.12) · [Android Beta.14 说明与校验文件](https://github.com/CrxzyChen/serverloom/releases/tag/v0.1.0-beta.14)
+[Windows x64 安装包](https://github.com/CrxzyChen/serverloom/releases/download/v0.11.0-beta.12/NodeTern-Setup-0.11.0-beta.12-x64.exe) · [便携 ZIP](https://github.com/CrxzyChen/serverloom/releases/download/v0.11.0-beta.12/NodeTern-0.11.0-beta.12-x64.zip) · [Android ARM64](https://github.com/CrxzyChen/serverloom/releases/download/v0.1.0-beta.15/NodeTern-Android-0.1.0-beta.15-arm64.apk) · [Android 通用包](https://github.com/CrxzyChen/serverloom/releases/download/v0.1.0-beta.15/NodeTern-Android-0.1.0-beta.15.apk) · [Windows Beta.12](https://github.com/CrxzyChen/serverloom/releases/tag/v0.11.0-beta.12) · [Android Beta.15 说明与校验文件](https://github.com/CrxzyChen/serverloom/releases/tag/v0.1.0-beta.15)
 
 **Beta.12 · 局域网扫码迁移**　电脑端点 **迁移到我的设备 → 扫码迁移到手机**，选择 1–100 台主机。需要沿用私钥文件时，勾选 **包含私钥**。手机点 **＋ → 扫一扫**，核对两端的六位数字，在电脑上确认发送，最后在手机上核实指纹并导入。原有 `.servers` 加密文件仍可使用。[扫码与补钥指南](docs/lan-migration.md) · [Beta.12 升级说明](docs/beta.12.md)
 
-**Android Beta.14 · 构建 118**　助手接入 CMR 0.4.0 和 Codex Core 0.180.0。可继续原生对话、创建分支或只引用选中的历史文字。单台主机支持只读持续巡检。SSH 命令和结果回传仍需分别确认。[使用与升级指南](docs/android-beta.14.md) · [移动端构建和验证](android/README.md)
+**Android Beta.15 · 构建 119**　「仅对话」可直接发送含地址的问题，手动输入的地址会随消息发给模型。要先在手机上查看读数，点「选主机巡检」。预览后可把结果带到新对话，编辑并手动发送。SSH 命令与结果回传仍分别审批。[使用与升级指南](docs/android-beta.15.md) · [移动端构建和验证](android/README.md)
 
 Both platforms support service monitoring, incident tracking and maintenance windows. [服务监控与验收说明](docs/beta.9.md) · [构建空间](docs/build-space.md).
 
@@ -16,7 +16,7 @@ NodeTern was previously called ServerLoom. The new name starts with Windows x64 
 
 > The Windows Beta is unsigned. Start with a non-production server. Remote commands run with the permissions of your SSH account. NodeTern is an independent project and has no affiliation with OpenAI.
 
-**Android 0.1.0-beta.14** supports Android 10+ on ARM64 and x86-64. The assistant uses CMR 0.4.0 and Codex Core 0.180.0. Resume or fork a native conversation, quote selected history, or authorize a read-only objective for a single host. Commands and sharing their output require separate approval. Import servers from Windows Beta.12 by QR code or use an encrypted `.servers` file. See the [Android guide](docs/android-beta.14.md), [desktop feature comparison](docs/roadmap.md) and [build and test instructions](android/README.md).
+**Android 0.1.0-beta.15** supports Android 10+ on ARM64 and x86-64. The assistant uses CMR 0.4.0 and Codex Core 0.180.0. Chat sends the text you enter, including typed addresses, to your selected model. To inspect a host locally, open the host picker and review the readings before sending anything. Commands and sharing their output require separate approval. Import servers from Windows Beta.12 by QR code or use an encrypted `.servers` file. See the [Android guide](docs/android-beta.15.md), [desktop feature comparison](docs/roadmap.md) and [build and test instructions](android/README.md).
 
 ## Windows download
 
@@ -63,6 +63,8 @@ Windows Beta.12 bundles the public [Codex 0.177.4](https://github.com/openai/cod
 文件管理、终端快捷键、断线恢复和监控异常的处理步骤见[工作台使用指南](docs/workspace.md)。
 
 ## Development
+
+**Android 对话与本机巡检**　「仅对话」下点发送会把输入内容交给已选模型，包括自己输入的地址。要在本机找主机，点「选主机巡检」。可以用当前草稿里的单个 IPv4 地址或前缀筛选。选定主机并点「只读检查并预览」后才会读取采集器。「带到新对话」只生成可编辑草稿，匹配的地址可在预览中看到已替换为 S1。核对后再手动发送。空草稿不会沿用上一条问题或添加默认检查任务。多地址或不匹配的地址可能保留在原文中，发送前请核对。
 
 The [iteration plan / 下一步迭代提案](docs/roadmap.md) tracks Beta validation and remaining field tests.
 

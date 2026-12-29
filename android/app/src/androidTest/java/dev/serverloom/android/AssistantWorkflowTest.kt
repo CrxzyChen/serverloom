@@ -126,13 +126,13 @@ class AssistantWorkflowTest {
                 val calls = ai.book.audit.size
                 assertEquals(Access.Isolated, old.targets.access)
                 main { ai.draft = "查 IP 以 80. 开头的那台服务器" }
-                compose.onNodeWithContentDescription("发送给 Codex").performClick()
+                compose.onNodeWithText("选主机巡检").performClick()
                 compose.onNodeWithText("没有匹配的主机", substring = true).assertExists()
                 compose.onNodeWithText(check).assertIsNotEnabled()
                 compose.onNodeWithContentDescription("关闭").performClick()
                 assertTrue("80." in ai.draft)
                 main { ai.draft = prompt }
-                compose.onNodeWithContentDescription("发送给 Codex").performClick()
+                compose.onNodeWithText("选主机巡检").performClick()
                 compose.onNodeWithText(field).assertTextContains("127.")
                 compose.onNodeWithText(check).assertIsNotEnabled()
                 compose.onNodeWithText(host.name).performClick()
@@ -177,7 +177,8 @@ class AssistantWorkflowTest {
                     assertEquals(Access.Confirm, ai.chat.targets.access)
                     ai.choose(ai.chat.targets.copy(access = Access.Monitor), ai.chat.options)
                 }
-                assertTrue("94%" in ai.draft && "S1" in ai.draft && "6 小时" in ai.draft)
+                assertTrue("94%" in ai.draft && ai.draft.startsWith("S1\n"))
+                assertFalse("6 小时" in ai.draft || "请核对" in ai.draft || "请根据" in ai.draft)
                 // /data is a fixture mount, but also the root of Android application paths
                 // in runtime instructions. Verify the exact text prepared by the app.
                 assertFalse("127." in ai.draft || "old-note" in ai.draft || "/data" in ai.draft)
@@ -210,15 +211,22 @@ class AssistantWorkflowTest {
                     ai.restore(old)
                     ai.draft = prompt
                 }
+                val auditBeforeSend = ai.book.audit.toList()
                 compose.onNodeWithContentDescription("发送给 Codex").performClick()
-                compose.onNodeWithText("仅发送原文，不查主机").performClick()
+                compose.onNodeWithText("选择巡检主机").assertDoesNotExist()
                 waitFor("plain chat") { !ai.streaming && ai.chat.turns.size == 2 }
                 assertEquals(Access.Isolated, ai.chat.targets.access)
                 assertEquals(prompt, ai.chat.turns.last().prompt)
                 assertEquals(4, fixture.bodies.size)
+                val raw = fixture.bodies.last()
+                assertTrue(prompt in raw)
+                assertFalse("old-note" in raw || host.name in raw || host.keyBox in raw)
+                assertTrue(listOf(STATUS_TOOL, HISTORY_TOOL, COMMAND_TOOL, FILE_TOOL, DIRECTORY_TOOL).none { it in raw })
+                assertEquals(auditBeforeSend, ai.book.audit)
                 assertTrue(fixture.errors.isEmpty())
+                assertTrue(ai.draft.isEmpty())
                 compose.onNodeWithText("选主机巡检").performClick()
-                compose.onNodeWithText(field).assertTextContains("127.")
+                compose.onNodeWithText(field).assertTextContains("")
                 compose.onNodeWithContentDescription("关闭").performClick()
                 val rejected = listOf(
                     host.copy(revision = newId()),

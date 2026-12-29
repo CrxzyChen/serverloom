@@ -274,6 +274,14 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
                     enabled = ai.draft.isEmpty() && !ai.adding) { Text("放入输入框") }
             }
         }
+        if (isolated && ai.draft.isNotBlank() && !ai.streaming)
+            Text(
+                "仅对话会发送你输入的地址。如需本机查找，请点「选主机巡检」。",
+                Modifier.padding(horizontal = 16.dp),
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                color = Muted,
+            )
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp)
                 .phoneGlass("dock").padding(5.dp),
@@ -318,10 +326,7 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
                 }
             else
                 FilledIconButton(
-                    {
-                        if (isolated && inspectionAddress(ai.draft) != null) inspect = true
-                        else ai.send()
-                    },
+                    ai::send,
                     Modifier.size(50.dp),
                     enabled = ai.canSend && !ai.needsReset,
                 ) {

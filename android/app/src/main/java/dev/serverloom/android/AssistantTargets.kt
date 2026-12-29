@@ -161,25 +161,18 @@ internal fun inspectionAddress(text: String): String? {
     return mentions.distinct().take(2).toList().singleOrNull()
 }
 
-private val diskQuestion = Regex("磁盘|硬盘|空间不足|分区|disk", RegexOption.IGNORE_CASE)
-
-internal fun inspectionQuestion(draft: String, chat: Discussion): String {
+// Only used after an explicit local inspection. Do not infer a task from an
+// address or from another conversation. Never relabel an unrelated target as S1.
+internal fun inspectionQuestion(draft: String, selected: Host): String {
     val text = draft.trim()
-    val address = inspectionAddress(text)
-    val question =
-        if (address == null) text
-        else
-            addressMention
-                .replace(text) {
-                    if (it.address(text) == address) " S1 " else it.value
-                }
-                .trim()
-    // A follow-up can be just the address. Reuse the topic, never previous
-    // messages or tool results from the unbound conversation.
-    if (question.isEmpty() || question.trimEnd('。', '！', '，') == "S1") {
-        return if (chat.turns.takeLast(2).any { diskQuestion.containsMatchIn(it.prompt) })
-            "请核对 S1 的磁盘使用率和近 6 小时趋势，说明哪些信息还需核实。"
-        else "请根据 S1 的巡检结果分析异常，区分当前读数、旧数据和缺测。"
-    }
-    return question
+    val address = inspectionAddress(text) ?: return text
+    if (listOf(selected).assistantMatches(address).isEmpty()) return text
+    return addressMention
+        .replace(text) { if (it.address(text) == address) " S1 " else it.value }
+        .trim()
+}
+
+internal fun inspectionDraft(question: String, readings: String): String {
+    val snapshot = "S1\n$readings"
+    return if (question.isBlank() || question == "S1") snapshot else "$question\n\n$snapshot"
 }
