@@ -12,14 +12,14 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Started after the Beta.11 or Beta.12 preview workflow and an in-place update. Never seeds data. */
+/** Started after a Beta.11, Beta.12 or Beta.13 preview workflow and an in-place update. Never seeds data. */
 @RunWith(AndroidJUnit4::class)
 class AssistantUpgradeTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
     @Test fun previousVersionKeepsBothDiscussionsWithoutReactivatingTheHost() {
         val source = InstrumentationRegistry.getArguments().getString("loomConversationUpgrade")
-        Assume.assumeTrue(source in listOf("yes", "beta12"))
+        Assume.assumeTrue(source in listOf("yes", "beta12", "beta13"))
         check(BuildConfig.DEBUG && Build.MODEL.contains("sdk", true))
         val device = InstrumentationRegistry.getInstrumentation()
         fun main(action: () -> Unit) = device.runOnMainSync(action)
@@ -36,7 +36,7 @@ class AssistantUpgradeTest {
         val host = hosts.single { it.user == "demo" }
         val ai = vm.assistant
         ResponsesFixture { n, _ -> ResponsesFixture.message(n, "已读取历史文字") }.use { fixture ->
-            // Beta.12 and this build share the default model. Exercise its disappearance explicitly.
+            // Keep the stored model out of this catalog even when both builds have the same default.
             fixture.models = listOf("synthetic-upgrade")
             main { ai.open(fixture.connection) }
             waitFor { !ai.busy && ai.connected && ai.account != null }
@@ -47,9 +47,9 @@ class AssistantUpgradeTest {
             val old = ai.book
             assertEquals(fixture.models, ai.catalog)
             assertTrue(old.options.model !in fixture.models)
-            // Beta.12 opens restored text under a new discussion ID. Retain the original as well.
+            // Beta.12 and Beta.13 open restored text under a new discussion ID. Retain the original as well.
             val isolated = old.history.filter { it.targets.access == Access.Isolated }
-            val plain = if (source == "beta12") {
+            val plain = if (source == "beta12" || source == "beta13") {
                 assertEquals(3, old.history.size)
                 val original = isolated.single { it.turns.size == 1 }
                 isolated.single { it.turns.size == 2 }.also {
@@ -73,10 +73,11 @@ class AssistantUpgradeTest {
             main { vm.navigate(Page.Assistant) }
             compose.onNodeWithContentDescription("对话与审批记录").performClick()
             compose.onNodeWithText(scoped.title).performClick()
-            compose.onNodeWithText("打开").performClick()
+            compose.onNodeWithText("只查看本机文字").performClick()
             waitFor { ai.chat.turns == scoped.turns }
             assertNotEquals(scoped.id, ai.chat.id)
             assertEquals(DiagnosticTargets(), ai.chat.targets)
+            assertTrue(ai.message.contains("仅查看本机历史"))
             assertTrue(fixture.bodies.isEmpty())
             main { ai.draft = "仅解释上一条趋势。" }
             // The old model preference is absent from this account. Never switch it silently.
@@ -89,6 +90,17 @@ class AssistantUpgradeTest {
             waitFor { !ai.busy && ai.selectedModel == fixture.models.single() }
             assertTrue(ai.canSend)
             assertTrue(fixture.bodies.isEmpty())
+            // A local preview never grants disclosure. Select one turn after reviewing the new recipient.
+            compose.onNodeWithContentDescription("对话与审批记录").performClick()
+            compose.onNodeWithText(scoped.title).performClick()
+            compose.onNodeWithText("第 1 轮 ·", substring = true).performScrollTo()
+            compose.onNode(isToggleable() and hasAnySibling(hasText("第 1 轮 ·", substring = true))).performClick()
+            compose.onNodeWithText("仅引用所选 1 轮").performClick()
+            waitFor { ai.message.contains("引用所选 1 轮") }
+            assertEquals(DiagnosticTargets(), ai.chat.targets)
+            assertNull(ai.pending)
+            assertTrue(fixture.bodies.isEmpty())
+            main { ai.draft = "仅解释上一条趋势。" }
             compose.onNodeWithContentDescription("发送给 Codex").performClick()
             waitFor { !ai.streaming && ai.chat.turns.size == 2 }
             val sent = fixture.bodies.single()

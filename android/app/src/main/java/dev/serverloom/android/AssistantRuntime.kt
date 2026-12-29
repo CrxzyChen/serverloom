@@ -6,7 +6,10 @@ import dev.cmr.sdk.Cmr
 import dev.cmr.sdk.CmrException
 import dev.cmr.sdk.Connection
 import dev.cmr.sdk.Diagnostic
+import dev.cmr.sdk.Goal
 import dev.cmr.sdk.GoalSession
+import dev.cmr.sdk.Inference
+import dev.cmr.sdk.RunData
 import dev.cmr.sdk.ModelConnections
 import dev.cmr.sdk.RuntimeStatus
 import dev.cmr.sdk.TaskGrant
@@ -15,6 +18,13 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 
 // An in-memory handle for the screen. Only the application owner holds the SDK attempt.
+internal class RunReview(val group: RunSelection, val plan: RunData.Plan, val dependencies: Int) {
+    val count = plan.entries.size
+    val size = plan.bytes
+    val threads = plan.nativeThreads
+    val ready = plan.ready
+}
+
 internal class BrowserSignIn
 
 internal enum class ProbeKind(val label: String, val kind: Diagnostic.Kind) {
@@ -65,6 +75,9 @@ internal fun assistantError(code: String) = when (code) {
     "NETWORK_INTERRUPTED" -> "网络中断，当前目标已暂停。"
     "RECEIPT_REQUIRED" -> "远端结果尚未核实，请先在「操作记录」核对回执。"
     "SWITCH_BUSY" -> "请先结束诊断、审批或模型检查，再切换模型或账号。"
+    "NEW_THREAD_REQUIRED" -> "原生会话已失效。当前草稿已保留，请选择独立新对话。"
+    "RUN_DATA_CHANGED", "REVIEW_EXPIRED", "RUN_DATA_UNAVAILABLE", "RUN_DATA_ACCESS" ->
+        "运行记录、权限或前台状态已经变化。请重新核对。"
     "SCOPE_CHANGED" -> "连接或授权已变化，请重新选择主机。"
     "ENGINE_NOT_EXTRACTED", "ENGINE_ENDED", "ENGINE_IO" -> "移动运行时不可用。请重新连接或核对安装包。"
     else -> "本轮未完成，请核对账号、所选模型和网络。"
@@ -187,7 +200,7 @@ internal class AssistantRuntime(app: Context) {
     }
 
     // No SSH host, tools, history, credentials or executable grant in the metadata workspace.
-    suspend fun recordBytes(id: String, owner: String, resource: String, authorized: () -> Boolean) = session { cmr ->
+    private fun metadata(cmr: Cmr, owner: String, resource: String, authorized: () -> Boolean): Workspace {
         check(connections.state().principal == owner && authorized())
         val scope = Workspace.Scope(owner, resource, "usage", newId())
         val host = object : Workspace.Host {
@@ -196,8 +209,26 @@ internal class AssistantRuntime(app: Context) {
                 Workspace.Permission.DENY
             override fun perform(call: Workspace.Call) = Workspace.Receipt.rejected()
         }
-        val space = Workspace(host, "Local storage usage only", Workspace.Policy.FOREGROUND,
+        return Workspace(host, "Local storage review only", Workspace.Policy.FOREGROUND,
             Workspace.Limit.standard(), emptySet())
+    }
+
+    suspend fun reviewRuns(group: RunSelection, owner: String, mayRemove: () -> Boolean, authorized: () -> Boolean) = session { cmr ->
+        val space = metadata(cmr, owner, group.resource, authorized)
+        val data = cmr.runData()
+        val usage = data.inspect(space, group.ids)
+        val needed = usage.entries.filter { it.id in group.ids }.flatMap { it.requires }.toSet() - group.ids
+        val plan = data.prepareDeletion(space, group.ids) { it in group.ids && authorized() && mayRemove() }
+        RunReview(group, plan, needed.size)
+    }
+
+    suspend fun removeRuns(review: RunReview, approved: Boolean) = session { cmr ->
+        val result = cmr.runData().delete(review.plan, approved)
+        result.outcome == RunData.Outcome.DELETED && result.deleted.toSet() == review.group.ids
+    }
+
+    suspend fun recordBytes(id: String, owner: String, resource: String, authorized: () -> Boolean) = session { cmr ->
+        val space = metadata(cmr, owner, resource, authorized)
         // The SDK also lists other goals in this resource. Return only the requested byte count.
         cmr.runData().inspect(space, listOf(id)).entries.single { it.id == id }.bytes
     }
@@ -304,6 +335,9 @@ internal class AssistantRuntime(app: Context) {
         model: String,
         text: String,
         previous: String?,
+        rebind: DiagnosticAnchor?,
+        branch: Boolean,
+        objective: Boolean,
         rules: List<TaskGrant.Rule>,
         confirm: suspend (TaskGrant) -> Boolean,
         register: (String) -> Unit,
@@ -311,8 +345,32 @@ internal class AssistantRuntime(app: Context) {
         val reserved = queue.async {
             val cmr = checkNotNull(engine)
             validate(cmr, space, model)
-            val id = if (previous == null) cmr.createGoal(space, model, text)
-                else cmr.createFollowUp(previous, space, text, false, model)
+            check(!objective || previous == null && !branch && rules.isNotEmpty())
+            if (rebind != null) {
+                check(rebind.id == previous && stableDigest(space.scope.grant) == rebind.grantDigest)
+                val old = rebind.options
+                val parentSpace = space.withInference(Inference(old.effort, old.fast,
+                    if (old.plan) Inference.Mode.PLAN else Inference.Mode.DEFAULT))
+                try {
+                    val recovery = cmr.recover(rebind.id, parentSpace)
+                    val parent = recovery.goal
+                    check(recovery.action in setOf(Cmr.Recovery.Action.ENDED, Cmr.Recovery.Action.CHECK_PROGRESS) &&
+                        parent.hasNativeThread && parent.state == Goal.State.FINISHED && parent.pending == 0 &&
+                        parent.model == old.model && old.plan == (space.inference.mode == Inference.Mode.PLAN))
+                } catch (e: Exception) {
+                    runCatching { cmr.detach(rebind.id) }
+                    throw IllegalStateException(assistantError("NEW_THREAD_REQUIRED"))
+                }
+            }
+            val id = try {
+                when {
+                    objective -> cmr.createObjective(space, model, text)
+                    previous == null -> cmr.createGoal(space, model, text)
+                    else -> cmr.createFollowUp(previous, space, text, branch, model)
+                }
+            } finally {
+                if (rebind != null) runCatching { cmr.detach(rebind.id) }
+            }
             try {
                 register(id)
                 val preview = if (rules.isEmpty()) null
@@ -369,7 +427,7 @@ internal class AssistantRuntime(app: Context) {
             try {
                 for (batch in channel) {
                     val approval = if (batch.goal.review == null) null else
-                        cmr.status().approvals.firstOrNull()?.takeIf {
+                        cmr.status().approvals.firstOrNull {
                             it.goalId == id && it.review === batch.goal.review
                         }
                     if (!withContext(Dispatchers.Main.immediate) { update(batch, approval) }) break
@@ -382,6 +440,12 @@ internal class AssistantRuntime(app: Context) {
         }
 
     suspend fun answer(item: Consent, allow: Boolean) = session { it.answer(item.approval, allow) }
+
+    suspend fun respond(prompt: DiagnosticQuestion, answers: Map<String, String>) = session { cmr ->
+        cmr.respond(prompt.goal, prompt.ticket, answers)
+    }
+
+    suspend fun steer(id: String, text: String) = session { cmr -> cmr.steer(id, text) }
 
     suspend fun resume(id: String, space: Workspace) = session { cmr ->
         val plan = cmr.recover(id, space)

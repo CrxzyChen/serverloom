@@ -352,10 +352,17 @@ class AssistantWorkflowTest {
                 assertTrue(
                     fixture.bodies[4].contains("磁盘占用超限") && fixture.bodies[4].contains("df -h")
                 )
-                assertFalse(fixture.bodies[4].contains("fixture uptime"))
+                // Only the result previously disclosed in this native thread may be
+                // present. A second tool call must ask again and must not run on denial.
+                fun priorResult(body: String) = "fixture uptime".toRegex().findAll(body).count()
+                val beforeRefusal = commandCount(host)
+                assertEquals(1,priorResult(fixture.bodies[3]))
+                assertEquals(1,priorResult(fixture.bodies[4]))
                 compose.onNodeWithText("拒绝").performClick()
                 waitFor("refusal") { !ai.streaming }
-                assertFalse(fixture.bodies[5].contains("fixture uptime"))
+                assertEquals(1,priorResult(fixture.bodies[5]))
+                assertEquals(beforeRefusal,commandCount(host))
+                assertEquals(Dispatch.Refused, ai.records.first { it.tool == COMMAND_TOOL }.status)
                 main {
                     ai.draft = "查看根目录"
                     ai.send()
@@ -592,6 +599,253 @@ class AssistantWorkflowTest {
             assertNull(ai.proposal)
             assertEquals(4, fixture.bodies.size)
             assertTrue(fixture.errors.isEmpty())
+        }
+    }
+
+
+    @Test fun nativeHistorySurvivesLeaveAndForkWithoutReplayingAQuoteOrApproval() {
+        val host = loadFixture()
+        val long = "first-part-" + "b".repeat(25_000) + "-last-part"
+        ResponsesFixture { n, _ -> when (n) {
+            1 -> ResponsesFixture.call(n, STATUS_TOOL, obj("target" to "S1"))
+            2 -> ResponsesFixture.message(n, long)
+            3 -> ResponsesFixture.message(n, "sibling-reply")
+            4 -> ResponsesFixture.call(n, STATUS_TOOL, obj("target" to "S1"))
+            else -> ResponsesFixture.message(n, "分支未获新授权")
+        } }.use { fixture ->
+            attach(fixture)
+            main {
+                ai.choose(DiagnosticTargets(listOf(host.binding()),Access.Monitor), ai.chat.options.copy(plan=false),
+                    InspectionRequest("S1",history=false,share=true))
+                ai.draft = "读取一次当前状态"
+                ai.send()
+            }
+            waitFor("inspection") { ai.preview != null }
+            main { ai.answerPreview(checkNotNull(ai.preview),true) }
+            waitFor("first thread") { !ai.streaming }
+            val original = ai.book.history.first()
+            assertEquals(long,original.turns.single().answer)
+            assertEquals(2,fixture.bodies.size)
+            main {
+                vm.navigate(Page.Fleet)
+                vm.navigate(Page.Assistant)
+                ai.open()
+                ai.draft = "继续原对话"
+                ai.send()
+            }
+            waitFor("show reentry") { ai.reviewThread != null }
+            assertEquals(2,fixture.bodies.size)
+            main { ai.resumeNative(original,true) }
+            waitFor("fork ready") { !ai.busy }
+            assertEquals("继续原对话",ai.draft)
+            assertNull(ai.inspection)
+            assertNull(ai.proposal)
+            main { ai.send() }
+            waitFor("fork response") { !ai.streaming }
+            assertEquals(ai.message,3,fixture.bodies.size)
+            assertTrue("first-part-" in fixture.bodies[2] && "-last-part" in fixture.bodies[2])
+            assertFalse("用户选择的历史对话文本" in fixture.bodies[2])
+            assertNotEquals(original.id,ai.chat.id)
+            val forked = ai.chat
+            main { ai.resumeNative(original,false) }
+            waitFor("parent rebound") { !ai.busy }
+            main { ai.draft = "再读一次"; ai.send() }
+            waitFor("independent consent") { ai.pending != null || !ai.streaming }
+            val item = checkNotNull(ai.pending) { ai.message }
+            assertEquals("NO_GRANT",item.review.reason.name)
+            assertEquals(4,fixture.bodies.size)
+            assertFalse("sibling-reply" in fixture.bodies[3])
+            main { ai.respond(item,false) }
+            waitFor("denied read") { !ai.streaming }
+            val group = ai.runGroups.single { it.discussion == original.id }
+            main { ai.previewRuns(group) }
+            waitFor("protected parent") { !ai.busy }
+            val preview = checkNotNull(ai.runReview) { ai.message }
+            assertFalse(preview.ready)
+            assertEquals(1,preview.threads)
+            assertTrue(preview.dependencies > 0)
+            main { ai.decideRuns(preview, false) }
+            waitFor("kept") { !ai.busy }
+            val child = ai.runGroups.single { it.discussion == forked.id }
+            main { ai.previewRuns(child) }
+            waitFor("child review") { !ai.busy }
+            val plan = checkNotNull(ai.runReview)
+            assertTrue(plan.ready)
+            val before = ai.records
+            main { ai.decideRuns(plan,true) }
+            waitFor("child only") { !ai.busy }
+            assertTrue(ai.message,child !in ai.runGroups && group in ai.runGroups)
+            assertTrue(forked in ai.book.history)
+            assertEquals(before,ai.records)
+            assertEquals(5,fixture.bodies.size)
+        }
+    }
+
+    @Test fun aConfirmedMonitorObjectiveIsDrivenByCoreWithoutRepeatedGrant() {
+        val host = loadFixture()
+        ResponsesFixture { n, _ -> when(n) {
+            1 -> ResponsesFixture.call(n, STATUS_TOOL, obj("target" to "S1"))
+            2 -> ResponsesFixture.message(n,"先核对状态")
+            3 -> ResponsesFixture.call(n, STATUS_TOOL, obj("target" to "S1"))
+            4 -> ResponsesFixture.call(n,"update_goal",obj("status" to "complete")).put("namespace","goals")
+            else -> ResponsesFixture.message(n,"巡检结束")
+        } }.use { fixture ->
+            attach(fixture)
+            main {
+                ai.choose(DiagnosticTargets(listOf(host.binding()),Access.Monitor),ai.chat.options.copy(plan=false),
+                    InspectionRequest("S1",history=false,share=true,objective=true))
+                ai.draft = "请完成只读巡检"
+                ai.send()
+            }
+            waitFor("objective preview") { ai.preview != null || !ai.streaming }
+            val preview = checkNotNull(ai.preview) { ai.message }
+            assertTrue(preview.objective && fixture.bodies.isEmpty())
+            main { ai.answerPreview(preview,true) }
+            waitFor("later turn") { ai.pending != null || !ai.streaming }
+            val extra = checkNotNull(ai.pending) { ai.message }
+            assertEquals(3,fixture.bodies.size)
+            assertEquals("LIMIT_REACHED",extra.review.reason.name)
+            main {
+                ai.supplement = "不能当作审批"
+                ai.steer()
+                ai.respond(extra,false)
+            }
+            waitFor("complete") { !ai.streaming }
+            assertEquals(5,fixture.bodies.size)
+            assertEquals("不能当作审批",ai.supplement)
+            assertTrue(fixture.bodies.none { COMMAND_TOOL in it || FILE_TOOL in it || "不能当作审批" in it })
+            assertEquals(1,ai.records.count { it.goal == preview.goal && it.admittedBy == DecisionBy.Task })
+            assertTrue(ai.chat.turns.last().receipt.contains("2 轮"))
+        }
+    }
+
+    @Test fun questionsAreNotCommandApprovalsAndCommandsNeedBothDecisions() {
+        val host = loadFixture()
+        val count = commandCount(host)
+        ResponsesFixture { n, _ -> when(n){
+            1 -> ResponsesFixture.call(n,"request_user_input",obj("questions" to org.json.JSONArray().put(obj(
+                "id" to "window", "header" to "时间", "question" to "检查哪个时段？",
+                "options" to org.json.JSONArray().put(obj("label" to "最近一小时","description" to "短时段"))
+                    .put(obj("label" to "最近一天","description" to "长时段")))))).put("namespace","message_user")
+            2 -> ResponsesFixture.message(n,"<proposed_plan>\n# 核对退出码\n</proposed_plan>")
+            3 -> ResponsesFixture.call(n,COMMAND_TOOL,obj("target" to "S1","command" to "fixture-exit"))
+            else -> ResponsesFixture.message(n,"未取得结果")
+        }}.use { fixture ->
+            attach(fixture)
+            main {
+                ai.choose(DiagnosticTargets(listOf(host.binding()),Access.Confirm),ai.chat.options.copy(plan=true))
+                ai.draft="先核对时段再规划"
+                ai.send()
+            }
+            waitFor("question") { ai.question != null || !ai.streaming }
+            val q = checkNotNull(ai.question) { ai.message }
+            assertNull(ai.pending)
+            main { ai.answerQuestion(q,emptyMap()) }
+            assertSame(q,ai.question)
+            assertEquals(1,fixture.bodies.size)
+            compose.onNodeWithText("最近一小时").performClick()
+            compose.onNodeWithText("发送回答").performClick()
+            waitFor("proposal") { !ai.streaming }
+            assertTrue("最近一小时" in fixture.bodies[1])
+            val plan = checkNotNull(ai.proposal)
+            assertEquals(count,commandCount(host))
+            main { ai.executePlan(plan) }
+            waitFor("approval") { ai.pending != null && !ai.deciding }
+            val command = checkNotNull(ai.pending)
+            main {
+                ai.answerQuestion(q,mapOf("window" to "最近一天"))
+                assertSame(command,ai.pending)
+                ai.respond(command,true)
+            }
+            waitFor("send approval") { ai.pending?.kind == ConsentKind.Share && !ai.deciding }
+            assertTrue(checkNotNull(ai.pending).content.contains("退出码 7"))
+            main { ai.respond(checkNotNull(ai.pending),false) }
+            waitFor("finished") { !ai.streaming }
+            val row = ai.records.first { it.goal == command.goal }
+            assertEquals(7,row.exitCode)
+            assertEquals(Dispatch.Nonzero,row.status)
+            assertEquals(Disclosure.Declined,row.disclosure)
+            assertTrue(ai.chat.turns.last().receipt.contains("退出码 7"))
+            assertEquals(count+1,commandCount(host))
+            assertEquals(4,fixture.bodies.size)
+            assertTrue(fixture.bodies.none { "fixture failure" in it })
+        }
+    }
+
+
+    @Test fun steerStaysInTheLiveTurnAndRevocationBlocksTheOutstandingCommand() {
+        val host = loadFixture()
+        val count = commandCount(host)
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val extra = "先停在诊断阶段-scope34"
+        ResponsesFixture { n, _ ->
+            if (n == 1) check(gate.await(25, java.util.concurrent.TimeUnit.SECONDS))
+            ResponsesFixture.call(n, COMMAND_TOOL, obj("target" to "S1","command" to "uptime"))
+        }.use { fixture ->
+            attach(fixture)
+            askCommand(host)
+            try {
+                waitFor("live request") { ai.activeTurn && fixture.bodies.size == 1 }
+                main { ai.supplement = extra; ai.steer() }
+                waitFor("steer result") { !ai.adding }
+                assertTrue(ai.message, ai.supplement.isEmpty())
+                assertTrue(ai.message.contains("已向当前轮次追加"))
+            } finally { gate.countDown() }
+            waitFor("pending after steer") { ai.pending != null || !ai.streaming }
+            val pending = checkNotNull(ai.pending)
+            assertEquals(ConsentKind.Execute,pending.kind)
+            // Core interrupted the in-flight response to apply the supplement. Capture
+            // the boundary before revocation, not the count before steering.
+            val beforeRevoke = fixture.bodies.size
+            assertEquals(2, beforeRevoke)
+            assertFalse(extra in fixture.bodies.first())
+            assertEquals(1, fixture.bodies.count { extra in it })
+            main {
+                ai.supplement = "取消前未追加"
+                ai.steer()
+                vm.navigate(Page.Fleet)
+                ai.respond(pending,true)
+            }
+            assertFalse(ai.streaming || ai.adding)
+            assertEquals("取消前未追加",ai.supplement)
+            main {
+                vm.navigate(Page.Assistant)
+                ai.steer()
+                ai.respond(pending,true)
+            }
+            waitFor("reopened") { !ai.busy }
+            assertFalse(ai.streaming)
+            assertNull(ai.pending)
+            assertEquals("取消前未追加",ai.supplement)
+            assertEquals(count,commandCount(host))
+            assertEquals(beforeRevoke, fixture.bodies.size)
+            assertTrue(fixture.bodies.none { "取消前未追加" in it })
+            main { vm.lock() }
+        }
+    }
+
+    @Test fun selectedHistoryRequiresTheReviewedRecipientBeforeFirstSubmission() {
+        loadFixture()
+        ResponsesFixture { n, _ -> ResponsesFixture.message(n,"本机引用核对") }.use { fixture ->
+            attach(fixture)
+            main { ai.draft = "仅同意向原模型引用-local71"; ai.send() }
+            waitFor("first reply") { !ai.streaming }
+            val saved = ai.book.history.first()
+            main { ai.restore(saved, setOf(0)) }
+            fixture.models = listOf("synthetic-new")
+            main { ai.refresh() }
+            waitFor("catalog") { !ai.busy }
+            confirmFixtureModel()
+            main { ai.draft = "可以继续吗"; ai.send() }
+            assertFalse(ai.streaming)
+            assertEquals("可以继续吗",ai.draft)
+            assertTrue(ai.message,ai.message.contains("重新选择"))
+            assertEquals(1,fixture.bodies.size)
+            main { ai.restore(saved); ai.draft="独立新问题"; ai.send() }
+            waitFor("text review") { !ai.streaming }
+            assertEquals(2,fixture.bodies.size)
+            assertFalse("local71" in fixture.bodies.last())
+            main { vm.lock() }
         }
     }
 
@@ -876,7 +1130,7 @@ class AssistantWorkflowTest {
             val saved = ai.book.history.first()
             assertEquals(Access.Monitor, saved.targets.access)
             assertTrue(STATUS_TOOL in fixture.bodies.first() && COMMAND_TOOL !in fixture.bodies.first())
-            main { ai.restore(saved) }
+            main { ai.restore(saved, saved.turns.indices.toSet()) }
             assertEquals(1, fixture.bodies.size)
             assertEquals(Access.Isolated, ai.chat.targets.access)
             repeat(2) { index ->
@@ -1138,7 +1392,7 @@ class AssistantWorkflowTest {
             val item = ai.book.history.single { it.id == prior.getString("id") }
             assertEquals(Access.Confirm, item.targets.access)
             assertEquals("old-answer", item.turns.single().answer)
-            main { ai.restore(item) }
+            main { ai.restore(item, setOf(0)) }
             assertEquals(Access.Isolated, ai.chat.targets.access)
             assertNotEquals(item.id, ai.chat.id)
             assertNull(ai.pending)

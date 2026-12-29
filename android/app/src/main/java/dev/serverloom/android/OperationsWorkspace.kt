@@ -18,7 +18,7 @@ import org.json.JSONObject
 
 /** The only code that connects an approved CMR operation to the mobile SSH core. */
 internal class HostOperations(private val vm: LoomModel) {
-    data class Result(val output: String, val nonzero: Boolean = false, val fields: JSONObject? = null)
+    data class Result(val output: String, val exitCode: Int? = null, val fields: JSONObject? = null)
 
     // CMR invokes perform on an action worker. Only the foreground app can unlock an identity.
     fun run(host: Host, action: HostAction, valid: () -> Boolean, beforeCommand: () -> Unit): Result =
@@ -49,7 +49,7 @@ internal class HostOperations(private val vm: LoomModel) {
                                     appendLine("标准错误")
                                     appendLine(raw.getString("stderr"))
                                 }
-                            }, exit != 0)
+                            }, exit)
                         }
                         DIRECTORY_TOOL -> {
                             val folder = Folder.read(link.io { check(valid()); list(action.body) })
@@ -95,7 +95,7 @@ internal class DiagnosticGrant(
     actor: String,
     private val targets: DiagnosticTargets,
     val hosts: List<Host>,
-    val history: List<Exchange> = emptyList(),
+    val binding: String = newId(),
     val planRoot: Boolean = false,
     private val currentHosts: () -> Boolean,
 ) {
@@ -104,7 +104,8 @@ internal class DiagnosticGrant(
         actor,
         stableDigest("hosts", *targets.targets.map { it.id }.sorted().toTypedArray()),
         stableDigest(*targets.targets.flatMap { listOf(it.id, it.revision) }.toTypedArray()),
-        newId(),
+        stableDigest("native-conversation", binding, actor, targets.access.name, planRoot.toString(),
+            *hosts.map { stableDigest(*it.endpoint.toTypedArray()) }.toTypedArray()),
     )
     init { require(hosts.map { it.binding() } == targets.targets) }
     fun current(): Workspace.Scope? = if (active.get() && currentHosts()) scope else null
@@ -118,6 +119,8 @@ internal class OperationsWorkspace(
     private val journal: OperationJournal,
     private val operations: HostOperations,
     private val blocked: List<OperationNote>,
+    private val quoted: List<Exchange> = emptyList(),
+    private val requested: InspectionRequest? = null,
 ) : Workspace.Host {
     private class Request(val call: Workspace.Call, val action: HostAction, val host: Host) {
         val performed = AtomicBoolean(false)
@@ -126,9 +129,7 @@ internal class OperationsWorkspace(
 
     private val requests = ConcurrentHashMap<String, Request>()
     private val confirmed = ConcurrentHashMap.newKeySet<String>()
-    val verifiedCount: Int get() = confirmed.size
-    private val successes = ConcurrentHashMap.newKeySet<String>()
-    private val failures = ConcurrentHashMap.newKeySet<String>()
+    val returnedCount: Int get() = confirmed.size
     @Volatile var explanation: String = ""
         private set
 
@@ -138,10 +139,10 @@ internal class OperationsWorkspace(
     private val bound by lazy {
         check(!options.plan || grant.planRoot)
         val permissions = buildSet {
-            if (grant.history.isNotEmpty() || tools.isNotEmpty()) {
-                add(Capability.READ)
-                add(Capability.SHARE)
-            }
+            add(Capability.USER_INPUT)
+            // An explicit quote is attached to the selected turn once. Its text is never a tool.
+            add(Capability.READ)
+            add(Capability.SHARE)
             if (targets.access == Access.Confirm) add(Capability.EXECUTE)
         }
         val instructions = buildString {
@@ -194,14 +195,12 @@ internal class OperationsWorkspace(
             "$title ${rule.maxUses} 次 · ${action.preview}\n$fields"
         }
         return InspectionPreview(offer.goalId, offer.model, offer.prompt,
-            targets.host(alias, grant.hosts), alias, lines, offer.durationMillis / 1000)
+            targets.host(alias, grant.hosts), alias, lines, offer.durationMillis / 1000, requested?.objective == true)
     }
 
     override fun context(remainingCharacters: Int): List<Workspace.Evidence> {
-        val history = grant.history
-        if (history.isEmpty()) return emptyList()
-        val text = history.joinToString("\n") { "用户：${it.prompt}\n助手：${it.answer}" }
-            .takeLast(minOf(remainingCharacters / 2, 24_000))
+        if (quoted.isEmpty()) return emptyList()
+        val text = quoteText(quoted)
         return if (text.isBlank()) emptyList() else listOf(
             Workspace.Evidence("用户选择的历史对话文本", text, true)
                 .placement("history", stableDigest(text), 70, Workspace.Inclusion.REQUIRED),
@@ -213,7 +212,8 @@ internal class OperationsWorkspace(
         val scope = checkNotNull(current())
         val limit = space.budget
         journal.begin(id, discussion, request, stableDigest(scope.account), scope.resource, scope.revision,
-            stableDigest(scope.grant), limit.calls, limit.characters, limit.tokens, limit.millis)
+            stableDigest(scope.grant), limit.calls, limit.characters, limit.tokens, limit.millis,
+            grant.binding, grant.planRoot)
         check(current() == scope)
     }
 
@@ -342,16 +342,14 @@ internal class OperationsWorkspace(
             journal.update(call.operationId) {
                 it.copy(status = when {
                     !request.action.command -> Dispatch.Read
-                    result.nonzero -> Dispatch.Nonzero
+                    result.exitCode != 0 -> Dispatch.Nonzero
                     else -> Dispatch.Completed
-                })
+                }, exitCode = result.exitCode, quality = measure(request.action.tool, result.fields))
             }
             confirmed.add(call.operationId)
-            if (result.nonzero) failures.add(call.goalId) else successes.add(call.goalId)
             result.fields?.let { Receipt.structured(request.host.revision, it) }
                 ?: Receipt.confirmed(request.host.revision, safeShare(result.output))
         } catch (_: Exception) {
-            failures.add(call.goalId)
             if (issued.get()) {
                 explanation = "命令可能已交付，未收到完整回执。请先在操作记录中核实。"
                 Receipt.unknown()
@@ -363,5 +361,90 @@ internal class OperationsWorkspace(
         }
     }
 
-    override fun satisfied(goalId: String) = goalId in successes && goalId !in failures
+    override fun assess(goalId: String, operations: List<Goal.Operation>): Goal.Delivery {
+        if (current() == null) return Goal.Delivery(Goal.Verification.UNVERIFIABLE)
+        val notes = journal.list().filter { it.goal == goalId && it.actor == stableDigest(grant.scope.account) }
+        return diagnosticDelivery(targets, requested, notes, operations.any { it.status == Goal.Operation.Status.PENDING })
+    }
+}
+
+/** Distinguish a returned sample from a useful reading. No raw values enter the journal. */
+internal fun measure(tool: String, fields: JSONObject?): SampleQuality = when (tool) {
+    STATUS_TOOL -> {
+        val metrics = fields?.optJSONArray("metrics")
+        when {
+            fields?.optBoolean("stale") == true -> SampleQuality.Stale
+            metrics == null || (0 until metrics.length()).none { metrics.getJSONObject(it).has("value") } -> SampleQuality.Missing
+            (0 until metrics.length()).any { metrics.getJSONObject(it).optBoolean("incomplete") } -> SampleQuality.Incomplete
+            else -> SampleQuality.Valid
+        }
+    }
+    HISTORY_TOOL -> when {
+        fields == null || fields.optInt("valid") <= 0 -> SampleQuality.Missing
+        fields.optInt("missing") > 0 -> SampleQuality.Incomplete
+        else -> SampleQuality.Valid
+    }
+    else -> SampleQuality.None
+}
+
+internal fun OperationNote.summary(): String {
+    val result = when {
+        exitCode != null -> "退出码 $exitCode"
+        quality != SampleQuality.None -> quality.label
+        else -> status.text
+    }
+    val shared = when {
+        sentBy != DecisionBy.Unknown -> "已回传"
+        disclosure == Disclosure.Declined -> "拒绝回传"
+        disclosure == Disclosure.Draft -> "保留在草稿"
+        disclosure == Disclosure.Allowed -> "已同意，未核实回传"
+        else -> "未回传"
+    }
+    return "$title · $result · $shared"
+}
+
+/** A grant limits permitted actions. Only a separate, explicit inspection defines a deliverable. */
+internal fun diagnosticDelivery(
+    targets: DiagnosticTargets,
+    requested: InspectionRequest?,
+    rows: List<OperationNote>,
+    pending: Boolean = false,
+): Goal.Delivery {
+    if (pending || rows.any { it.uncertain })
+        return Goal.Delivery(Goal.Verification.UNVERIFIABLE, "", "", "远端结果待核对，不能重发命令", "")
+    if (rows.isEmpty() && requested == null) return Goal.Delivery(Goal.Verification.NOT_REQUIRED)
+    val facts = mutableListOf<String>()
+    val gaps = mutableListOf<String>()
+    for ((index, target) in targets.targets.withIndex()) {
+        val alias = targets.aliases[index]
+        val items = rows.filter { it.target == target }
+        val contract = requested?.takeIf { it.alias == alias }
+        if (items.isEmpty()) gaps.add("$alias 没有读数")
+        if (contract != null && items.isNotEmpty()) {
+            fun missing(name: String, body: String, hours: Int) = items.none {
+                it.tool == name && it.digest == stableDigest(name, body, hours.toString()) &&
+                    it.status == Dispatch.Read && it.quality == SampleQuality.Valid &&
+                    (!contract.share || it.sentBy != DecisionBy.Unknown)
+            }
+            if (contract.current && missing(STATUS_TOOL, "status", 0)) gaps.add("$alias 当前状态未核全")
+            if (contract.history && missing(HISTORY_TOOL, contract.metric, contract.hours))
+                gaps.add("$alias ${contract.metric} 近 ${contract.hours} 小时趋势未核全")
+        }
+        for (row in items.asReversed()) {
+            val label = "$alias ${row.summary()}"
+            val usable = row.status == Dispatch.Completed || row.status == Dispatch.Read &&
+                (row.tool !in setOf(STATUS_TOOL,HISTORY_TOOL) || row.quality == SampleQuality.Valid)
+            if (!usable || row.sentBy == DecisionBy.Unknown) gaps.add(label) else facts.add(label)
+        }
+    }
+    // Labels are generated locally and bounded by the per-turn 24-call budget.
+    val result = when {
+        gaps.isNotEmpty() -> Goal.Verification.PARTIAL
+        requested != null && targets.targets.size == 1 && requested.alias == targets.aliases.single() &&
+            facts.isNotEmpty() -> Goal.Verification.VERIFIED
+        else -> Goal.Verification.NEEDS_CONFIRMATION
+    }
+    return Goal.Delivery(result, if (requested != null) "已选巡检范围" else "仅核对实际操作",
+        facts.joinToString("\n").take(2048), if (result == Goal.Verification.NEEDS_CONFIRMATION)
+            "请核对诊断结论，操作回执不能证明问题已解决" else gaps.joinToString("\n").take(2048), "")
 }

@@ -40,6 +40,25 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
     var planRoot by mutableStateOf(false)
         private set
     private var grant: DiagnosticGrant? = null
+    private var rebind: DiagnosticAnchor? = null
+    private var branch = false
+    private var quotes = emptyList<Exchange>()
+    private var quoteRecipient: String? = null
+    private fun recipient() = stableDigest(actor.orEmpty(), destination.orEmpty(), selectedModel)
+    private var textOnlyStart = false
+    var reviewThread by mutableStateOf<Discussion?>(null)
+        private set
+    var question by mutableStateOf<DiagnosticQuestion?>(null)
+        private set
+    var adding by mutableStateOf(false)
+        private set
+    var activeTurn by mutableStateOf(false)
+        private set
+    var supplement by mutableStateOf("")
+    var runReview by mutableStateOf<RunReview?>(null)
+        private set
+    var runGroups by mutableStateOf<List<RunSelection>>(emptyList())
+        private set
     private var workspace: OperationsWorkspace? = null
     @Volatile private var actor: String? = null
     private var launched = false
@@ -93,6 +112,8 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         private set
     var checkRequest by mutableStateOf<ModelCheck?>(null)
         private set
+    var steps by mutableStateOf(emptyList<String>())
+        private set
     var progress by mutableStateOf("")
         private set
     var tokens by mutableLongStateOf(0)
@@ -138,6 +159,13 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         val ticket = generation
         val items = withContext(Dispatchers.IO) { journal.list() }
         if (generation == ticket && restored && vm.interactive) records = items
+        loadGroups()
+    }
+
+    private suspend fun loadGroups() {
+        val owner = actor
+        val groups = withContext(Dispatchers.IO) { if (owner == null) emptyList() else journal.groups(owner) }
+        if (actor == owner && restored && visible()) runGroups = groups
     }
 
     private fun choiceKey(model: String) =
@@ -157,6 +185,8 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         account = info.label
         chatGptUsage = info.supportsQuota
         actor = info.actor
+        runGroups = emptyList()
+        scope.launch { runCatching { loadGroups() } }
         connected = true
         catalog = info.models
         menus = info.thinking
@@ -298,6 +328,7 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         catalog = emptyList()
         menus = emptyMap()
         destination = null
+        runGroups = emptyList()
         services = emptyList()
         selectedModel = ""
         runtime.close()
@@ -418,6 +449,12 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
     private fun releaseConversation() {
         proposal = null
         inspection = null
+        rebind = null
+        branch = false
+        quotes = emptyList()
+        quoteRecipient = null
+        textOnlyStart = false
+        reviewThread = null
         grant?.revoke()
         grant = null
         previous?.let(runtime::unload)
@@ -427,6 +464,7 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
     private fun clearChat() {
         releaseConversation()
         hasInspectionDraft = false
+        supplement = ""
         planRoot = false
         chat = Discussion(options = chat.options)
         draft = ""
@@ -485,6 +523,10 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         }
         if (options.model !in catalog) {
             message = "模型不可用，请重新选择"
+            return
+        }
+        if (request?.objective == true && (options.plan || chat.turns.isNotEmpty() || target.access != Access.Monitor)) {
+            message = "持续巡检需在单台主机的空白只读对话中单独开启。"
             return
         }
         if (request != null && !request.valid(target)) {
@@ -559,12 +601,97 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         return true
     }
 
-    fun restore(item: Discussion) {
-        if (busy || streaming || item !in book.history) return
+    fun restore(item: Discussion, selected: Set<Int> = emptySet()) {
+        if (busy || streaming || !visible() || item !in book.history || selected.any { it !in item.turns.indices }) return
+        if (selected.isNotEmpty() && (actor == null || selectedModel !in catalog)) {
+            message = "请先确认模型接收方，再选择要引用的文字。"
+            return
+        }
+        val requested = item.turns.filterIndexed { index, _ -> index in selected }
+        if (quoteText(requested).length > 30_000) {
+            message = "所选文字过长，请减少引用轮次。没有截取或发送。"
+            return
+        }
         clearChat()
-        // The book contains user-visible text. It never provides runtime identifiers or authority.
         chat = chat.copy(turns = item.turns, at = item.at)
-        message = "已打开历史文字。下一次发送将开始仅对话的新目标。"
+        quotes = requested
+        quoteRecipient = if (requested.isEmpty()) null else recipient()
+        textOnlyStart = true
+        message = if (quotes.isEmpty()) "仅查看本机历史。下次提问独立发送，不会附带旧文字。"
+            else "下次独立提问将引用所选 ${quotes.size} 轮文字。未恢复主机或操作许可。"
+    }
+
+    fun dismissThread() { reviewThread = null }
+
+    fun startIndependent() {
+        if (busy || streaming || reviewThread == null) return
+        val text = draft
+        clearChat()
+        draft = text
+        message = "已保留草稿。请核对后发送，未带入历史或主机。"
+    }
+
+    fun resumeNative(item: Discussion, fork: Boolean) {
+        if (!visible() || busy || streaming || item !in book.history || !connected || needsReset && chat == item) return
+        val owner = actor ?: return
+        val ticket = generation
+        val currentDraft = if (item.id == chat.id) draft else ""
+        reviewThread = null
+        action("核对原生会话") {
+            val ref = withContext(Dispatchers.IO) { journal.anchor(item, owner) }
+            if (!visible() || ticket != generation || owner != actor || item !in book.history) return@action
+            if (ref == null) {
+                message = "当前账号没有可核对的原生会话。可选择查看文字或独立新建。"
+                return@action
+            }
+            if (item.targets.targets.any { it.find(vm.inventory.hosts)?.let(vm::available) != true }) {
+                message = "主机、身份或版本已变化，不能继续原会话。"
+                return@action
+            }
+            if (selectedModel !in catalog) {
+                message = "请先选择当前可用模型。"
+                return@action
+            }
+            clearChat()
+            chat = item.copy(id = if (fork) newId() else item.id, options = remembered(selectedModel, item.options.plan))
+            planRoot = ref.planRoot
+            draft = currentDraft
+            rebind = ref
+            branch = fork
+            message = if (fork) "发送时从核对的原生线程分支，审批重新确认。"
+                else "发送时核对原生线程。先前的巡检许可、计划确认和审批均不沿用。"
+        }
+    }
+
+    fun previewRuns(group: RunSelection) {
+        val owner = actor ?: return
+        if (!visible() || group !in runGroups || busy || streaming) return
+        val ticket = generation
+        action("检查运行记录") {
+            val review = runtime.reviewRuns(group, owner, { journal.mayRemove(group.ids) }) {
+                actor == owner && generation == ticket && visible()
+            }
+            if (actor == owner && generation == ticket && visible()) runReview = review
+        }
+    }
+
+    fun decideRuns(review: RunReview, approve: Boolean) {
+        if (review !== runReview || !visible() || busy || streaming) return
+        runReview = null
+        val owner = actor ?: return
+        action("核对运行记录") {
+            val g = review.group
+            if (!approve) { runtime.removeRuns(review, false); return@action }
+            val valid = withContext(Dispatchers.IO) { g in journal.groups(owner) && journal.mayRemove(g.ids) }
+            if (!review.ready || !valid || !visible() || owner != actor || !runtime.removeRuns(review, true)) {
+                message = "运行记录仍受保护，请重新核对。"
+                return@action
+            }
+            if (previous in g.ids || rebind?.id in g.ids) releaseConversation()
+            withContext(Dispatchers.IO) { journal.forgetRuns(g.ids) }
+            loadGroups()
+            message = "运行记录已移除。保留本机对话文字和独立操作记录。"
+        }
     }
 
     private suspend fun save(change: (AssistantBook) -> AssistantBook) {
@@ -700,7 +827,52 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
     }
 
     fun send() {
-        if (canSend) startTurn(null)
+        if (!canSend) return
+        if (chat.turns.isNotEmpty() && previous == null && rebind == null && !textOnlyStart) {
+            // Model controls may have changed after the saved exchange. Only the exact
+            // stored exchange can be the recovery anchor, never a newer or older answer.
+            reviewThread = book.history.singleOrNull { it.id == chat.id && it.turns == chat.turns &&
+                it.targets == chat.targets && it.options.plan == chat.options.plan } ?: chat
+            return
+        }
+        startTurn(null)
+    }
+
+    fun answerQuestion(item: DiagnosticQuestion, values: Map<String, String>) {
+        if (question !== item || deciding || !visible() || activeId != item.goal || grant?.current() == null) return
+        val reply = values.toMap()
+        if (reply.keys != item.fields.map { it.id }.toSet() || item.fields.any {
+                val value = reply[it.id].orEmpty()
+                value.isBlank() || value.length > 4096 || (!it.other && value !in it.options)
+            }) return
+        deciding = true
+        decision = scope.launch {
+            try {
+                val ok = runCatching { runtime.respond(item, reply) }.getOrDefault(false)
+                if (question === item) {
+                    if (ok) question = null else message = "问题已失效或回答未被接收。"
+                }
+            } finally {
+                if (decision === currentCoroutineContext().job) { decision = null; deciding = false }
+            }
+        }
+    }
+
+    fun steer() {
+        val id = activeId ?: return
+        val input = supplement
+        if (input.isBlank() || input.length > 4096 || adding || !activeTurn || deciding || !visible() ||
+            question != null || pending != null || grant?.current() == null) return
+        adding = true
+        val ticket = generation
+        scope.launch {
+            try {
+                val accepted = runCatching { runtime.steer(id, input) }.getOrDefault(false)
+                if (ticket != generation || activeId != id) return@launch
+                if (accepted && supplement == input) supplement = ""
+                message = if (accepted) "已向当前轮次追加指令。" else "未确认追加，保留草稿。不会自动重发。"
+            } finally { if (generation == ticket) adding = false }
+        }
     }
 
     fun executePlan(item: DiagnosticPlan) {
@@ -733,7 +905,20 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
             return
         }
         val ticket = generation
-        val authorization = grant ?: DiagnosticGrant(owner, selected, hosts, target.turns, planRoot) {
+        val prior = rebind
+        val fork = branch
+        if (quotes.isNotEmpty() && quoteRecipient != recipient()) {
+            message = "接收方或模型已变更。请重新选择要引用的历史，当前问题没有发出。"
+            return
+        }
+        val attached = quotes
+        val requested = inspection
+        if (requested?.objective == true && (target.turns.isNotEmpty() || target.options.plan ||
+                text.codePointCount(0, text.length) > 4000 || !requested.valid(selected))) {
+            message = "请在空白只读对话里描述单台主机的持续巡检，最多 4000 字。"
+            return
+        }
+        val authorization = grant ?: DiagnosticGrant(owner, selected, hosts, prior?.binding ?: newId(), planRoot) {
             generation == ticket && actor == owner && visible() && !vm.writing &&
                 hosts.all { vm.current(it) && vm.available(it) }
         }.also { grant = it }
@@ -750,16 +935,21 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         streaming = true
         progress = ""
         phase = "准备诊断目标"
-        val earlier = previous
-        val requested = inspection
+        val earlier = prior?.id ?: previous
         inspection = null
         proposal = null
+        rebind = null
+        textOnlyStart = false
+        branch = false
+        quotes = emptyList()
+        quoteRecipient = null
         running = scope.launch {
             var id: String? = null
             var finished = false
+            var uncertain = false
             try {
                 loadRecords()
-                if (selected.access == Access.Confirm && earlier == null) {
+                if (selected.access == Access.Confirm && (earlier == null || prior != null)) {
                     val principal = stableDigest(owner)
                     val unsynced = records.filter { note ->
                         note.actor == principal && note.needsInspection &&
@@ -770,12 +960,13 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
                 }
                 val tools = OperationsWorkspace(
                     authorization, selected, target.options, journal, HostOperations(vm),
-                    records.filter { it.uncertain },
+                    records.filter { it.uncertain }, attached, requested,
                 )
                 workspace = tools
                 val space = tools.workspace()
                 val request = newId()
-                id = runtime.startRegistered(space, target.options.model, text, earlier,
+                id = runtime.startRegistered(space, target.options.model, text, earlier, prior, fork,
+                    requested?.objective == true,
                     tools.rules(requested), { confirmInspection(tools.preview(it)) }) { goalId ->
                     tools.register(goalId, target.id, request, space)
                 }
@@ -788,11 +979,11 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
                         pending = null
                         error("本轮授权已失效")
                     }
-                    if (update.reset) pending = null
+                    if (update.reset) { pending = null; question = null }
                     last = goal
                     tokens = goal.tokens.toLong()
                     val report = goal.context
-                    val verified = tools.verifiedCount
+                    val received = tools.returnedCount
                     progress = buildList {
                         if (report != null) {
                             add("输入估算 ${report.estimatedTokens} tokens")
@@ -801,20 +992,28 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
                                 val excerpts = report.entries.count { it.status == dev.cmr.sdk.ContextReport.Status.EXCERPTED }
                                 add("资料完整 $included · 摘录 $excerpts · 跳过 ${report.entries.size - included - excerpts}")
                             }
-                            if (report.historyTrimmed) add("历史已裁剪")
                         }
-                        if (goal.calls > 0) add("已核实 $verified · 待核对 ${goal.pending}")
+                        if (goal.calls > 0) add("收到回执 $received · 待核对 ${goal.pending}")
+                        if (goal.coreTurns > 0 || goal.objective) add(goal.coreSummary())
                         val delegated = goal.decisions.count { it.allowed && it.source == Goal.Decision.Source.TASK }
                         if (delegated > 0) add("委托准入 $delegated 次")
                     }.joinToString(" · ")
                     reply = goal.answer
+                    steps = goal.plan.map { it.displayStep() }
                     pending = when {
                         approval == null -> null
                         pending?.review === approval.review -> pending
                         else -> tools.consent(approval)
                     }
+                    activeTurn = goal.state == Goal.State.ACTIVE
+                    question = goal.prompt?.let { p ->
+                        question?.takeIf { it.ticket == p.ticket } ?: DiagnosticQuestion(goal.id, p.ticket, p.questions.map {
+                            QuestionField(it.id, it.header, it.text, it.options, it.descriptions, it.allowOther)
+                        })
+                    }
                     paused = goal.state == Goal.State.PAUSED
                     phase = when (goal.state) {
+                        Goal.State.AWAITING_INPUT -> "等待回答问题"
                         Goal.State.AWAITING_APPROVAL ->
                             if (pending?.kind == ConsentKind.Share) "等待回传决定" else "等待本机批准"
                         Goal.State.PAUSED -> assistantError(goal.reason)
@@ -825,14 +1024,17 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
                     !goal.state.terminal() && goal.state != Goal.State.UNCERTAIN
                 }
                 val result = checkNotNull(last)
+                uncertain = result.state == Goal.State.UNCERTAIN || result.pending > 0
                 val settled = result.operations.filter { it.status != Goal.Operation.Status.PENDING }
                 if (settled.isNotEmpty()) withContext(Dispatchers.IO) {
                     journal.acknowledge(settled.map { it.id }.toSet())
                 }
                 if (result.state == Goal.State.FINISHED && authorization.current() != null) {
                     finished = true
-                    previous = id
-                    val next = target.append(text, result.answer)
+                    previous = id.takeIf { result.hasNativeThread }
+                    val next = target.append(text, result.answer, result.receiptSummary())
+                    if (result.hasNativeThread) withContext(Dispatchers.IO) { journal.completed(id, next) }
+                    else runtime.unload(id)
                     chat = next
                     hasInspectionDraft = false
                     if (target.options.plan && result.proposedPlan && result.pending == 0 &&
@@ -844,8 +1046,8 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
                         message = "计划过长或仍有待核对操作，无法直接执行。请缩小范围，重新规划。"
                     else if (proposal != null && hosts.isNotEmpty() && !result.businessVerified)
                         message = "计划已生成，尚未现场核实。"
-                    else if (hosts.isNotEmpty() && !result.businessVerified && message.isEmpty())
-                        message = "本轮没有核实成功的主机操作。请以操作记录为准。"
+                    else if (result.delivery?.status == Goal.Verification.PARTIAL && message.isEmpty())
+                        message = "本轮有未完成、未回传或缺测项，请核对操作记录。"
                     try {
                         save { it.save(next) }
                     } catch (e: CancellationException) {
@@ -854,7 +1056,7 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
                         message = "回复已显示，本轮未能保存到加密历史。"
                     }
                 } else {
-                    message = tools.explanation.ifEmpty { assistantError(result.reason) }
+                    message = if (uncertain) assistantError("RECEIPT_REQUIRED") else tools.explanation.ifEmpty { assistantError(result.reason) }
                     if (plan == null && result.calls == 0 && draft.isEmpty()) draft = text
                 }
                 loadRecords()
@@ -867,7 +1069,7 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
                 if (running === currentCoroutineContext().job) {
                     if (!finished) {
                         releaseConversation()
-                        id?.let { runtime.stop(it) }
+                        id?.let { if (uncertain) runtime.unload(it) else runtime.stop(it) }
                     }
                     resetGoal()
                 }
@@ -898,6 +1100,9 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         admission = null
         preview = null
         activeId = null
+        activeTurn = false
+        question = null
+        steps = emptyList()
         pending = null
         workspace = null
         paused = false
@@ -925,6 +1130,7 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
 
     fun leave() {
         usageVersion++
+        runReview = null
         checkRequest?.let(runtime::dismissCheck)
         checkRequest = null
         stop(true)
@@ -953,6 +1159,9 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         clearChat()
         book = AssistantBook()
         records = emptyList()
+        runGroups = emptyList()
+        supplement = ""
+        adding = false
         chat = Discussion()
         initialized = false
         account = null
@@ -964,3 +1173,36 @@ internal class Assistant(private val vm: LoomModel, private val scope: Coroutine
         if (!keepBrowserLogin || login == null || callbackReady) disconnect()
     }
 }
+
+internal fun Goal.coreSummary(): String {
+    val status = when (coreStatus) {
+        Goal.CoreStatus.ACTIVE -> "运行中"
+        Goal.CoreStatus.PAUSED -> "暂停"
+        Goal.CoreStatus.BLOCKED -> "受阻"
+        Goal.CoreStatus.USAGE_LIMITED -> "额度受限"
+        Goal.CoreStatus.BUDGET_LIMITED -> "预算已用尽"
+        Goal.CoreStatus.COMPLETE -> "已完成"
+        else -> "单轮对话"
+    }
+    return "Codex · $status · $coreTurns 轮"
+}
+
+internal fun Goal.PlanStep.displayStep(): String = when (status) {
+    Goal.PlanStep.Status.COMPLETED -> "已做 · $step"
+    Goal.PlanStep.Status.IN_PROGRESS -> "进行中 · $step"
+    else -> "待处理 · $step"
+}
+
+internal fun Goal.receiptSummary() = buildList {
+    if (objective || coreTurns > 0) add(coreSummary())
+    val result = delivery ?: return@buildList
+    when (result.status) {
+        Goal.Verification.PARTIAL -> add("部分完成")
+        Goal.Verification.NEEDS_CONFIRMATION -> add("结论待确认")
+        Goal.Verification.UNVERIFIABLE -> add("无法核实")
+        Goal.Verification.VERIFIED -> add("已核对本轮巡检读数")
+        else -> Unit
+    }
+    if (result.confirmed.isNotBlank()) add(result.confirmed)
+    if (result.remaining.isNotBlank()) add(result.remaining)
+}.joinToString("\n")

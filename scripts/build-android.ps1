@@ -5,11 +5,13 @@ param(
     [string]$WorkDir,
     [string]$Gradle,
     [string]$CmrSdkDir = $env:CMR_SDK_DIR,
+    [switch]$DebugOnly,
     [switch]$Sign,
     [switch]$InitializeSigning
 )
 $ErrorActionPreference='Stop'
 if (-not $IsWindows) { throw 'This build entry point creates the Windows companion as well as the Android APK.' }
+if ($DebugOnly -and ($Sign -or $InitializeSigning)) { throw 'Debug-only builds cannot use release signing.' }
 if ($InitializeSigning -and -not $Sign) { throw '-InitializeSigning requires -Sign.' }
 $repo = Split-Path -Parent $PSScriptRoot
 $spaceArgs = @('plan','android')
@@ -24,9 +26,16 @@ if (-not $env:ANDROID_HOME -or -not $env:JAVA_HOME) { throw 'Set ANDROID_HOME an
 if (-not $CmrSdkDir) { throw 'Set CMR_SDK_DIR or specify -CmrSdkDir with the pinned CMR release directory.' }
 $CmrSdkDir = (Get-Item -LiteralPath $CmrSdkDir).FullName
 $cmr = Get-Content -LiteralPath "$repo/android/cmr.lock.json" -Raw | ConvertFrom-Json
+if ($cmr.development -eq $true -and -not $DebugOnly) { throw 'The pinned development CMR build requires -DebugOnly.' }
 $cmrAar = Join-Path $CmrSdkDir $cmr.artifact
 if ((Get-FileHash -LiteralPath $cmrAar -Algorithm SHA256).Hash -ne $cmr.sha256) { throw 'Unexpected CMR runtime AAR.' }
 $ndk = Join-Path $env:ANDROID_HOME 'ndk/29.0.14206865'
+if ($DebugOnly -and !(Test-Path -LiteralPath $ndk) -and $env:ANDROID_NDK_HOME) {
+    $ndk = (Get-Item -LiteralPath $env:ANDROID_NDK_HOME).FullName
+    if (!(Select-String -LiteralPath "$ndk/source.properties" -Pattern '^Pkg\.Revision\s*=\s*29\.0\.14206865\s*$' -Quiet)) {
+        throw 'The debug build also requires NDK 29.0.14206865.'
+    }
+}
 foreach ($file in @("$ndk/source.properties","$env:ANDROID_HOME/build-tools/36.0.0/apksigner.bat","$env:JAVA_HOME/bin/java.exe","$repo/node_modules/@xterm/xterm/package.json")) {
     if (-not (Test-Path -LiteralPath $file)) { throw "Missing build dependency $file" }
 }
@@ -61,7 +70,8 @@ try {
         [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to)) | Out-Null
         Copy-Item -LiteralPath (Join-Path $repo $relative) -Destination $to
     }
-    node scripts/check-android-cmr.mjs
+    if ($DebugOnly) { node scripts/check-android-cmr.mjs }
+    else { node scripts/check-android-cmr.mjs --release }
     Assert-AndroidStep 'CMR boundary'
     node scripts/privacy-check.mjs
     Assert-AndroidStep 'privacy'
@@ -71,8 +81,10 @@ try {
     Assert-AndroidStep 'Go tests'
     go -C mobilecore install -mod=readonly golang.org/x/mobile/cmd/gobind golang.org/x/mobile/cmd/gomobile
     Assert-AndroidStep 'Go mobile tools'
-    go -C mobilecore build -mod=readonly -trimpath -buildvcs=false -ldflags '-s -w -buildid=' -o "$out/NodeTern-Relay.exe" ./cmd/relay
-    Assert-AndroidStep 'Windows relay'
+    if (!$DebugOnly) {
+        go -C mobilecore build -mod=readonly -trimpath -buildvcs=false -ldflags '-s -w -buildid=' -o "$out/NodeTern-Relay.exe" ./cmd/relay
+        Assert-AndroidStep 'Windows relay'
+    }
     Push-Location -LiteralPath "$repo/mobilecore"
     try {
         & "$env:GOBIN/gomobile.exe" bind '-target=android/arm64,android/amd64' -androidapi=29 -trimpath -ldflags '-s -w -buildid=' -o "$app/libs/mobilecore.aar" .
@@ -96,6 +108,14 @@ try {
     Assert-AndroidStep 'runtime dependency list'
     node scripts/android-notices.mjs $app
     Assert-AndroidStep 'notices'
+    if ($DebugOnly) {
+        & $Gradle -p $project --console=plain :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleDebugAndroidTest
+        Assert-AndroidStep 'Android tests and debug builds'
+        $apk = "$app/build/outputs/apk/debug/app-debug.apk"
+        Copy-Item -LiteralPath $apk -Destination "$out/NodeTern-debug.apk"
+        Write-Output "Debug APK in $out. Test APK stays in the build tree."
+        return
+    }
     & $Gradle -p $project --console=plain '-PserverloomAbiPackages=true' :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
     Assert-AndroidStep 'Android tests and release'
     $release = "$app/build/outputs/apk/release"

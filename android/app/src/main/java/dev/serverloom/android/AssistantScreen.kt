@@ -94,7 +94,7 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
         }
         GlassAction({ showAudit = false; history = true }, enabled = idle) { Icon(Icons.Outlined.History, "对话与审批记录") }
         GlassAction(
-            { if (ai.draft.isBlank()) ai.newChat() else confirmNew = true },
+            { if (ai.draft.isBlank() && ai.supplement.isBlank()) ai.newChat() else confirmNew = true },
             enabled = idle,
         ) {
             Icon(Icons.Outlined.AddComment, "新建对话", tint = Accent)
@@ -197,7 +197,12 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
     ) {
         chat.turns.forEachIndexed { i, entry ->
             item("u$i") { MessageBubble(entry.prompt, true) }
-            item("a$i") { MessageBubble(entry.answer, false) }
+            item("a$i") {
+                Column {
+                    MessageBubble(entry.answer, false)
+                    if (entry.receipt.isNotBlank()) Note(entry.receipt)
+                }
+            }
         }
         if (ai.streaming) {
             item("sending") { MessageBubble(ai.prompt, true) }
@@ -205,6 +210,7 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Note(ai.phase, Accent)
                     if (ai.progress.isNotBlank()) Note(ai.progress)
+                    ai.steps.forEach { Note(it) }
                     if (ai.paused) {
                         OutlinedButton(ai::resume) { Text("继续当前目标") }
                     } else if (ai.reply.isNotEmpty()) MessageBubble(ai.reply, false, streaming = true)
@@ -257,6 +263,17 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
         }
     }
     if (showEditor) {
+        if (ai.streaming || ai.supplement.isNotBlank()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(ai.supplement, { if (it.length <= 4096) ai.supplement = it },
+                    Modifier.weight(1f), enabled = !ai.adding, maxLines = 3,
+                    label = { Text(if (ai.streaming) "本轮补充指令" else "未确认送达的草稿") })
+                if (ai.streaming) TextButton(ai::steer, enabled = ai.activeTurn && !ai.adding &&
+                    !ai.deciding && ai.pending == null && ai.question == null && ai.supplement.isNotBlank()) { Text("追加") }
+                else TextButton({ ai.draft = ai.supplement; ai.supplement = "" },
+                    enabled = ai.draft.isEmpty() && !ai.adding) { Text("放入输入框") }
+            }
+        }
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp)
                 .phoneGlass("dock").padding(5.dp),
@@ -348,6 +365,8 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
             confirmForget = false
             ai.forgetLogin()
         }
+    ai.reviewThread?.let { ThreadReview(vm, it, true, ai::dismissThread) }
+    ai.question?.let { question -> key(question) { QuestionSheet(ai, question) } }
     ai.pending?.let { approval -> key(approval) { ApprovalSheet(ai, approval) } }
 }
 

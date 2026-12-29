@@ -1,9 +1,9 @@
 {
-  "version": "0.3.3",
-  "commit": "d90d468b7f1dd34ba982e080d20638c73277a2fe",
+  "version": "0.4.0",
+  "commit": "b8fe31bebee853df8b0e40ceeee437f368869f23",
   "coreVersion": "0.180.0",
   "artifact": "runtime-release.aar",
-  "sha256": "0fca32e6b09be97894a74ac06a6ed19f52deaf5f412f0ed418a41f287cb5fe80",
+  "sha256": "5090fd9d2ff559cf9650bebbcd3b3d6124dbfdf4c7140e0725240ae5cfd1431c",
   "abis": {
     "arm64-v8a": {
       "libcmr.so": "3db3bdaf9ac44e4ebfc5dad8593f3851b29efeb854668ebb288174cf219c987a",

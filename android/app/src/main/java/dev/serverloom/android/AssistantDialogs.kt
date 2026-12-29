@@ -101,7 +101,7 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
                     }
                 }
                 if (pinned && catalog.any { it != chat.options.model })
-                    Note("同一账号下换模型，下一轮沿用对话，审批重新确认。")
+                    Note("同一账号下换模型，下一轮可沿用已披露的对话和工具结果。操作需重新授权。")
                 if (selected != null) ThinkingControls(menu, model) { model = it }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -146,7 +146,8 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
             }
             if (access != Access.Isolated) {
                 if (picked.isNotEmpty()) item {
-                    InspectionControls(picked, vm.inventory.hosts, request) { request = it }
+                    InspectionControls(picked, vm.inventory.hosts, request,
+                        !pinned && !model.plan && picked.size == 1 && access == Access.Monitor) { request = it }
                 }
                 item {
                     if (vm.inventory.hosts.isEmpty()) Note("台账为空，请先从服务器页添加或导入连接。", Warning)
@@ -201,7 +202,9 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
         }
         Button(
             {
-                ai.choose(DiagnosticTargets(picked, access), model, request)
+                ai.choose(DiagnosticTargets(picked, access), model, request?.let {
+                    it.copy(objective = it.objective && !pinned && !model.plan && picked.size == 1 && access == Access.Monitor)
+                })
                 close()
             },
             Modifier.fillMaxWidth(),
@@ -221,16 +224,30 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
 internal fun AssistantHistory(vm: LoomModel, showAudit: Boolean, close: () -> Unit) {
     val ai = vm.assistant
     var audit by remember { mutableStateOf(showAudit) }
+    var runs by remember { mutableStateOf(false) }
     var check by remember { mutableStateOf<Pair<OperationNote, Boolean>?>(null) }
     var remove by remember { mutableStateOf<Discussion?>(null) }
     var resume by remember { mutableStateOf<Discussion?>(null) }
     AssistantSheet("本机记录", close) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            FilterChip(!audit, { audit = false }, { Text("对话") })
-            FilterChip(audit, { audit = true }, { Text("操作记录") })
+        Row(Modifier.phoneHorizontal(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            FilterChip(!audit && !runs, { audit = false; runs = false }, { Text("对话") })
+            FilterChip(audit && !runs, { audit = true; runs = false }, { Text("操作记录") })
+            FilterChip(runs, { runs = true }, { Text("运行记录") })
         }
-        if (audit) {
-            Note("本机仅保存操作摘要、授权决定和回执。待核实记录会一直保留。")
+        if (runs) {
+            Note("当前账号的本地运行记录，含原生线程与已发送的内容。线程文件受 Android 应用私有存储保护。")
+            if (ai.runGroups.isEmpty()) Note("未找到可核对的记录。")
+            if (ai.message.isNotBlank()) Note(ai.message, Warning)
+            PhoneList(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(ai.runGroups) { group ->
+                    val title = ai.book.history.firstOrNull { it.id == group.discussion }?.title
+                    Text(title ?: "仅有运行记录", maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Note("${group.at.moment(true)} · ${group.ids.size} 项任务")
+                    OutlinedButton({ ai.previewRuns(group) }, enabled = !ai.busy) { Text("检查依赖与占用") }
+                }
+            }
+        } else if (audit) {
+            Note("操作记录仅保存摘要、授权决定和回执。已回传内容还可能保留在原生线程中。待核实记录会一直保留。")
             if (ai.book.audit.isEmpty() && ai.records.isEmpty()) Note("暂无服务器工具调用。")
             PhoneList(
                 Modifier.weight(1f, fill = false),
@@ -245,6 +262,8 @@ internal fun AssistantHistory(vm: LoomModel, showAudit: Boolean, close: () -> Un
                         Section("$name · ${row.title}")
                         Note("${row.at.moment(true)} · ${row.status.text}",
                             if (row.uncertain || row.status == Dispatch.Nonzero) Warning else Accent)
+                        if (row.quality != SampleQuality.None) Note(row.quality.label)
+                        row.exitCode?.let { Note("退出码 $it") }
                         Note("操作决定 · ${row.admittedBy.label} · 账号标识 ${row.actor.take(8)}")
                         Note(if (row.sentBy == DecisionBy.Unknown) row.disclosure.text
                             else "已回传 · ${row.sentBy.label}")
@@ -334,19 +353,8 @@ internal fun AssistantHistory(vm: LoomModel, showAudit: Boolean, close: () -> Un
             remove = null
         }
     }
-    resume?.let { item ->
-        Confirm(
-            "打开对话？",
-            "仅载入历史文字，不恢复主机与权限。再次发送会把近期对话文字作为上下文交给当前账号。" +
-                if (ai.draft.isNotBlank()) "当前草稿将被替换。" else "",
-            "打开",
-            { resume = null },
-        ) {
-            ai.restore(item)
-            resume = null
-            close()
-        }
-    }
+    resume?.let { item -> ThreadReview(vm, item, false) { resume = null; close() } }
+    ai.runReview?.let { RunReviewSheet(ai, it) }
 }
 
 @Composable
@@ -386,7 +394,7 @@ private fun ThinkingControls(menu: ThinkingMenu, options: AssistantOptions, chan
 }
 
 @Composable
-private fun InspectionControls(picked: List<Binding>, hosts: List<Host>, value: InspectionRequest?,
+private fun InspectionControls(picked: List<Binding>, hosts: List<Host>, value: InspectionRequest?, canDelegate: Boolean,
                                update: (InspectionRequest?) -> Unit) {
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -426,6 +434,13 @@ private fun InspectionControls(picked: List<Binding>, hosts: List<Host>, value: 
             Checkbox(value.share, { update(value.copy(share = it)) })
             Text("允许回传所选统计摘要，每项一次")
         }
+        if (canDelegate) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(value.objective, { update(value.copy(objective = it)) })
+                Text("委托 Codex 在前台跨轮完成巡检")
+            }
+            Note("最多 24 次工具调用、10 分钟。上方许可仍仅限每项一次，超过次数或期限需要另行确认。")
+        }
         if (!value.current && !value.history) Note("请选择至少一项。", Warning)
     }
 }
@@ -441,8 +456,9 @@ internal fun InspectionSheet(ai: Assistant, item: InspectionPreview) {
             Note(item.host.pins.joinToString("\n"))
             Note("${ai.destination ?: ai.account} · ${item.model}")
             Text(item.prompt)
+            if (item.objective) Note("独立持续目标。Codex 可自主推进多轮，限前台 10 分钟、24 次工具调用、180000 tokens。仅开放单台主机的只读巡检。", Warning)
             item.rules.forEach { Note(it) }
-            Note("批准后仅前台 ${item.seconds} 秒有效。停止、锁屏或切出即失效。未列明的操作和回传仍需逐次确认。", Warning)
+            Note("批准后仅前台 ${item.seconds} 秒有效。停止、锁屏或切出即失效。范围外逐次确认。已回传摘要可用于同范围续聊和分支。", Warning)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             TextButton(cancel) { Text("取消发送") }
@@ -457,7 +473,7 @@ internal fun DiagnosticPlanSheet(ai: Assistant, item: DiagnosticPlan, close: () 
         Column(Modifier.weight(1f, fill = false).phoneVertical(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Section("${ai.destination ?: ai.account} · ${ai.selectedModel}")
-            Note("将沿用当前对话历史、原主机与${item.discussion.targets.access.title}范围。新目标需重新授权，文件工具保持关闭。")
+            Note("将完整提案交给新的执行线程。原主机与${item.discussion.targets.access.title}范围需重新核对，旧授权不继承，文件工具保持关闭。")
             if (ai.inspection != null) Note("开始前还会核对本轮连续巡检。")
             SelectionContainer { Text(item.text) }
         }
@@ -465,6 +481,109 @@ internal fun DiagnosticPlanSheet(ai: Assistant, item: DiagnosticPlan, close: () 
             TextButton(close) { Text("继续规划") }
             Button({ close(); ai.executePlan(item) },
                 enabled = ai.draft.isBlank() && !ai.needsReset && !ai.busy && !ai.streaming) { Text("确认执行") }
+        }
+    }
+}
+
+
+@Composable
+internal fun ThreadReview(vm: LoomModel, item: Discussion, current: Boolean, close: () -> Unit) {
+    val ai = vm.assistant
+    var selected by remember(item, ai.destination, ai.account, ai.selectedModel) { mutableStateOf(emptySet<Int>()) }
+    val text = quoteText(item.turns.filterIndexed { index, _ -> index in selected })
+    val available = item.targets.targets.all { it.find(vm.inventory.hosts)?.let(vm::available) == true }
+    val canUse = available && ai.account != null && ai.selectedModel in ai.catalog && item in ai.book.history
+    AssistantSheet("核对对话来源", close) {
+        PhoneList(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            item {
+                Section("${ai.destination ?: ai.account ?: "未登录"} · ${ai.selectedModel}")
+                Note("${item.title} · ${item.turns.size} 轮 · ${item.targets.access.title}")
+                Note("原生续聊和分支可使用原会话中已披露的文字与工具结果。需同一账号、原主机版本与工具范围，原有审批和巡检委托全部失效。", Warning)
+                if (!available) Note("主机版本或解锁状态已变化。", Warning)
+                if (item.options.plan) Note("继续只读规划。之前的计划不能直接执行。")
+                if (!current && (ai.draft.isNotBlank() || ai.supplement.isNotBlank())) Note("打开另一段对话将替换当前草稿。", Warning)
+            }
+            itemsIndexed(item.targets.targets) { index, target ->
+                val host = target.find(vm.inventory.hosts)
+                Note("S${index + 1} · ${host?.name ?: "原连接已变更"} · ${host?.address.orEmpty()}")
+            }
+            item {
+                Button({ close(); ai.resumeNative(item, false) }, Modifier.fillMaxWidth(), enabled = canUse && !ai.busy) {
+                    Text("按原范围继续")
+                }
+                OutlinedButton({ close(); ai.resumeNative(item, true) }, Modifier.fillMaxWidth(), enabled = canUse && !ai.busy) {
+                    Text("创建原生分支")
+                }
+                Note("只在下一次提问时发送。无法续接时不会改发历史文字。")
+            }
+            if (!current) {
+                item {
+                    Section("独立对话")
+                    Note("默认只在本机查看，不开放任何主机工具。可按轮选择要重新发给上方接收方的文字。")
+                    Note("已选 ${selected.size} 轮 · ${text.length} / 30000 字符", if (text.length > 30_000) Warning else Muted)
+                }
+                itemsIndexed(item.turns) { index, entry ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(index in selected, { on -> selected = if (on) selected + index else selected - index })
+                        Text("第 ${index + 1} 轮 · ${entry.prompt.take(52)}")
+                    }
+                    if (index in selected) SelectionContainer { Text(quoteText(listOf(entry))) }
+                }
+            }
+        }
+        if (current) TextButton({ ai.startIndependent(); close() }) { Text("保留草稿，另开独立对话") }
+        else Button({ ai.restore(item, selected); close() }, Modifier.fillMaxWidth(),
+            enabled = !ai.busy && text.length <= 30_000 && (selected.isEmpty() || (ai.account != null && ai.selectedModel in ai.catalog))) {
+            Text(if (selected.isEmpty()) "只查看本机文字" else "仅引用所选 ${selected.size} 轮")
+        }
+    }
+}
+
+@Composable
+internal fun QuestionSheet(ai: Assistant, item: DiagnosticQuestion) {
+    val answers = remember(item) { mutableStateMapOf<String, String>() }
+    val stop = { ai.stop() }
+    AssistantSheet("回答 Codex 的问题", stop) {
+        Column(Modifier.weight(1f, fill = false).phoneVertical(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Note("将向 ${ai.destination ?: ai.account} 发送回答。回答不授予操作权限。请勿填写口令、私钥或令牌。", Warning)
+            item.fields.forEach { field ->
+                Section(field.header)
+                Text(field.text)
+                field.options.forEachIndexed { index, option ->
+                    Row(Modifier.fillMaxWidth().clickable(!ai.deciding) { answers[field.id] = option },
+                        verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(answers[field.id] == option, null)
+                        Column(Modifier.padding(8.dp)) {
+                            Text(option)
+                            field.descriptions.getOrNull(index)?.takeIf { it.isNotBlank() }?.let { Note(it) }
+                        }
+                    }
+                }
+                if (field.other || field.options.isEmpty()) OutlinedTextField(
+                    answers[field.id].orEmpty(), { if (it.length <= 4096) answers[field.id] = it },
+                    Modifier.fillMaxWidth(), enabled = !ai.deciding, label = { Text("填写回答") }, maxLines = 5)
+            }
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(stop) { Text("停止本轮") }
+            Button({ ai.answerQuestion(item, answers.toMap()) },
+                enabled = !ai.deciding && item.fields.all { !answers[it.id].isNullOrBlank() }) { Text("发送回答") }
+        }
+    }
+}
+
+@Composable
+internal fun RunReviewSheet(ai: Assistant, item: RunReview) {
+    val cancel = { ai.decideRuns(item, false) }
+    AssistantSheet("核对运行数据", cancel) {
+        Note("本次共 ${item.count} 项任务，${item.threads} 条独立原生线程。运行记录 ${item.size} 字节，不含线程文件与索引。")
+        if (item.dependencies > 0) Note("其他分支或后续任务仍引用这些记录，涉及 ${item.dependencies} 项关联记录。", Warning)
+        if (!item.ready) Note("存在依赖、未决回执或仍在使用的记录，当前无法移除。", Warning)
+        Note("移除后无法从这些记录续聊。保留巡燕的对话文字、操作记录、主机和登录。已发送给服务商的内容不受影响。")
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(cancel) { Text("保留") }
+            Button({ ai.decideRuns(item, true) }, enabled = item.ready && !ai.busy) { Text("永久移除运行记录") }
         }
     }
 }
@@ -498,7 +617,7 @@ internal fun ApprovalSheet(ai: Assistant, item: Consent) {
                 if (!share) Note(h.pins.joinToString("\n"))
             }
             if (share) {
-                Note("请检查全部内容，自动遮盖可能遗漏机密。编辑后仅存入本轮草稿，原结果不会回传。", Warning)
+                Note("请检查全部内容，自动遮盖可能遗漏机密。回传后原生线程可保留内容供续聊和分支使用。编辑后仅放入本机草稿，原结果不会回传。", Warning)
                 OutlinedTextField(
                     reply,
                     { reply = it.take(24576) },

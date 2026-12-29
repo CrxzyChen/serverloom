@@ -129,6 +129,59 @@ class OperationsPolicyTest {
         }
     }
 
+
+    @Test fun freshPermissionAndStableConversationAreSeparate() {
+        val read = first.copy(access = Access.Monitor)
+        val firstAccess = DiagnosticGrant("actor", read, listOf(host)) { true }
+        val key = firstAccess.binding
+        firstAccess.revoke()
+        val next = DiagnosticGrant("actor", read, listOf(host), key) { true }
+        assertNull(firstAccess.current())
+        assertNotNull(next.current())
+        assertEquals(firstAccess.scope.grant, next.scope.grant)
+        assertNotEquals(next.scope.grant, DiagnosticGrant("other",read,listOf(host),key) { true }.scope.grant)
+        assertNotEquals(next.scope.grant, DiagnosticGrant("actor",first,listOf(host),key) { true }.scope.grant)
+        assertNotEquals(next.scope.grant, DiagnosticGrant("actor",read,listOf(host),key,true) { true }.scope.grant)
+        assertFalse(InspectionRequest("S1",objective=true).valid(first))
+        assertTrue(InspectionRequest("S1",objective=true).valid(read))
+        val long = "头" + "字".repeat(25_000) + "尾"
+        val text = quoteText(listOf(Exchange("旧问题",long)))
+        assertTrue(text.startsWith("用户：旧问题"))
+        assertTrue(text.endsWith(long))
+    }
+
+    @Test fun perHostEvidenceSeparatesNonzeroMissingAndUnsent() {
+        val second = host.copy(id = newId())
+        val targets = DiagnosticTargets(listOf(host.binding(), second.binding()),Access.Monitor)
+        val read = note(Dispatch.Read).copy(tool = STATUS_TOOL, title = "状态", quality = SampleQuality.Valid,
+            sentBy = DecisionBy.Task, disclosure = Disclosure.Allowed, digest = stableDigest(STATUS_TOOL,"status","0"))
+        val request = InspectionRequest("S1",history = false,share=true)
+        fun compare(vararg others: OperationNote) = diagnosticDelivery(targets,null,listOf(read) + others)
+        assertEquals("NOT_REQUIRED",diagnosticDelivery(targets,null,emptyList()).status.name)
+        assertEquals("PARTIAL",compare().status.name)
+        assertTrue("S2" in compare().remaining)
+        val other = read.copy(target = second.binding())
+        for (quality in listOf(SampleQuality.Missing,SampleQuality.Stale,SampleQuality.Incomplete)){
+            val result = compare(other.copy(quality = quality))
+            assertEquals("PARTIAL",result.status.name)
+            assertTrue(quality.label in result.remaining)
+        }
+        val withheld = other.copy(sentBy = DecisionBy.Unknown,disclosure = Disclosure.Declined)
+        assertTrue("拒绝回传" in compare(withheld).remaining)
+        assertTrue("已拒绝操作" in compare(other.copy(status = Dispatch.Refused,quality=SampleQuality.None)).remaining)
+        assertEquals("NEEDS_CONFIRMATION",compare(other).status.name)
+        assertEquals("PARTIAL",diagnosticDelivery(targets,request,listOf(read)).status.name)
+        assertEquals("NEEDS_CONFIRMATION",diagnosticDelivery(targets,request,listOf(read,other)).status.name)
+        assertEquals("VERIFIED",diagnosticDelivery(first.copy(access=Access.Monitor),request,listOf(read)).status.name)
+        assertEquals("PARTIAL",diagnosticDelivery(targets,request.copy(history=true),listOf(read)).status.name)
+        assertEquals("UNVERIFIABLE",diagnosticDelivery(first,null,listOf(note(Dispatch.Pending))).status.name)
+        val code = note(Dispatch.Nonzero).copy(exitCode = 7, disclosure = Disclosure.Declined)
+        val result = diagnosticDelivery(first,null,listOf(code))
+        assertEquals("PARTIAL",result.status.name)
+        assertTrue("退出码 7" in result.remaining && "拒绝回传" in result.remaining)
+        assertEquals(code,OperationNote.read(code.json()))
+    }
+
     private fun note(status: Dispatch = Dispatch.Approved) = OperationNote(
         1, newId(), newId(), stableDigest("person"), "hosts", host.binding(),
         stableDigest(*host.endpoint.toTypedArray()), COMMAND_TOOL, "SSH 命令", stableDigest("uptime"), status,

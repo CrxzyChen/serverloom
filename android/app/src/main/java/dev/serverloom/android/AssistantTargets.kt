@@ -49,8 +49,10 @@ internal data class InspectionRequest(
     val metric: String = "disk",
     val hours: Int = 6,
     val share: Boolean = false,
+    val objective: Boolean = false,
 ) {
     fun valid(targets: DiagnosticTargets) = alias in targets.aliases && (current || history) &&
+        (!objective || (targets.access == Access.Monitor && targets.targets.size == 1)) &&
         defaults.any { it.id == metric } && hours in listOf(1, 6, 24)
 }
 
@@ -62,7 +64,18 @@ internal class InspectionPreview(
     val alias: String,
     val rules: List<String>,
     val seconds: Long,
+    val objective: Boolean = false,
 )
+
+internal fun quoteText(turns: List<Exchange>) =
+    turns.joinToString("\n") { "用户：${it.prompt}\n助手：${it.answer}" }
+
+internal data class QuestionField(
+    val id: String, val header: String, val text: String, val options: List<String>,
+    val descriptions: List<String>, val other: Boolean,
+)
+internal class DiagnosticQuestion(val goal: String, val ticket: String, val fields: List<QuestionField>)
+
 
 internal class DiagnosticPlan(val parent: String, val text: String, val discussion: Discussion)
 

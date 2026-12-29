@@ -21,7 +21,7 @@ const stage = resolve(app, '../..')
 const lines = [
   'NodeTern Android and optional Windows relay',
   await read(join(repo, 'LICENSE')),
-  `Codex Mobile Runtime ${cmr.version} · SHA-256 ${cmr.sha256}`,
+  `Codex Mobile Runtime ${cmr.version}${cmr.development ? ' development' : ''} · SHA-256 ${cmr.sha256}`,
   await read(join(stage, 'NOTICE.txt')),
   await read(join(stage, 'CODEX-NOTICE.txt')),
   'MIT License for the Ratatui-derived code above',

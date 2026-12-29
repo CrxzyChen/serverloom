@@ -4,6 +4,11 @@ plugins {
 }
 
 def cmr = new groovy.json.JsonSlurper().parse(rootProject.file('cmr.lock.json'))
+if (cmr.development == true) {
+    tasks.matching { it.name == 'preReleaseBuild' }.configureEach {
+        doFirst { throw new GradleException('Choose a published CMR SDK before making a release build.') }
+    }
+}
 def cmrLibraries = cmr.abis.values().collect { it.keySet().toList().sort() }.unique()
 if (cmrLibraries.size() != 1 || !cmrLibraries.first().every { it ==~ /lib[a-z0-9_]+\.so/ }) {
     throw new GradleException('CMR ABIs must provide the same native library set.')
@@ -21,7 +26,7 @@ def verifyCmr = tasks.register('verifyCmr') {
             while ((n = input.read(block)) > 0) digest.update(block, 0, n)
         }
         if (digest.digest().encodeHex().toString() != cmr.sha256) {
-            throw new GradleException("Unexpected CMR AAR. Supply the pinned CMR release.")
+            throw new GradleException("Unexpected CMR AAR. Supply the locked CMR build.")
         }
         if (!fileTree('src/main/jniLibs').isEmpty()) {
             throw new GradleException('Use a clean staging directory. CMR ships its own native files.')
@@ -38,8 +43,8 @@ android {
         applicationId 'dev.serverloom.android'
         minSdk 29
         targetSdk 37
-        versionCode 117
-        versionName '0.1.0-beta.13'
+        versionCode 118
+        versionName '0.1.0-beta.14'
         buildConfigField 'String', 'CMR_VERSION', '"' + cmr.version + '"'
         buildConfigField 'String', 'CMR_LIBRARIES', '"' + cmrLibraries.first().join(',') + '"'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'

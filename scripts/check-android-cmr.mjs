@@ -19,8 +19,13 @@ assert.equal(sdk.artifact, 'runtime-release.aar')
 assert.match(sdk.version, /^\d+\.\d+\.\d+[-.a-z0-9]*$/)
 const digest = /^[0-9a-f]{64}$/
 assert.match(sdk.sha256, digest)
-assert(!('development' in sdk), 'Use the published CMR SDK only')
-assert.match(sdk.commit, /^[0-9a-f]{40}$/)
+if (sdk.development === true) {
+  assert.match(sdk.baseCommit, /^[0-9a-f]{40}$/)
+  assert(!sdk.commit && !process.argv.includes('--release'), 'Use the published CMR SDK for releases')
+} else {
+  assert(!('development' in sdk))
+  assert.match(sdk.commit, /^[0-9a-f]{40}$/)
+}
 assert.match(sdk.coreVersion, /^\d+\.\d+\.\d+$/)
 assert.deepEqual(Object.keys(sdk.abis).sort(), ['arm64-v8a', 'x86_64'])
 for (const contents of Object.values(sdk.abis)) {
@@ -56,15 +61,21 @@ for (const path of files) {
 assert.equal(opens, 1, `Expected a single CMR owner in ${basename(owner)}`)
 const adapter = await read(owner)
 for (const method of ['createGoal', 'createFollowUp', 'start', 'watch', 'recover', 'inspectReceipts', 'choose',
-    'readQuota', 'runData', 'disconnect', 'capabilities', 'prepareGrant', 'startApproved', 'revokeGrant']) {
+    'readQuota', 'runData', 'disconnect', 'capabilities', 'prepareGrant', 'startApproved', 'revokeGrant',
+    'createObjective', 'respond', 'steer', 'inspect', 'prepareDeletion', 'delete']) {
   assert(adapter.includes('.' + method + '('), 'CMR integration missing ' + method)
 }
 assert.doesNotMatch(adapter, /\.(?:submit|follow|observe)\s*\(/)
-assert.match(adapter, /\.createFollowUp\(\s*previous,\s*space,\s*text,\s*false,\s*model\s*\)/)
-assert.doesNotMatch(adapter, /\.(?:prepareDeletion|delete|onIdle)\s*\(/, 'Runtime usage must be read-only')
+assert.match(adapter, /\.createFollowUp\(\s*previous,\s*space,\s*text,\s*branch,\s*model\s*\)/)
+assert.doesNotMatch(adapter, /\.onIdle\s*\(/, 'Deletion is an explicit local decision')
+assert.equal(adapter.match(/\.delete\s*\(/g)?.length, 1)
+assert.match(adapter, /cmr\.runData\(\)\.delete\(review\.plan, approved\)/)
+assert.doesNotMatch((await read(tools)), /override fun satisfied\b|\.takeLast\(/)
+assert.match((await read(tools)), /override fun assess\(/)
 const gradle = await read('android/app/build.gradle')
 assert.match(gradle, /implementation files\(cmrRuntime\)/)
 assert.match(gradle, /dependsOn verifyCmr/)
+if (sdk.development) assert.match(gradle, /preReleaseBuild/)
 assert.match(await read(tools), /Workspace\.Policy\.FOREGROUND/)
 assert.match(await read('android/app/src/main/AndroidManifest.xml'), /android:usesCleartextTraffic="false"/)
-console.log(`Android CMR ${sdk.version} boundary check passed. One mobile runtime owner.`)
+console.log(`Android CMR ${sdk.version}${sdk.development ? ' development ' + sdk.sha256.slice(0, 12) : ''} boundary check passed. One mobile runtime owner.`)

@@ -4,8 +4,8 @@ import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class Exchange(val prompt: String, val answer: String) {
-    fun json() = obj("prompt" to prompt, "answer" to answer)
+internal data class Exchange(val prompt: String, val answer: String, val receipt: String = "") {
+    fun json() = obj("prompt" to prompt, "answer" to answer, "receipt" to receipt)
 }
 
 internal data class Discussion(
@@ -18,8 +18,8 @@ internal data class Discussion(
     val title
         get() = turns.firstOrNull()?.prompt?.lineSequence()?.firstOrNull()?.take(48).orEmpty()
 
-    fun append(prompt: String, answer: String): Discussion {
-        val recent = (turns + Exchange(prompt, answer)).takeLast(20)
+    fun append(prompt: String, answer: String, receipt: String = ""): Discussion {
+        val recent = (turns + Exchange(prompt, answer, receipt)).takeLast(20)
         var size = 0
         val keep =
             recent
@@ -59,7 +59,7 @@ internal data class Discussion(
                 AssistantOptions(o.getString("model"), o.getBoolean("plan"),
                     o.optString("thinking"), o.optBoolean("priority"), o.optString("ordinary")),
                 o.getJSONArray("turns").mapObjects {
-                    Exchange(it.getString("prompt"), it.getString("answer"))
+                    Exchange(it.getString("prompt"), it.getString("answer"), it.optString("receipt"))
                 },
                 o.getLong("at"),
             )

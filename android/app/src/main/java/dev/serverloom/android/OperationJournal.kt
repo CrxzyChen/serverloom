@@ -18,6 +18,23 @@ internal fun stableDigest(vararg fields: String): String {
     return hash.digest().joinToString("") { "%02x".format(it) }
 }
 
+/** A thread reference is useful only after a fresh scope check. It carries no approvals. */
+internal data class DiagnosticAnchor(
+    val id: String,
+    val binding: String,
+    val options: AssistantOptions,
+    val planRoot: Boolean,
+    val grantDigest: String,
+)
+
+internal data class RunSelection(val discussion: String, val resource: String, val ids: Set<String>, val at: Long)
+
+internal fun Discussion.stamp() = stableDigest(
+    id, targets.access.name, options.model, options.effort, options.fast.toString(), options.plan.toString(),
+    *targets.targets.flatMap { listOf(it.id, it.revision) }.toTypedArray(),
+    *turns.flatMap { listOf(it.prompt, it.answer) }.toTypedArray(),
+)
+
 internal enum class Dispatch(val text: String) {
     Refused("已拒绝操作"),
     Approved("已批准，尚未发出"),
@@ -32,6 +49,10 @@ internal enum class Dispatch(val text: String) {
 
 internal enum class DecisionBy(val label: String) {
     Unknown("未记录"), User("逐次确认"), Task("本轮委托"), Host("宿主"),
+}
+
+internal enum class SampleQuality(val label: String) {
+    None(""), Valid("有读数"), Incomplete("部分缺测"), Missing("无读数"), Stale("采样已过期"),
 }
 
 internal enum class Disclosure(val text: String) {
@@ -57,6 +78,8 @@ internal data class OperationNote(
     val admittedBy: DecisionBy = DecisionBy.Unknown,
     val sentBy: DecisionBy = DecisionBy.Unknown,
     val attemptDigest: String = "",
+    val quality: SampleQuality = SampleQuality.None,
+    val exitCode: Int? = null,
 ) {
     val uncertain get() = status == Dispatch.Pending
     val needsInspection get() = tool == COMMAND_TOOL && !synchronizedReceipt &&
@@ -75,6 +98,7 @@ internal data class OperationNote(
         "endpoint" to endpoint, "tool" to tool, "title" to title, "digest" to digest,
         "admittedBy" to admittedBy.name, "sentBy" to sentBy.name, "attempt" to attemptDigest,
         "status" to status.name, "disclosure" to disclosure.name, "checkedAt" to checkedAt, "synchronized" to synchronizedReceipt,
+        "quality" to quality.name, "exit" to exitCode,
     )
 
     companion object {
@@ -86,6 +110,7 @@ internal data class OperationNote(
             o.getLong("checkedAt"), o.optBoolean("synchronized"),
             DecisionBy.valueOf(o.optString("admittedBy", "Unknown")),
             DecisionBy.valueOf(o.optString("sentBy", "Unknown")), o.optString("attempt"),
+            SampleQuality.valueOf(o.optString("quality", "None")), o.optInt("exit").takeUnless { o.isNull("exit") },
         )
     }
 }
@@ -101,7 +126,11 @@ internal fun List<OperationNote>.record(next: OperationNote): List<OperationNote
         }
     } else {
         check(prior.copy(status = next.status, disclosure = next.disclosure,
-            checkedAt = next.checkedAt, sentBy = next.sentBy) == next)
+            checkedAt = next.checkedAt, sentBy = next.sentBy, quality = next.quality, exitCode = next.exitCode) == next)
+        if (prior.quality != next.quality) check(prior.status == Dispatch.Approved && next.status == Dispatch.Read &&
+            next.tool in setOf(STATUS_TOOL, HISTORY_TOOL))
+        if (prior.exitCode != next.exitCode) check(prior.status == Dispatch.Pending && next.tool == COMMAND_TOOL &&
+            next.exitCode != null && next.status == if (next.exitCode == 0) Dispatch.Completed else Dispatch.Nonzero)
         if (next.sentBy != prior.sentBy) {
             check(prior.sentBy == DecisionBy.Unknown && next.disclosure == Disclosure.Allowed &&
                 prior.disclosure in setOf(Disclosure.None, Disclosure.Allowed) &&
@@ -143,14 +172,55 @@ internal class OperationJournal(context: Context) {
     fun begin(
         id: String, discussion: String, request: String, account: String, resource: String,
         revision: String, grantDigest: String, calls: Int, characters: Int, tokens: Int, millis: Long,
+        binding: String, planRoot: Boolean,
     ) = synchronized(gate) {
         val recent = registrations.load()?.getJSONArray("goals")?.mapObjects { it }.orEmpty()
         check(recent.none { it.getString("id") == id || it.getString("request") == request })
         val item = obj("id" to id, "discussion" to discussion, "request" to request,
             "account" to account, "resource" to resource, "revision" to revision,
             "grantDigest" to grantDigest, "at" to nowSeconds(), "calls" to calls,
-            "characters" to characters, "tokens" to tokens, "millis" to millis)
-        registrations.save(obj("goals" to JSONArray(listOf(item) + recent.take(199))))
+            "characters" to characters, "tokens" to tokens, "millis" to millis,
+            "binding" to binding, "planRoot" to planRoot)
+        registrations.save(obj("goals" to JSONArray(listOf(item) + recent)))
+    }
+
+    private fun goals() = registrations.load()?.getJSONArray("goals")?.mapObjects { it }.orEmpty()
+
+    fun completed(id: String, discussion: Discussion) = synchronized(gate) {
+        val all = goals()
+        val row = all.single { it.getString("id") == id }
+        check(row.getString("discussion") == discussion.id)
+        row.put("completedStamp", discussion.stamp())
+        registrations.save(obj("goals" to JSONArray(all)))
+    }
+
+    fun anchor(item: Discussion, actor: String): DiagnosticAnchor? = synchronized(gate) {
+        val stamp = item.stamp()
+        val entry = goals().firstOrNull { it.optString("discussion") == item.id && it.has("completedStamp") }
+            ?: return@synchronized null
+        if (entry.optString("account") != stableDigest(actor) || entry.optString("completedStamp") != stamp)
+            return@synchronized null
+        DiagnosticAnchor(entry.getString("id"), entry.getString("binding"), item.options,
+            entry.getBoolean("planRoot"), entry.getString("grantDigest"))
+    }
+
+    fun groups(actor: String): List<RunSelection> = synchronized(gate) {
+        val account = stableDigest(actor)
+        goals().filter { it.optString("account") == account }
+            .groupBy { it.getString("discussion") to it.getString("resource") }.map { (key, rows) ->
+                RunSelection(key.first, key.second, rows.map { it.getString("id") }.toSet(),
+                    rows.maxOf { it.getLong("at") })
+            }
+    }
+
+    fun mayRemove(ids: Set<String>): Boolean = synchronized(gate) {
+        read().none { it.goal in ids && (it.uncertain || it.needsInspection) }
+    }
+
+    fun forgetRuns(ids: Set<String>) = synchronized(gate) {
+        check(ids.isNotEmpty() && mayRemove(ids))
+        val retained = goals().filterNot { it.getString("id") in ids }
+        registrations.save(obj("goals" to JSONArray(retained)))
     }
 
     private fun read(): List<OperationNote> {

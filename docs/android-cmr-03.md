@@ -2,6 +2,8 @@
 
 适用于 Android Beta.13，构建 117。发布包下载和升级注意事项见 [Beta.13 说明](android-beta.13.md)。桌面端、SSH 客户端和巡检计划仍可独立使用。[P6 联合验收](android-cmr-p6.md)保留此前安装包的历史记录。
 
+Android Beta.14 起使用 CMR 0.4.0。原生线程与授权迁移见[新版说明](android-beta.14.md)。
+
 ## 一次诊断如何执行
 
 - `LoomApp` 的 `AssistantRuntime` 独占 `ModelConnections`。在「账号和用量」中使用「连接自建 Responses 服务」，或选择官方登录。模型不可用时保留草稿、主机列表和手动巡检入口。
