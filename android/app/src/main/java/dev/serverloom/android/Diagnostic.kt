@@ -16,7 +16,6 @@ import kotlinx.coroutines.*
 internal fun fleetDraft(readings: List<FleetEvidence>, at: Long): String {
     require(readings.size in 1..8)
     return buildString {
-        appendLine("请对照以下巡检快照，按风险排序，区分已确认异常、过期读数和缺测。逐台列出证据和下一步核查建议。")
         appendLine("汇总时间  " + at.moment(true))
         readings.forEachIndexed { i, row ->
             appendLine()
@@ -94,7 +93,7 @@ internal fun FleetReview(vm: LoomModel, rows: List<FleetEvidence>, close: () -> 
                     Note(if (available) "允许助手继续查询所选主机的指标和历史摘要。" else "存在未配置或未解锁的主机，仅可使用快照。")
                 }
             }
-            Note("不带主机名、地址或凭据。进入助手后仍须手动发送。", Accent)
+            Note("不带主机名、地址或凭据。进入助手后请填写问题再发送。", Accent)
             Button(
                 {
                     vm.assistant.startComparison(
@@ -144,7 +143,6 @@ internal fun relatedIncidents(event: Incident, history: List<Incident>): List<In
 }
 
 internal fun incidentDraft(event: Incident, history: List<Incident>? = null, log: String = ""): String = buildString {
-    appendLine("请复盘这条巡检事件，说明已知事实、可能原因和需要补查的指标。")
     appendLine("规则  " + (rules[event.rule] ?: "其他"))
     appendLine("触发时间  " + event.since.moment(true))
     if (event.recovery) appendLine("恢复时间  " + event.at.moment(true))
@@ -168,7 +166,7 @@ internal fun incidentDraft(event: Incident, history: List<Incident>? = null, log
         appendLine(localLogCounts(log))
         appendLine("关键词只表示命中行数，同一行可重复计类，时间和因果关系未经核实。")
     }
-    append("以上为历史记录，不能代表当前状态。请区分事实与推测，并建议如何用只读检查验证恢复。")
+    append("以上为历史记录，不能代表当前状态。")
 }
 
 // Accept numerical readings and predefined labels only. Do not export remote
@@ -203,8 +201,8 @@ internal fun diagnostic(status: Status, limits: List<Metric>, now: Long, patrol:
         appendLine(m.label + "  " + m.display(value) + label + m.display(m.high) + "  " + mark)
     }
     appendLine()
-    append(if (patrol) "这是手机巡检计划的采样。请结合告警记录、历史和最新读数分析可能原因。"
-        else "单次手动检查不会触发或解除桌面告警。请结合历史和最新读数分析可能原因。")
+    append(if (patrol) "这是手机巡检计划的采样。"
+        else "单次手动检查不会触发或解除桌面告警。")
 }
 
 @Composable
@@ -260,7 +258,7 @@ internal fun DiagnosticPreview(vm: LoomModel, status: Status) {
                     FilledTonalButton(
                         {
                             preview = null
-                            vm.assistant.start(summary = "请根据这份巡检摘要分析异常，说明依据和下一步核查建议。\n\n" + body)
+                            vm.assistant.start(evidence = body)
                         },
                         Modifier.fillMaxWidth(),
                     ) {

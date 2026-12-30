@@ -33,6 +33,9 @@ internal fun Discussion.stamp() = stableDigest(
     id, targets.access.name, options.model, options.effort, options.fast.toString(), options.plan.toString(),
     *targets.targets.flatMap { listOf(it.id, it.revision) }.toTypedArray(),
     *turns.flatMap { listOf(it.prompt, it.answer) }.toTypedArray(),
+    *if (turns.none { it.origin.isNotEmpty() } && limits == DiagnosticLimits()) emptyArray() else arrayOf(
+        limits.calls.toString(), limits.toolSeconds.toString(), limits.approvalSeconds.toString(),
+        limits.allowWait.toString(), *turns.map { it.origin }.toTypedArray()),
 )
 
 internal enum class Dispatch(val text: String) {
@@ -190,8 +193,27 @@ internal class OperationJournal(context: Context) {
         val all = goals()
         val row = all.single { it.getString("id") == id }
         check(row.getString("discussion") == discussion.id)
+        check(discussion.turns.lastOrNull()?.origin.orEmpty().let { it.isEmpty() || it == id })
         row.put("completedStamp", discussion.stamp())
+        row.put("model", discussion.options.model).put("plan", discussion.options.plan)
+            .put("effort", discussion.options.effort).put("fast", discussion.options.fast)
+            .put("ordinary", discussion.options.ordinary)
         registrations.save(obj("goals" to JSONArray(all)))
+    }
+
+    // Match the encrypted prefix and the exact original inference mode. Never fall
+    // back to the head or to similar looking text when the selected anchor is gone.
+    fun selected(item: Discussion, actor: String, index: Int): DiagnosticAnchor? = synchronized(gate) {
+        val exchange = item.turns.getOrNull(index) ?: return@synchronized null
+        if (exchange.origin.isEmpty()) return@synchronized if (index == item.turns.lastIndex) anchor(item, actor) else null
+        val row = goals().singleOrNull { it.optString("id") == exchange.origin &&
+            it.optString("discussion") == item.id && it.optString("account") == stableDigest(actor) &&
+            it.has("completedStamp") } ?: return@synchronized null
+        val settings = AssistantOptions(row.getString("model"), row.getBoolean("plan"),
+            row.getString("effort"), row.getBoolean("fast"), row.getString("ordinary"))
+        val source = item.copy(turns = item.turns.take(index + 1), options = settings)
+        if (row.getString("completedStamp") != source.stamp()) return@synchronized null
+        DiagnosticAnchor(exchange.origin, row.getString("binding"), settings, row.getBoolean("planRoot"), row.getString("grantDigest"))
     }
 
     fun anchor(item: Discussion, actor: String): DiagnosticAnchor? = synchronized(gate) {

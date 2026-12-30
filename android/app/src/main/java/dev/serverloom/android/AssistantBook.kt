@@ -4,8 +4,8 @@ import java.security.MessageDigest
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class Exchange(val prompt: String, val answer: String, val receipt: String = "") {
-    fun json() = obj("prompt" to prompt, "answer" to answer, "receipt" to receipt)
+internal data class Exchange(val prompt: String, val answer: String, val receipt: String = "", val origin: String = "") {
+    fun json() = obj("prompt" to prompt, "answer" to answer, "receipt" to receipt, "origin" to origin)
 }
 
 internal data class Discussion(
@@ -14,12 +14,13 @@ internal data class Discussion(
     val options: AssistantOptions = AssistantOptions(),
     val turns: List<Exchange> = emptyList(),
     val at: Long = nowSeconds(),
+    val limits: DiagnosticLimits = DiagnosticLimits(),
 ) {
     val title
         get() = turns.firstOrNull()?.prompt?.lineSequence()?.firstOrNull()?.take(48).orEmpty()
 
-    fun append(prompt: String, answer: String, receipt: String = ""): Discussion {
-        val recent = (turns + Exchange(prompt, answer, receipt)).takeLast(20)
+    fun append(prompt: String, answer: String, receipt: String = "", origin: String = ""): Discussion {
+        val recent = (turns + Exchange(prompt, answer, receipt, origin)).takeLast(20)
         var size = 0
         val keep =
             recent
@@ -44,6 +45,8 @@ internal data class Discussion(
             "thinking" to options.effort,
             "priority" to options.fast,
             "ordinary" to options.ordinary,
+            "calls" to limits.calls, "toolSeconds" to limits.toolSeconds,
+            "decisionSeconds" to limits.approvalSeconds, "allowWait" to limits.allowWait,
             "turns" to JSONArray(turns.map { it.json() }),
         )
 
@@ -59,9 +62,11 @@ internal data class Discussion(
                 AssistantOptions(o.getString("model"), o.getBoolean("plan"),
                     o.optString("thinking"), o.optBoolean("priority"), o.optString("ordinary")),
                 o.getJSONArray("turns").mapObjects {
-                    Exchange(it.getString("prompt"), it.getString("answer"), it.optString("receipt"))
+                    Exchange(it.getString("prompt"), it.getString("answer"), it.optString("receipt"), it.optString("origin"))
                 },
                 o.getLong("at"),
+                DiagnosticLimits(o.optInt("calls", 24), o.optInt("toolSeconds", 30),
+                    o.optInt("decisionSeconds", 120), o.optBoolean("allowWait")),
             )
         }
     }

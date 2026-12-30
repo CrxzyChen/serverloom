@@ -121,6 +121,9 @@ internal class OperationsWorkspace(
     private val blocked: List<OperationNote>,
     private val quoted: List<Exchange> = emptyList(),
     private val requested: InspectionRequest? = null,
+    private val limits: DiagnosticLimits = DiagnosticLimits(),
+    private val materials: List<ReadingEvidence> = emptyList(),
+    private val fork: Boolean = false,
 ) : Workspace.Host {
     private class Request(val call: Workspace.Call, val action: HostAction, val host: Host) {
         val performed = AtomicBoolean(false)
@@ -138,8 +141,10 @@ internal class OperationsWorkspace(
     private val tools = targets.tools(files = !grant.planRoot)
     private val bound by lazy {
         check(!options.plan || grant.planRoot)
+        check(limits.fits(targets, grant.planRoot) && materials.all { it.matches(targets) })
         val permissions = buildSet {
             add(Capability.USER_INPUT)
+            if (limits.allowWait) add(Capability.WAIT)
             // An explicit quote is attached to the selected turn once. Its text is never a tool.
             add(Capability.READ)
             add(Capability.SHARE)
@@ -159,7 +164,9 @@ internal class OperationsWorkspace(
             }
         }
         Workspace(this, instructions, Workspace.Policy.FOREGROUND,
-            Workspace.Limit(24, 64_000, 180_000, 600_000), permissions, *tools.toTypedArray())
+            Workspace.Limit(limits.calls, 64_000, 180_000, 600_000)
+                .withTimeouts(limits.toolSeconds * 1000L, 120_000L, limits.approvalSeconds * 1000L),
+            permissions, *tools.toTypedArray())
             .require(*tools.map { it.name }.toTypedArray())
             .withInference(Inference(options.effort, options.fast,
                 if (options.plan) Inference.Mode.PLAN else Inference.Mode.DEFAULT))
@@ -169,11 +176,14 @@ internal class OperationsWorkspace(
 
     fun rules(request: InspectionRequest?): List<TaskGrant.Rule> = buildList {
         if (request == null) return@buildList
-        require(request.valid(targets))
+        require(request.valid(targets, limits.calls))
+        if (!request.automatic) return@buildList
         fun include(name: String, args: JSONObject) {
             val tool = tools.single { it.name == name }
-            add(TaskGrant.Rule.use(tool, args, 1))
-            if (request.share) add(TaskGrant.Rule.disclose(tool, args, 1))
+            val reads = if (name == STATUS_TOOL) request.currentReads else request.historyReads
+            val shares = if (name == STATUS_TOOL) request.currentShares else request.historyShares
+            add(TaskGrant.Rule.use(tool, args, reads))
+            if (request.share && shares > 0) add(TaskGrant.Rule.disclose(tool, args, shares))
         }
         if (request.current) include(STATUS_TOOL, obj("target" to request.alias))
         if (request.history) include(HISTORY_TOOL, obj("target" to request.alias,
@@ -195,16 +205,26 @@ internal class OperationsWorkspace(
             "$title ${rule.maxUses} 次 · ${action.preview}\n$fields"
         }
         return InspectionPreview(offer.goalId, offer.model, offer.prompt,
-            targets.host(alias, grant.hosts), alias, lines, offer.durationMillis / 1000, requested?.objective == true)
+            targets.host(alias, grant.hosts), alias, lines, offer.durationMillis / 1000, requested?.objective == true,
+            fork, limits.calls, limits.allowWait)
     }
 
-    override fun context(remainingCharacters: Int): List<Workspace.Evidence> {
-        if (quoted.isEmpty()) return emptyList()
+    fun manual(id: String, text: String): InspectionPreview {
+        val plan = checkNotNull(requested)
+        require(plan.objective && !plan.automatic && plan.valid(targets, limits.calls))
+        return InspectionPreview(id, options.model, text, targets.host(plan.alias, grant.hosts), plan.alias,
+            listOf("每次读取和回传都由你确认，不预先授予权限。"), 0, true, fork, limits.calls, limits.allowWait)
+    }
+
+    override fun context(remainingCharacters: Int): List<Workspace.Evidence> = buildList {
         val text = quoteText(quoted)
-        return if (text.isBlank()) emptyList() else listOf(
-            Workspace.Evidence("用户选择的历史对话文本", text, true)
-                .placement("history", stableDigest(text), 70, Workspace.Inclusion.REQUIRED),
-        )
+        if (text.isNotBlank()) add(Workspace.Evidence("用户选择的历史对话文本", text, true)
+            .placement("history", stableDigest(text), 70, Workspace.Inclusion.REQUIRED))
+        materials.forEachIndexed { index, item ->
+            check(item.matches(targets) && current() != null)
+            add(Workspace.Evidence(item.title, item.text, true)
+                .placement("reviewed-$index", stableDigest(item.title, item.text), 100, Workspace.Inclusion.REQUIRED))
+        }
     }
 
     // Grant material stays in memory. Only the digest and exact limits are retained for audit.

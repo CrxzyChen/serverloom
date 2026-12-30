@@ -14,10 +14,16 @@ if (cmrLibraries.size() != 1 || !cmrLibraries.first().every { it ==~ /lib[a-z0-9
     throw new GradleException('CMR ABIs must provide the same native library set.')
 }
 def sdkDir = providers.gradleProperty('cmrSdkDir').orElse(providers.environmentVariable('CMR_SDK_DIR'))
+if (cmr.development == true && (!sdkDir.isPresent() || sdkDir.get().trim().isEmpty() ||
+        !(cmr.publicApiSha256 ==~ /[a-f0-9]{64}/) || !(cmr.baseCommit ==~ /[a-f0-9]{40}/) || cmr.commit)) {
+    throw new GradleException('Specify the frozen development SDK and complete lock, not a distribution.')
+}
 def cmrRuntime = new File(sdkDir.isPresent() ? rootProject.file(sdkDir.get()) : file('libs'), cmr.artifact)
 def verifyCmr = tasks.register('verifyCmr') {
     inputs.file(cmrRuntime)
     inputs.property('expected', cmr.sha256)
+    inputs.file(rootProject.file('cmr.lock.json'))
+    if (cmr.development == true) inputs.file(new File(cmrRuntime.parentFile, 'api.txt'))
     doLast {
         def digest = java.security.MessageDigest.getInstance('SHA-256')
         cmrRuntime.withInputStream { input ->
@@ -27,6 +33,11 @@ def verifyCmr = tasks.register('verifyCmr') {
         }
         if (digest.digest().encodeHex().toString() != cmr.sha256) {
             throw new GradleException("Unexpected CMR AAR. Supply the locked CMR build.")
+        }
+        if (cmr.development == true) {
+            def api = new File(cmrRuntime.parentFile, 'api.txt')
+            if (digest.digest(api.bytes).encodeHex().toString() != cmr.publicApiSha256)
+                throw new GradleException('Unexpected CMR public API.')
         }
         if (!fileTree('src/main/jniLibs').isEmpty()) {
             throw new GradleException('Use a clean staging directory. CMR ships its own native files.')
@@ -43,8 +54,8 @@ android {
         applicationId 'dev.serverloom.android'
         minSdk 29
         targetSdk 37
-        versionCode 119
-        versionName '0.1.0-beta.15'
+        versionCode 120
+        versionName '0.1.0-beta.16'
         buildConfigField 'String', 'CMR_VERSION', '"' + cmr.version + '"'
         buildConfigField 'String', 'CMR_LIBRARIES', '"' + cmrLibraries.first().join(',') + '"'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'

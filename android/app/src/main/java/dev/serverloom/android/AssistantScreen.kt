@@ -39,7 +39,14 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
     var showAudit by remember { mutableStateOf(false) }
     var account by remember { mutableStateOf(false) }
     var inspect by remember(chat.id) { mutableStateOf(false) }
+    val current = ai.turn
+    var tuning by remember(current) { mutableStateOf(false) }
+    var showQuestion by remember(ai.question) { mutableStateOf(false) }
+    var showMaterials by remember(chat.id) { mutableStateOf(false) }
     var confirmNew by remember { mutableStateOf(false) }
+    var confirmCompact by remember(chat, ai.compact, ai.draft, ai.materials, ai.inspection, ai.selectedModel) {
+        mutableStateOf(false)
+    }
     var confirmForget by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf<String?>(null) }
     var attachment by remember(chat.id) { mutableStateOf<String?>(null) }
@@ -94,7 +101,7 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
         }
         GlassAction({ showAudit = false; history = true }, enabled = idle) { Icon(Icons.Outlined.History, "对话与审批记录") }
         GlassAction(
-            { if (ai.draft.isBlank() && ai.supplement.isBlank()) ai.newChat() else confirmNew = true },
+            { if (ai.draft.isBlank() && ai.supplement.isBlank() && !ai.hasInspectionDraft && ai.editedResult == null) ai.newChat() else confirmNew = true },
             enabled = idle,
         ) {
             Icon(Icons.Outlined.AddComment, "新建对话", tint = Accent)
@@ -114,12 +121,18 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
         }
     }
     if (showEditor) {
+        if (idle && (ai.materials.isNotEmpty() || ai.editedResult != null)) {
+            TextButton({ showMaterials = true }) {
+                Text("核对附件 · 已选 ${ai.materials.size}" + if (ai.editedResult != null) " · 编辑结果未附加" else "")
+            }
+        }
+        if (idle && ai.compact) Note("将压缩选定的原生分支后追问，可能消耗额外额度。", Warning)
         if (idle && ai.inspection != null)
             Note("${ai.inspection?.alias} · 发送前核对本轮巡检", Accent, Modifier.padding(horizontal = 16.dp))
         if (idle && ai.proposal != null) {
             OutlinedButton({ reviewing = true },
                 Modifier.padding(horizontal = 16.dp).fillMaxWidth(),
-                enabled = !ai.needsReset && ai.draft.isBlank()) { Text("核对计划并执行") }
+                enabled = !ai.needsReset && ai.draft.isBlank() && ai.materials.isEmpty()) { Text("核对计划并执行") }
         }
         Row(
             Modifier.fillMaxWidth()
@@ -210,6 +223,19 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Note(ai.phase, Accent)
                     if (ai.progress.isNotBlank()) Note(ai.progress)
+                    if (ai.grantBalance.isNotEmpty()) Note(if (ai.grantRemainingSeconds > 0)
+                        "${ai.grantBalance} · 余 ${ai.grantRemainingSeconds} 秒" else "委托已到期", Accent)
+                    current?.let { control ->
+                        val setting = control.options
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Note(effortName(setting.effort) + if (setting.fast) " · Fast" else "", Accent)
+                            if (control.tunable) TextButton({ tuning = true }, enabled = !ai.tuning && !ai.adding) {
+                                Text("调整本轮")
+                            }
+                        }
+                    }
+                    if (ai.question?.blocking == false)
+                        TextButton({ showQuestion = true }) { Text("回答 Codex 提问") }
                     ai.steps.forEach { Note(it) }
                     if (ai.paused) {
                         OutlinedButton(ai::resume) { Text("继续当前目标") }
@@ -265,14 +291,23 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
     if (showEditor) {
         if (ai.streaming || ai.supplement.isNotBlank()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(ai.supplement, { if (it.length <= 4096) ai.supplement = it },
+                OutlinedTextField(ai.supplement, { ai.editSupplement(current, it) },
                     Modifier.weight(1f), enabled = !ai.adding, maxLines = 3,
                     label = { Text(if (ai.streaming) "本轮补充指令" else "未确认送达的草稿") })
-                if (ai.streaming) TextButton(ai::steer, enabled = ai.activeTurn && !ai.adding &&
-                    !ai.deciding && ai.pending == null && ai.question == null && ai.supplement.isNotBlank()) { Text("追加") }
-                else TextButton({ ai.draft = ai.supplement; ai.supplement = "" },
-                    enabled = ai.draft.isEmpty() && !ai.adding) { Text("放入输入框") }
+                // Removing the active button also cancels a press that spans two Core turns.
+                if (ai.streaming) key(current, ai.supplementStale) {
+                    if (current != null && ai.supplementStale) {
+                        TextButton({ ai.retargetSupplement(current) }, enabled = ai.canAddress(current)) { Text("改到本轮") }
+                    } else {
+                        TextButton({ ai.steer(current) }, enabled = ai.canAddress(current)) { Text("追加") }
+                    }
+                } else TextButton(ai::moveSupplementToDraft,
+                    enabled = ai.draft.isEmpty() && !ai.adding && ai.supplement.length <= 12_000) { Text("放入输入框") }
             }
+            if (ai.streaming && current != null && ai.supplementStale)
+                Note("轮次或推理设置已变，草稿未发送。核对后可改到第 ${current.frame.coreTurns} 轮，再点「追加」。", Warning)
+            if (ai.supplement.length > (if (ai.streaming) 64_000 else 12_000))
+                Note("内容超过当前输入上限，已保留，未发送。请缩短后再试。", Warning)
         }
         if (isolated && ai.draft.isNotBlank() && !ai.streaming)
             Text(
@@ -326,7 +361,7 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
                 }
             else
                 FilledIconButton(
-                    ai::send,
+                    { if (ai.compact) confirmCompact = true else ai.send() },
                     Modifier.size(50.dp),
                     enabled = ai.canSend && !ai.needsReset,
                 ) {
@@ -335,6 +370,44 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
         }
     }
     attachment?.let { DraftReview(vm, it, "本机 UTF-8 文本", chat.id) { attachment = null } }
+    if (showMaterials && idle) AssistantSheet("本次附件", { showMaterials = false }) {
+        Column(Modifier.weight(1f, fill = false).phoneVertical(rememberScrollState())) {
+            Note("仅作为资料随下一次提问发送，不授予操作权限。已发出的内容仍可能出现在同范围原生历史内。")
+            val submitted = ai.materials
+            val model = ai.selectedModel
+            val provider = ai.destination ?: ai.account
+            Note("接收方 · ${provider ?: "未登录"} · $model")
+            submitted.forEach { item ->
+                Section(item.title)
+                CompleteText(item.text)
+                TextButton({ ai.dropEvidence(item) }) { Text("移除此项") }
+            }
+            if (ai.materialReview) {
+                Note("接收方或模型有变，请先核对以上附件。", Warning)
+                OutlinedButton({ ai.reviewEvidence(submitted, model, provider) },
+                    enabled = model in ai.catalog && provider != null) { Text("允许本次交给该模型") }
+            }
+            ai.editedResult?.let {
+                Section("已拒绝回传 · 编辑结果仅在本机")
+                SelectionContainer { Text(it.text) }
+                TextButton({ ai.resolveEdited(true) }) { Text("加入本次附件") }
+                TextButton({ ai.resolveEdited(false) }) { Text("舍弃本机修改版") }
+            }
+        }
+        Button({ showMaterials = false }) { Text("返回草稿") }
+    }
+    ai.runPage?.let { page ->
+        AssistantSheet("原生运行记录", ai::dismissPage) {
+            Section(page.model)
+            Note(page.usage)
+            Column(Modifier.weight(1f, fill = false).phoneVertical(rememberScrollState())) {
+                page.lines.forEach { Note(it) }
+            }
+            if (page.earlier > 0) TextButton({ ai.viewTurns(page.discussion, page.index, page.earlier) },
+                enabled = !ai.busy) { Text("更早记录") }
+            Button(ai::dismissPage) { Text("关闭") }
+        }
+    }
     if (settings) AssistantSettings(vm) { settings = false }
     if (reviewing) ai.proposal?.let { DiagnosticPlanSheet(ai, it) { reviewing = false } }
     ai.preview?.let { InspectionSheet(ai, it) }
@@ -360,6 +433,12 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
             dismissButton = { TextButton({ ai.testModel(item, false) }) { Text("取消") } },
             confirmButton = { Button({ ai.testModel(item, true) }) { Text("仅检查这一次") } })
     }
+    if (confirmCompact && ai.compact && idle)
+        Confirm("压缩分支后发送？", "将由原模型压缩所选回复之前的上下文，可能损失细节并消耗额外额度。原对话不变。",
+            "压缩并发送", { confirmCompact = false }) {
+            confirmCompact = false
+            if (ai.compact && ai.canSend && !ai.needsReset) ai.send()
+        }
     if (confirmNew)
         Confirm("放弃未发送的草稿？", "开启空白对话不会移除已保存的历史。", "新建对话", { confirmNew = false }) {
             ai.newChat()
@@ -371,7 +450,10 @@ internal fun ColumnScope.AssistantScreen(vm: LoomModel) {
             ai.forgetLogin()
         }
     ai.reviewThread?.let { ThreadReview(vm, it, true, ai::dismissThread) }
-    ai.question?.let { question -> key(question) { QuestionSheet(ai, question) } }
+    if (tuning && current?.tunable == true) CurrentTurnSheet(ai, current) { tuning = false }
+    ai.question?.takeIf { it.blocking || showQuestion }?.let { question ->
+        key(question) { QuestionSheet(ai, question) { showQuestion = false } }
+    }
     ai.pending?.let { approval -> key(approval) { ApprovalSheet(ai, approval) } }
 }
 
@@ -447,8 +529,8 @@ private fun MessageBubble(text: String, user: Boolean, streaming: Boolean = fals
                 Icon(Icons.Outlined.ContentCopy, "复制消息", Modifier.size(16.dp), tint = Muted)
             }
         }
-        if (user || streaming)
-            SelectionContainer { Text(text, fontSize = 15.sp, lineHeight = 24.sp) }
+        if (user || streaming || text.length > 18_000)
+            CompleteText(text)
         else AssistantMarkup(text)
     }
 }

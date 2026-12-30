@@ -70,6 +70,7 @@ class PatrolWorkflowTest {
 
         val ai = vm.assistant
         ResponsesFixture { n, _ -> ResponsesFixture.message(n, "合成复盘") }.use { fixture ->
+            fixture.models = listOf("synthetic-incident-review")
             ui { ai.open(fixture.connection) }
             waitFor { !ai.busy && ai.connected && ai.account != null }
             compose.onAllNodesWithText("待复查").onFirst().performScrollTo().performClick()
@@ -77,12 +78,14 @@ class PatrolWorkflowTest {
             compose.onNodeWithText("粘贴相关日志").performScrollTo()
                 .performTextInput("synthetic-only timeout\nNo space left on device")
             compose.onNodeWithText("预览 Codex 复盘草稿").performScrollTo().performClick()
-            waitFor { vm.page == Page.Assistant && !ai.busy && ai.draft.isNotBlank() }
+            waitFor { vm.page == Page.Assistant && !ai.busy && ai.materials.isNotEmpty() }
             assertEquals(DiagnosticTargets(), ai.chat.targets)
             assertTrue(fixture.bodies.isEmpty())
-            assertTrue("空间不足 1 行" in ai.draft && "超时 1 行" in ai.draft)
+            val evidence = ai.materials.single()
+            assertTrue(ai.draft.isEmpty())
+            assertTrue("空间不足 1 行" in evidence.text && "超时 1 行" in evidence.text)
             val privateText = listOf("synthetic-only", "No space left", h.host, h.name, "复查前已调整归档时段")
-            assertTrue(privateText.none { it in ai.draft })
+            assertTrue(privateText.none { it in ai.draft || it in evidence.text })
             // A new Responses connection must be confirmed before its first send.
             val model = fixture.models.single()
             compose.onNodeWithContentDescription("发送给 Codex").assertIsNotEnabled()
@@ -95,13 +98,29 @@ class PatrolWorkflowTest {
                 compose.onNodeWithText(model).performClick()
             }
             compose.onNodeWithText("应用设置").performClick()
-            waitFor { !ai.busy && ai.selectedModel == model && ai.canSend }
+            waitFor { !ai.busy && ai.selectedModel == model }
+            assertTrue(ai.materialReview)
+            assertFalse(ai.canSend)
+            val question = "请解释这两项日志计数。"
+            compose.onNode(hasSetTextAction()).performTextInput(question)
+            waitFor { ai.canSend && ai.draft == question }
+            compose.onNodeWithContentDescription("发送给 Codex").assertIsEnabled().performClick()
+            waitFor { ai.message.contains("重新核对接收方和模型") }
             assertTrue(fixture.bodies.isEmpty())
+            assertEquals(question, ai.draft)
+            assertEquals(listOf(evidence), ai.materials)
+            compose.onNodeWithText("核对附件 · 已选 1").performClick()
+            compose.onNodeWithText("允许本次交给该模型").performScrollTo().performClick()
+            waitFor { !ai.materialReview }
+            compose.onNodeWithText("返回草稿").performClick()
+            assertTrue(fixture.bodies.isEmpty())
+            assertEquals(question, ai.draft)
             assertEquals(DiagnosticTargets(), ai.chat.targets)
             compose.onNodeWithContentDescription("发送给 Codex").assertIsEnabled().performClick()
             waitFor { !ai.streaming && ai.chat.turns.size == 1 }
             val body = fixture.bodies.single()
-            assertTrue("空间不足 1 行" in body)
+            assertTrue(question in body && "空间不足 1 行" in body && "超时 1 行" in body)
+            assertTrue(ai.materials.isEmpty())
             assertTrue(privateText.none { it in body })
             assertFalse(STATUS_TOOL in body || COMMAND_TOOL in body)
             ui { vm.lock() }

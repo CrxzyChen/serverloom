@@ -12,14 +12,14 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 
-/** Started after a Beta.11, Beta.12 or Beta.13 preview workflow and an in-place update. Never seeds data. */
+/** Started after a Beta.11, Beta.12, Beta.13 or Beta.15 preview workflow and an in-place update. Never seeds data. */
 @RunWith(AndroidJUnit4::class)
 class AssistantUpgradeTest {
     @get:Rule val compose = createAndroidComposeRule<MainActivity>()
 
     @Test fun previousVersionKeepsBothDiscussionsWithoutReactivatingTheHost() {
         val source = InstrumentationRegistry.getArguments().getString("loomConversationUpgrade")
-        Assume.assumeTrue(source in listOf("yes", "beta12", "beta13"))
+        Assume.assumeTrue(source in listOf("yes", "beta12", "beta13", "beta15"))
         check(BuildConfig.DEBUG && Build.MODEL.contains("sdk", true))
         val device = InstrumentationRegistry.getInstrumentation()
         fun main(action: () -> Unit) = device.runOnMainSync(action)
@@ -47,9 +47,9 @@ class AssistantUpgradeTest {
             val old = ai.book
             assertEquals(fixture.models, ai.catalog)
             assertTrue(old.options.model !in fixture.models)
-            // Beta.12 and Beta.13 open restored text under a new discussion ID. Retain the original as well.
+            // Later versions open restored text under a new discussion ID. Retain the original as well.
             val isolated = old.history.filter { it.targets.access == Access.Isolated }
-            val plain = if (source == "beta12" || source == "beta13") {
+            val plain = if (source == "beta12" || source == "beta13" || source == "beta15") {
                 assertEquals(3, old.history.size)
                 val original = isolated.single { it.turns.size == 1 }
                 isolated.single { it.turns.size == 2 }.also {
@@ -62,13 +62,18 @@ class AssistantUpgradeTest {
                 isolated.single()
             }
             assertEquals(2, plain.turns.size)
-            assertEquals(Exchange("磁盘空间不足，请帮我查一下。old-note", "仅对话没有检查主机。"), plain.turns.first())
-            assertEquals(Exchange("IP 地址以 `127.` 开头的那台服务器", "仅对话"), plain.turns.last())
+            val receipt = if (source == "beta15") "Codex · 单轮对话 · 1 轮" else ""
+            assertEquals(Exchange("磁盘空间不足，请帮我查一下。old-note", "仅对话没有检查主机。", receipt), plain.turns.first())
+            assertEquals(Exchange("IP 地址以 `127.` 开头的那台服务器", "仅对话", receipt), plain.turns.last())
             val scoped = old.history.single { it.targets.access == Access.Monitor }
             assertEquals(listOf(host.binding()), scoped.targets.targets)
             assertEquals(host.binding(), old.audit.first().target)
             val turn = scoped.turns.single()
-            assertTrue("94%" in turn.prompt && "6 小时" in turn.prompt)
+            if (source == "beta15") {
+                assertEquals(receipt, turn.receipt.lineSequence().first())
+                assertTrue(turn.prompt.startsWith("S1\n") && "94%" in turn.prompt && "6 小时" !in turn.prompt)
+                assertTrue(turn.origin.isEmpty() && "127." !in turn.prompt && "old-note" !in turn.prompt)
+            } else assertTrue("94%" in turn.prompt && "6 小时" in turn.prompt)
             assertEquals("已核对 S1 的磁盘趋势。", turn.answer)
             main { vm.navigate(Page.Assistant) }
             compose.onNodeWithContentDescription("对话与审批记录").performClick()
@@ -93,8 +98,11 @@ class AssistantUpgradeTest {
             // A local preview never grants disclosure. Select one turn after reviewing the new recipient.
             compose.onNodeWithContentDescription("对话与审批记录").performClick()
             compose.onNodeWithText(scoped.title).performClick()
-            compose.onNodeWithText("第 1 轮 ·", substring = true).performScrollTo()
-            compose.onNode(isToggleable() and hasAnySibling(hasText("第 1 轮 ·", substring = true))).performClick()
+            // The branch preview has the same prefix. Locate the checkbox in the independent quotes list.
+            val quote = isToggleable() and hasAnySibling(hasText("第 1 轮 ·", substring = true))
+            compose.onNode(hasScrollToIndexAction() and hasAnyAncestor(isDialog() and hasAnyDescendant(hasText("核对对话来源")))).performScrollToNode(quote)
+            compose.onNode(quote).assertIsOff().performClick()
+            compose.onNodeWithText("仅引用所选 1 轮").assertIsEnabled()
             compose.onNodeWithText("仅引用所选 1 轮").performClick()
             waitFor { ai.message.contains("引用所选 1 轮") }
             assertEquals(DiagnosticTargets(), ai.chat.targets)

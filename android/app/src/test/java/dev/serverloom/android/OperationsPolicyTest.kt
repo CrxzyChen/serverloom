@@ -41,6 +41,38 @@ class OperationsPolicyTest {
         assertFalse(scope.copy(current = false, history = false).valid(first))
     }
 
+    @Test fun callBudgetsAndDisclosureAreIndependentOfTheConversationAndWaitOption() {
+        val monitor = first.copy(access = Access.Monitor)
+        val request = InspectionRequest("S1", share = true, objective = true, currentReads = 2,
+            currentShares = 1, historyReads = 3, historyShares = 0, seconds = 60)
+        assertTrue(request.valid(monitor, 5))
+        assertFalse(request.valid(monitor, 4))
+        assertEquals(5, request.reads)
+        assertEquals(1, request.shares)
+        assertFalse(request.copy(currentShares = 3).valid(monitor))
+        assertFalse(request.copy(seconds = 601).valid(monitor))
+        assertFalse(request.copy(seconds = 0).valid(monitor))
+        assertFalse(request.valid(first))
+        assertFalse(request.copy(automatic = false).valid(monitor))
+        val manual = request.copy(automatic = false, share = false)
+        assertTrue(manual.valid(monitor))
+        assertEquals(0, manual.reads)
+        assertEquals(0, manual.shares)
+        for (calls in listOf(256, 257, 1024)) {
+            val saved = DiagnosticLimits(calls, toolSeconds = 600, approvalSeconds = 1, allowWait = true)
+            assertTrue(saved.fits(monitor, false))
+            assertFalse(saved.fits(first, false))
+            assertFalse(saved.fits(monitor, true))
+            val chat = Discussion(targets = monitor, limits = saved)
+            val book = AssistantBook().save(chat)
+            assertEquals(book, AssistantBook.read(book.json()))
+        }
+        assertThrows(IllegalArgumentException::class.java) { DiagnosticLimits(1025) }
+        assertThrows(IllegalArgumentException::class.java) { DiagnosticLimits(0) }
+        assertThrows(IllegalArgumentException::class.java) { DiagnosticLimits(toolSeconds = 601) }
+        assertThrows(IllegalArgumentException::class.java) { DiagnosticLimits(approvalSeconds = 0) }
+    }
+
     @Test fun structuredMonitoringCannotSendFreeTextOrInvalidReadings() {
         val secret = "sensitive-marker"
         val data = Status("other", secret, sample = 100, at = 100,

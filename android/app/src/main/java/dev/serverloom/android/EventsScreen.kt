@@ -271,7 +271,7 @@ internal fun IncidentDialog(vm: LoomModel, e: Incident, dismiss: () -> Unit) {
                     }
                 }
                 TextButton({
-                    leave { vm.assistant.start(summary = incidentDraft(e, if (related) nearby else null, snippet)) }
+                    leave { vm.assistant.start(evidence = incidentDraft(e, if (related) nearby else null, snippet)) }
                 }) {
                     Text("预览 Codex 复盘草稿")
                 }

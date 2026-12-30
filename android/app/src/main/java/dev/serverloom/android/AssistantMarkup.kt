@@ -16,6 +16,33 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
+// Bound one Android paragraph layout even for a very long unbroken proposal.
+// The UI never substitutes a preview for the exact message sent to Core.
+internal fun readableSections(text: String): List<String> = buildList {
+    var at = 0
+    while (at < text.length) {
+        var end = (at + 2048).coerceAtMost(text.length)
+        if (end < text.length) {
+            val line = text.lastIndexOf('\n', end - 1)
+            if (line >= at + 1024) end = line + 1
+            if (text[end - 1].isHighSurrogate() && text[end].isLowSurrogate()) end--
+        }
+        add(text.substring(at, end))
+        at = end
+    }
+}
+
+@Composable
+internal fun CompleteText(text: String) {
+    SelectionContainer {
+        Column {
+            remember(text) { readableSections(text) }.forEach { section ->
+                Text(section, fontSize = 15.sp, lineHeight = 24.sp)
+            }
+        }
+    }
+}
+
 internal data class ReplyBlock(val text: String, val language: String? = null)
 
 // Plain Compose renderers only. Do not open HTML, remote images or links

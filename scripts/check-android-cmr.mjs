@@ -21,6 +21,7 @@ const digest = /^[0-9a-f]{64}$/
 assert.match(sdk.sha256, digest)
 if (sdk.development === true) {
   assert.match(sdk.baseCommit, /^[0-9a-f]{40}$/)
+  assert.match(sdk.publicApiSha256, digest)
   assert(!sdk.commit && !process.argv.includes('--release'), 'Use the published CMR SDK for releases')
 } else {
   assert(!('development' in sdk))
@@ -62,7 +63,8 @@ assert.equal(opens, 1, `Expected a single CMR owner in ${basename(owner)}`)
 const adapter = await read(owner)
 for (const method of ['createGoal', 'createFollowUp', 'start', 'watch', 'recover', 'inspectReceipts', 'choose',
     'readQuota', 'runData', 'disconnect', 'capabilities', 'prepareGrant', 'startApproved', 'revokeGrant',
-    'createObjective', 'respond', 'steer', 'inspect', 'prepareDeletion', 'delete']) {
+    'createObjective', 'createObjectiveFrom', 'createCompactedFollowUp', 'turns', 'updateTurnInference',
+    'respond', 'steer', 'inspect', 'prepareDeletion', 'delete']) {
   assert(adapter.includes('.' + method + '('), 'CMR integration missing ' + method)
 }
 assert.doesNotMatch(adapter, /\.(?:submit|follow|observe)\s*\(/)

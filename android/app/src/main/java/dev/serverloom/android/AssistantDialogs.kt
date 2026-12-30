@@ -60,6 +60,7 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
     val ai = vm.assistant
     val chat = ai.chat
     var picked by remember { mutableStateOf(chat.targets.targets) }
+    var limits by remember { mutableStateOf(chat.limits) }
     var access by remember { mutableStateOf(chat.targets.access) }
     var model by remember { mutableStateOf(chat.options) }
     var request by remember(picked, access) {
@@ -72,6 +73,8 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
     val selected = catalog.firstOrNull { it == model.model }
     val pinned = chat.turns.isNotEmpty()
     val fixedTargets = pinned || ai.hasInspectionDraft
+    val canDelegate = !model.plan && !ai.compact && picked.size == 1 && access == Access.Monitor
+    val contract = if (canDelegate || pinned) limits else limits.copy(allowWait = false)
     val hosts = vm.inventory.hosts.assistantMatches(filter)
     AssistantSheet("模型与目标", close) {
         PhoneList(
@@ -117,7 +120,7 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
                 HorizontalDivider(Modifier.padding(vertical = 10.dp), color = Hair)
                 Section("授权范围")
                 if (pinned) Note("已有消息。若需更换主机或权限，请新建对话。", Warning)
-                if (ai.hasInspectionDraft) Note("S1 对应刚检查的主机。如需更换主机，请新建对话。")
+                if (ai.hasInspectionDraft) Note("本次资料限定当前主机范围。更换前请移除资料。")
                 Row(
                     Modifier.phoneHorizontal(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -130,13 +133,13 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
                                 if (mode == Access.Isolated) picked = emptyList()
                             },
                             { Text(mode.title) },
-                            enabled = !pinned && !(ai.hasInspectionDraft && mode == Access.Isolated),
+                            enabled = !pinned && !(ai.hasInspectionDraft && (mode == Access.Isolated || picked.isEmpty())),
                         )
                     }
                 }
                 Note(
                     when {
-                        access == Access.Isolated -> "仅发送你输入的内容和已选的对话文字。"
+                        access == Access.Isolated -> "仅使用本次提问、会话历史和已选择的资料。"
                         access == Access.Monitor || model.plan -> "只读所选主机的状态和历史。默认逐次审批，可申请本轮委托。"
                         ai.planRoot -> "只开放监控和逐次审批的命令。文件请另建对话。"
                         else -> "每次查询指标、执行命令、列目录或读取文本都需确认。回传内容另行审批。"
@@ -144,10 +147,24 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
                     if (access == Access.Confirm && !model.plan) Warning else Muted,
                 )
             }
+            item {
+                Section("工作区预算")
+                Note("每次发送 ${contract.calls} 次工具上限 · 10 分钟 · 180000 tokens。工具超时 ${contract.toolSeconds} 秒，单次审批 ${contract.approvalSeconds} 秒。连接仍有独立超时。")
+                if (!pinned) {
+                    RangeChips("工具调用上限", contract.calls, listOf(24, 40, 128, 256, 512, MAX_DIAGNOSTIC_CALLS)) {
+                        limits = limits.copy(calls = it)
+                    }
+                    RangeChips("工具超时（秒）", contract.toolSeconds, listOf(30, 60, 120)) { limits = limits.copy(toolSeconds = it) }
+                    RangeChips("审批超时（秒）", contract.approvalSeconds, listOf(30, 60, 120, 240)) { limits = limits.copy(approvalSeconds = it) }
+                    if (canDelegate) Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(contract.allowWait, { limits = limits.copy(allowWait = it) })
+                        Text("允许 Codex 自主等待再查（仅支持时钟的模型，计入运行时长）")
+                    }
+                } else if (contract.allowWait) Note("此会话已开放原生等待，计入前台时长。")
+            }
             if (access != Access.Isolated) {
                 if (picked.isNotEmpty()) item {
-                    InspectionControls(picked, vm.inventory.hosts, request,
-                        !pinned && !model.plan && picked.size == 1 && access == Access.Monitor) { request = it }
+                    InspectionControls(picked, vm.inventory.hosts, request, canDelegate, contract.calls) { request = it }
                 }
                 item {
                     if (vm.inventory.hosts.isEmpty()) Note("台账为空，请先从服务器页添加或导入连接。", Warning)
@@ -202,15 +219,14 @@ internal fun AssistantSettings(vm: LoomModel, close: () -> Unit) {
         }
         Button(
             {
-                ai.choose(DiagnosticTargets(picked, access), model, request?.let {
-                    it.copy(objective = it.objective && !pinned && !model.plan && picked.size == 1 && access == Access.Monitor)
-                })
+                ai.choose(DiagnosticTargets(picked, access), model, request, contract)
                 close()
             },
             Modifier.fillMaxWidth(),
             enabled =
                 selected != null && menu.permits(model) &&
-                    (request == null || (picked.isNotEmpty() && request!!.valid(DiagnosticTargets(picked, access)))) &&
+                    (request == null || (picked.isNotEmpty() && (!request!!.objective || canDelegate) &&
+                        request!!.valid(DiagnosticTargets(picked, access), contract.calls))) &&
                     (access == Access.Isolated ||
                         picked.isNotEmpty() &&
                             picked.all { it.find(vm.inventory.hosts)?.let(vm::available) == true }),
@@ -394,7 +410,15 @@ private fun ThinkingControls(menu: ThinkingMenu, options: AssistantOptions, chan
 }
 
 @Composable
-private fun InspectionControls(picked: List<Binding>, hosts: List<Host>, value: InspectionRequest?, canDelegate: Boolean,
+private fun RangeChips(label: String, value: Int, choices: List<Int>, change: (Int) -> Unit) {
+    Note(label)
+    Row(Modifier.phoneHorizontal(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        choices.forEach { n -> FilterChip(n == value, { change(n) }, { Text(n.toString()) }) }
+    }
+}
+
+@Composable
+private fun InspectionControls(picked: List<Binding>, hosts: List<Host>, value: InspectionRequest?, canDelegate: Boolean, calls: Int,
                                update: (InspectionRequest?) -> Unit) {
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -430,18 +454,62 @@ private fun InspectionControls(picked: List<Binding>, hosts: List<Host>, value: 
                 }
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(value.share, { update(value.copy(share = it)) })
-            Text("允许回传所选统计摘要，每项一次")
-        }
-        if (canDelegate) {
+        if (canDelegate || value.objective) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(value.objective, { update(value.copy(objective = it)) })
+                Checkbox(value.objective, { update(value.copy(objective = it, automatic = if (it) value.automatic else true)) })
                 Text("委托 Codex 在前台跨轮完成巡检")
             }
-            Note("最多 24 次工具调用、10 分钟。上方许可仍仅限每项一次，超过次数或期限需要另行确认。")
+            if (value.objective) {
+                Note("只读目标。已有原生对话时从选定回复另开分支。审批及结果回传重新确认。")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(!value.automatic, { update(value.copy(automatic = !it, share = false)) })
+                    Text("每次读取与回传均询问")
+                }
+                if (!canDelegate) Note("请关闭持续巡检或选择单台主机的普通只读范围。", Warning)
+            }
+        }
+        if (value.automatic) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(value.share, { update(value.copy(share = it)) })
+                Text("允许限次回传统计摘要")
+            }
+            val steps = listOf(1, 2, 3, 4, 6, 8, 12, 24).filter { it <= calls }
+            if (value.current) {
+                RangeChips("当前状态 · 读取次数", value.currentReads, steps) {
+                    update(value.copy(currentReads = it, currentShares = minOf(it, value.currentShares)))
+                }
+                if (value.share) RangeChips("当前状态 · 回传次数", value.currentShares,
+                    listOf(0) + steps.filter { it <= value.currentReads }) { update(value.copy(currentShares = it)) }
+            }
+            if (value.history) {
+                RangeChips("历史趋势 · 读取次数", value.historyReads, steps) {
+                    update(value.copy(historyReads = it, historyShares = minOf(it, value.historyShares)))
+                }
+                if (value.share) RangeChips("历史趋势 · 回传次数", value.historyShares,
+                    listOf(0) + steps.filter { it <= value.historyReads }) { update(value.copy(historyShares = it)) }
+            }
+            RangeChips("前台委托有效期（秒）", value.seconds, listOf(30, 60, 120, 300, 600)) { update(value.copy(seconds = it)) }
+            Note("预批 ${value.reads} 次读取、${value.shares} 次回传。超出次数需单独确认，过期停止。")
+            if (value.reads > calls || value.share && value.shares == 0) Note("请核对预批次数与预算。", Warning)
         }
         if (!value.current && !value.history) Note("请选择至少一项。", Warning)
+    }
+}
+
+@Composable
+internal fun CurrentTurnSheet(ai: Assistant, control: DiagnosticTurn, close: () -> Unit) {
+    var choice by remember(control) { mutableStateOf(control.options) }
+    val menu = ai.menus[control.options.model] ?: return
+    AssistantSheet("调整本轮", close) {
+        Column(Modifier.weight(1f, fill = false).phoneVertical(rememberScrollState())) {
+            Section(choice.model)
+            Note("仅影响本轮后续步骤，下一轮恢复原偏好。")
+            ThinkingControls(menu, choice) { choice = it }
+            if (menu.defaultEffort.isEmpty()) Note("模型未声明默认档位，请明确选择。")
+        }
+        Button({ close(); ai.tune(control, choice) }, Modifier.fillMaxWidth(),
+            enabled = menu.permits(choice) && (choice.effort.isNotEmpty() || menu.defaultEffort.isNotEmpty()) &&
+                ai.turn === control && !ai.adding && !ai.tuning) { Text("应用到本轮") }
     }
 }
 
@@ -456,9 +524,11 @@ internal fun InspectionSheet(ai: Assistant, item: InspectionPreview) {
             Note(item.host.pins.joinToString("\n"))
             Note("${ai.destination ?: ai.account} · ${item.model}")
             Text(item.prompt)
-            if (item.objective) Note("独立持续目标。Codex 可自主推进多轮，限前台 10 分钟、24 次工具调用、180000 tokens。仅开放单台主机的只读巡检。", Warning)
+            if (item.objective) Note((if (item.fork) "从选定回复另开分支。" else "独立持续目标。") +
+                "Codex 可自主推进多轮，限前台 10 分钟、${item.calls} 次工具调用、180000 tokens。仅开放单台主机的只读巡检。", Warning)
+            if (item.allowWait) Note("已允许原生等待，计入运行时长。")
             item.rules.forEach { Note(it) }
-            Note("批准后仅前台 ${item.seconds} 秒有效。停止、锁屏或切出即失效。范围外逐次确认。已回传摘要可用于同范围续聊和分支。", Warning)
+            if (item.seconds > 0) Note("批准后仅前台 ${item.seconds} 秒有效。停止、锁屏或切出即失效。范围外逐次确认。已回传摘要可用于同范围续聊和分支。", Warning)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             TextButton(cancel) { Text("取消发送") }
@@ -469,18 +539,21 @@ internal fun InspectionSheet(ai: Assistant, item: InspectionPreview) {
 
 @Composable
 internal fun DiagnosticPlanSheet(ai: Assistant, item: DiagnosticPlan, close: () -> Unit) {
+    var instruction by remember(item) { mutableStateOf("") }
     AssistantSheet("核对完整计划", close) {
         Column(Modifier.weight(1f, fill = false).phoneVertical(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Section("${ai.destination ?: ai.account} · ${ai.selectedModel}")
             Note("将完整提案交给新的执行线程。原主机与${item.discussion.targets.access.title}范围需重新核对，旧授权不继承，文件工具保持关闭。")
             if (ai.inspection != null) Note("开始前还会核对本轮连续巡检。")
-            SelectionContainer { Text(item.text) }
+            CompleteText(item.text)
+            OutlinedTextField(instruction, { instruction = it }, Modifier.fillMaxWidth(),
+                label = { Text("补充执行要求（可选）") }, maxLines = 5)
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
             TextButton(close) { Text("继续规划") }
-            Button({ close(); ai.executePlan(item) },
-                enabled = ai.draft.isBlank() && !ai.needsReset && !ai.busy && !ai.streaming) { Text("确认执行") }
+            Button({ close(); ai.executePlan(item, instruction) },
+                enabled = instruction.length <= 12_000 && ai.draft.isBlank() && !ai.needsReset && !ai.busy && !ai.streaming) { Text("确认执行") }
         }
     }
 }
@@ -489,6 +562,7 @@ internal fun DiagnosticPlanSheet(ai: Assistant, item: DiagnosticPlan, close: () 
 @Composable
 internal fun ThreadReview(vm: LoomModel, item: Discussion, current: Boolean, close: () -> Unit) {
     val ai = vm.assistant
+    var anchor by remember(item) { mutableIntStateOf(item.turns.lastIndex) }
     var selected by remember(item, ai.destination, ai.account, ai.selectedModel) { mutableStateOf(emptySet<Int>()) }
     val text = quoteText(item.turns.filterIndexed { index, _ -> index in selected })
     val available = item.targets.targets.all { it.find(vm.inventory.hosts)?.let(vm::available) == true }
@@ -511,8 +585,23 @@ internal fun ThreadReview(vm: LoomModel, item: Discussion, current: Boolean, clo
                 Button({ close(); ai.resumeNative(item, false) }, Modifier.fillMaxWidth(), enabled = canUse && !ai.busy) {
                     Text("按原范围继续")
                 }
-                OutlinedButton({ close(); ai.resumeNative(item, true) }, Modifier.fillMaxWidth(), enabled = canUse && !ai.busy) {
-                    Text("创建原生分支")
+                Note("继续沿用最后一轮。以下操作从你选择的回复开始，原对话不会改变。")
+                if (item.turns.isNotEmpty()) {
+                    RangeChips("分支起点", anchor + 1, (1..item.turns.size).toList()) { anchor = it - 1 }
+                    val selectedReply = item.turns[anchor]
+                    Note("第 ${anchor + 1} 轮 · ${selectedReply.prompt.take(88)}")
+                    Note(selectedReply.answer.take(160))
+                    TextButton({ close(); ai.viewTurns(item, anchor) }, enabled = canUse && !ai.busy) { Text("查看本轮运行记录") }
+                    OutlinedButton({ close(); ai.selectNative(item, anchor, Continuation.Branch) },
+                        Modifier.fillMaxWidth(), enabled = canUse && !ai.busy) { Text("创建原生分支") }
+                    if (!item.options.plan) {
+                        OutlinedButton({ close(); ai.selectNative(item, anchor, Continuation.Compact) },
+                            Modifier.fillMaxWidth(), enabled = canUse && !ai.busy) { Text("压缩新分支后追问") }
+                        Note("由原模型压缩分支，可能消耗额度和丢失细节，不保证减少用量。")
+                        if (item.targets.access == Access.Monitor && item.targets.targets.size == 1)
+                            OutlinedButton({ close(); ai.selectNative(item, anchor, Continuation.Objective) },
+                                Modifier.fillMaxWidth(), enabled = canUse && !ai.busy) { Text("从这里开始持续巡检") }
+                    }
                 }
                 Note("只在下一次提问时发送。无法续接时不会改发历史文字。")
             }
@@ -540,12 +629,13 @@ internal fun ThreadReview(vm: LoomModel, item: Discussion, current: Boolean, clo
 }
 
 @Composable
-internal fun QuestionSheet(ai: Assistant, item: DiagnosticQuestion) {
+internal fun QuestionSheet(ai: Assistant, item: DiagnosticQuestion, close: () -> Unit) {
     val answers = remember(item) { mutableStateMapOf<String, String>() }
     val stop = { ai.stop() }
-    AssistantSheet("回答 Codex 的问题", stop) {
+    AssistantSheet(if (item.blocking) "等待你的回答" else "Codex 提问", if (item.blocking) stop else close) {
         Column(Modifier.weight(1f, fill = false).phoneVertical(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!item.blocking) Note("本轮仍可继续。问题过期后不会转为新请求。")
             Note("将向 ${ai.destination ?: ai.account} 发送回答。回答不授予操作权限。请勿填写口令、私钥或令牌。", Warning)
             item.fields.forEach { field ->
                 Section(field.header)
@@ -566,7 +656,8 @@ internal fun QuestionSheet(ai: Assistant, item: DiagnosticQuestion) {
             }
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(stop) { Text("停止本轮") }
+            if (item.blocking) TextButton(stop) { Text("停止本轮") }
+            else TextButton(close) { Text("稍后处理") }
             Button({ ai.answerQuestion(item, answers.toMap()) },
                 enabled = !ai.deciding && item.fields.all { !answers[it.id].isNullOrBlank() }) { Text("发送回答") }
         }
@@ -666,7 +757,7 @@ internal fun ApprovalSheet(ai: Assistant, item: Consent) {
             Button(
                 { if (changed) ai.respond(item, false, reply) else ai.respond(item, true) },
                 enabled = !ai.deciding && (!execute || confirmed) &&
-                    (!share || reply.isNotBlank()) && validEdit && (!changed || ai.draft.isBlank()),
+                    (!share || reply.isNotBlank()) && validEdit && (!changed || ai.draft.isBlank() && ai.editedResult == null),
             ) {
                 Text(when {
                     changed -> "仅放入草稿"

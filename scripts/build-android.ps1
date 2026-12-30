@@ -23,12 +23,16 @@ if ((Test-Path -LiteralPath $stage) -or $stage -match '[^\x00-\x7F]') {
 }
 if ($stage.StartsWith($repo + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Use a directory outside this checkout.' }
 if (-not $env:ANDROID_HOME -or -not $env:JAVA_HOME) { throw 'Set ANDROID_HOME and JAVA_HOME.' }
-if (-not $CmrSdkDir) { throw 'Set CMR_SDK_DIR or specify -CmrSdkDir with the pinned CMR release directory.' }
+if (-not $CmrSdkDir) { throw 'Set CMR_SDK_DIR or specify -CmrSdkDir with the pinned CMR SDK directory.' }
 $CmrSdkDir = (Get-Item -LiteralPath $CmrSdkDir).FullName
 $cmr = Get-Content -LiteralPath "$repo/android/cmr.lock.json" -Raw | ConvertFrom-Json
 if ($cmr.development -eq $true -and -not $DebugOnly) { throw 'The pinned development CMR build requires -DebugOnly.' }
 $cmrAar = Join-Path $CmrSdkDir $cmr.artifact
 if ((Get-FileHash -LiteralPath $cmrAar -Algorithm SHA256).Hash -ne $cmr.sha256) { throw 'Unexpected CMR runtime AAR.' }
+if ($cmr.development -eq $true) {
+    $cmrPublicApi = Join-Path $CmrSdkDir 'api.txt'
+    if ((Get-FileHash -LiteralPath $cmrPublicApi -Algorithm SHA256).Hash -ne $cmr.publicApiSha256) { throw 'Unexpected CMR public API.' }
+}
 $ndk = Join-Path $env:ANDROID_HOME 'ndk/29.0.14206865'
 if ($DebugOnly -and !(Test-Path -LiteralPath $ndk) -and $env:ANDROID_NDK_HOME) {
     $ndk = (Get-Item -LiteralPath $env:ANDROID_NDK_HOME).FullName
@@ -95,6 +99,9 @@ try {
     # Stage exactly the verified SDK. This project never downloads or patches a model engine.
     $env:CMR_SDK_DIR = Join-Path $app 'libs'
     [IO.File]::Copy($cmrAar, (Join-Path $env:CMR_SDK_DIR $cmr.artifact), $false)
+    if ($cmr.development -eq $true) {
+        [IO.File]::Copy($cmrPublicApi, (Join-Path $env:CMR_SDK_DIR 'api.txt'), $false)
+    }
     $zip = [IO.Compression.ZipFile]::OpenRead($cmrAar)
     try {
         foreach ($notice in 'NOTICE.txt','CODEX-NOTICE.txt','Apache-2.0.txt') {

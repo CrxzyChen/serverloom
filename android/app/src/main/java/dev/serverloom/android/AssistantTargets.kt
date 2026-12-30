@@ -38,7 +38,36 @@ internal fun effortName(level: String) = when (level) {
     "max" -> "最高"
     "ultra" -> "Ultra"
     "persistent" -> "Persistent"
-    else -> "模型默认"
+    else -> level.ifBlank { "模型默认" }
+}
+
+/** A conversation contract, with no credentials or implicit approval. */
+internal data class DiagnosticLimits(
+    val calls: Int = 24,
+    val toolSeconds: Int = 30,
+    val approvalSeconds: Int = 120,
+    val allowWait: Boolean = false,
+) {
+    init {
+        require(calls in 1..MAX_DIAGNOSTIC_CALLS)
+        require(toolSeconds in 1..600 && approvalSeconds in 1..600)
+    }
+    fun fits(targets: DiagnosticTargets, planRoot: Boolean): Boolean =
+        !allowWait || !planRoot && targets.access == Access.Monitor && targets.targets.size == 1
+}
+
+internal enum class Continuation { Follow, Branch, Objective, Compact }
+
+internal data class RunPage(
+    val discussion: Discussion, val index: Int, val model: String, val usage: String,
+    val lines: List<String>, val earlier: Int,
+)
+
+internal data class ReadingEvidence(
+    val title: String, val text: String, val hosts: List<Binding> = emptyList(),
+) {
+    init { require(title.isNotBlank() && text.isNotBlank() && text.length <= 30_000) }
+    fun matches(target: DiagnosticTargets) = target.targets == hosts
 }
 
 // A one-turn request only. Never serialize this or treat it as authority.
@@ -50,10 +79,21 @@ internal data class InspectionRequest(
     val hours: Int = 6,
     val share: Boolean = false,
     val objective: Boolean = false,
+    val automatic: Boolean = true,
+    val currentReads: Int = 1,
+    val historyReads: Int = 1,
+    val currentShares: Int = 1,
+    val historyShares: Int = 1,
+    val seconds: Int = 120,
 ) {
-    fun valid(targets: DiagnosticTargets) = alias in targets.aliases && (current || history) &&
+    val reads get() = if (!automatic) 0 else (if (current) currentReads else 0) + (if (history) historyReads else 0)
+    val shares get() = if (!automatic || !share) 0 else (if (current) currentShares else 0) + (if (history) historyShares else 0)
+    fun valid(targets: DiagnosticTargets, budget: Int = 24) = alias in targets.aliases && (current || history) &&
         (!objective || (targets.access == Access.Monitor && targets.targets.size == 1)) &&
-        defaults.any { it.id == metric } && hours in listOf(1, 6, 24)
+        (automatic || objective && !share) && seconds in 1..600 &&
+        budget in 1..MAX_DIAGNOSTIC_CALLS && currentReads in 1..budget && historyReads in 1..budget &&
+        currentShares in 0..currentReads && historyShares in 0..historyReads && reads <= budget &&
+        (!share || shares in 1..reads) && defaults.any { it.id == metric } && hours in listOf(1, 6, 24)
 }
 
 internal class InspectionPreview(
@@ -65,6 +105,9 @@ internal class InspectionPreview(
     val rules: List<String>,
     val seconds: Long,
     val objective: Boolean = false,
+    val fork: Boolean = false,
+    val calls: Int = 24,
+    val allowWait: Boolean = false,
 )
 
 internal fun quoteText(turns: List<Exchange>) =
@@ -74,7 +117,7 @@ internal data class QuestionField(
     val id: String, val header: String, val text: String, val options: List<String>,
     val descriptions: List<String>, val other: Boolean,
 )
-internal class DiagnosticQuestion(val goal: String, val ticket: String, val fields: List<QuestionField>)
+internal class DiagnosticQuestion(val goal: String, val ticket: String, val fields: List<QuestionField>, val blocking: Boolean = true)
 
 
 internal class DiagnosticPlan(val parent: String, val text: String, val discussion: Discussion)
@@ -172,7 +215,5 @@ internal fun inspectionQuestion(draft: String, selected: Host): String {
         .trim()
 }
 
-internal fun inspectionDraft(question: String, readings: String): String {
-    val snapshot = "S1\n$readings"
-    return if (question.isBlank() || question == "S1") snapshot else "$question\n\n$snapshot"
-}
+internal fun inspectionEvidence(target: Binding, readings: String) =
+    ReadingEvidence("S1 · 手动采样和缺测项", "S1\n$readings", listOf(target))

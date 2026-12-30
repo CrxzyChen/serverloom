@@ -62,6 +62,7 @@ internal fun assistantError(code: String) = when (code) {
     "PROFILE_CHANGED" -> "地址或密钥已变化，请重新核对接收方和模型。"
     "REQUIRED_CONTEXT" -> "已授权的必需资料无法完整装入，本次请求未发送。"
     "MODEL_OPTIONS_CHANGED" -> "该模型的推理档位或 Fast 已变化，请刷新后重新选择。"
+    "RPC_THREAD_PREPAREAPPROVEDPLAN" -> "内核未能完整接收计划，原文已保留。请核对后再决定是否调整。"
     "PLAN_UNAVAILABLE" -> "此连接暂时无法使用原生规划。请刷新模型目录，或新建普通对话。"
     "MODEL_LIST_REQUIRED" -> "模型目录已过期，请刷新后重新选择。"
     "AUTH", "ACCOUNT_CHANGED" -> "账号已失效或发生变化，请重新登录。"
@@ -339,13 +340,18 @@ internal class AssistantRuntime(app: Context) {
         branch: Boolean,
         objective: Boolean,
         rules: List<TaskGrant.Rule>,
-        confirm: suspend (TaskGrant) -> Boolean,
+        durationMillis: Long,
+        compact: Boolean,
+        confirm: suspend (String, TaskGrant?) -> Boolean,
         register: (String) -> Unit,
     ): String {
         val reserved = queue.async {
             val cmr = checkNotNull(engine)
             validate(cmr, space, model)
-            check(!objective || previous == null && !branch && rules.isNotEmpty())
+            val fork = compact || objective && previous != null
+            check(!compact || !objective && previous != null && branch)
+            check(!fork || branch && space.inference.mode == Inference.Mode.DEFAULT)
+            check(!objective || space.inference.mode == Inference.Mode.DEFAULT)
             if (rebind != null) {
                 check(rebind.id == previous && stableDigest(space.scope.grant) == rebind.grantDigest)
                 val old = rebind.options
@@ -364,6 +370,14 @@ internal class AssistantRuntime(app: Context) {
             }
             val id = try {
                 when {
+                    fork -> {
+                        val anchor = checkNotNull(previous)
+                        val source = cmr.snapshot(anchor)
+                        check(source.state == Goal.State.FINISHED && source.hasNativeThread &&
+                            source.pending == 0 && source.model == model && source.inference.mode == Inference.Mode.DEFAULT)
+                        if (compact) cmr.createCompactedFollowUp(anchor, space, text)
+                        else cmr.createObjectiveFrom(anchor, space, text)
+                    }
                     objective -> cmr.createObjective(space, model, text)
                     previous == null -> cmr.createGoal(space, model, text)
                     else -> cmr.createFollowUp(previous, space, text, branch, model)
@@ -374,7 +388,7 @@ internal class AssistantRuntime(app: Context) {
             try {
                 register(id)
                 val preview = if (rules.isEmpty()) null
-                    else cmr.prepareGrant(id, 120_000, *rules.toTypedArray())
+                    else cmr.prepareGrant(id, durationMillis, *rules.toTypedArray())
                 Reservation(cmr, id, preview)
             } catch (e: Exception) {
                 runCatching { cmr.stop(id) }
@@ -385,11 +399,14 @@ internal class AssistantRuntime(app: Context) {
         try {
             val (cmr, id, preview) = reserved.await()
             // Return to the main coroutine to review. Never park the owner queue on a dialog.
-            val accepted = preview == null || confirm(preview)
+            val accepted = (!objective && preview == null) || confirm(id, preview)
             return session { live ->
                 check(live === cmr)
                 if (accepted) validate(cmr, space, model)
-                if (preview == null) cmr.start(id, space) else {
+                if (preview == null) {
+                    check(accepted) { "已取消，未发送请求。" }
+                    cmr.start(id, space)
+                } else {
                     cmr.startApproved(preview, accepted)
                     check(accepted) { "已取消本轮委托，未发送请求。" }
                 }
@@ -445,7 +462,39 @@ internal class AssistantRuntime(app: Context) {
         cmr.respond(prompt.goal, prompt.ticket, answers)
     }
 
-    suspend fun steer(id: String, text: String) = session { cmr -> cmr.steer(id, text) }
+    suspend fun steer(frame: Goal, text: String) = session { cmr -> cmr.steer(frame, text) }
+
+    suspend fun tune(frame: Goal, next: AssistantOptions): Boolean = session { cmr ->
+        val state = connections.state()
+        if (!state.ready || !state.catalogCurrent || state.model != frame.model || next.model != frame.model ||
+            next.plan != (frame.inference.mode == Inference.Mode.PLAN) || activeGrant?.goalId == frame.id) return@session false
+        val current = options(cmr, frame.model)
+        val value = Inference(next.effort, next.fast, frame.inference.mode)
+        if (!current.permits(value) || next.effort.isEmpty() && current.defaultEffort.isEmpty()) return@session false
+        cmr.updateTurnInference(frame, value)
+    }
+
+    suspend fun turns(ref: DiagnosticAnchor, space: Workspace, attached: Boolean, end: Int,
+                      item: Discussion, index: Int) = session { cmr ->
+        check(stableDigest(space.scope.grant) == ref.grantDigest)
+        try {
+            val g = if (attached) cmr.snapshot(ref.id) else cmr.recover(ref.id, space).goal
+            check(g.state.terminal() && g.pending == 0 && g.hasNativeThread && g.model == ref.options.model)
+            val headers = if (g.coreTurns == 0) emptyList()
+                else cmr.turns(ref.id, space, if (end > 0) end else g.coreTurns, 20)
+            RunPage(item, index, g.model, "累计 " + g.tokens + " tokens · " + g.usageSummary(),
+                headers.map { t ->
+                    val status = when (t.status) {
+                        Goal.Turn.Status.COMPLETED -> "完成"
+                        Goal.Turn.Status.INTERRUPTED -> "中断"
+                        else -> "失败"
+                    }
+                    "第 ${t.number} 轮 · $status" + (t.durationMillis?.let { " · $it 毫秒" } ?: "")
+                }, (headers.lastOrNull()?.number ?: 1) - 1)
+        } finally {
+            if (!attached) runCatching { cmr.detach(ref.id) }
+        }
+    }
 
     suspend fun resume(id: String, space: Workspace) = session { cmr ->
         val plan = cmr.recover(id, space)

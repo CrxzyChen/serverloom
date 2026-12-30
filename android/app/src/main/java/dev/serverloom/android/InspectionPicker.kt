@@ -140,9 +140,7 @@ internal fun InspectionPicker(vm: LoomModel, close: () -> Unit) {
             Note("连接或草稿已变化，请关闭后重新选择。", Warning)
         } else {
             val question = remember(original, host) { inspectionQuestion(original, host) }
-            val draft = remember(sample, question) {
-                inspectionDraft(question, diagnostic(sample, vm.inventory.metrics, nowSeconds()))
-            }
+            val reading = remember(sample) { diagnostic(sample, vm.inventory.metrics, nowSeconds()) }
             Column(
                 Modifier.weight(1f, fill = false).phoneVertical(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -155,18 +153,20 @@ internal fun InspectionPicker(vm: LoomModel, close: () -> Unit) {
                 Note("下方内容将放入新的只读巡检对话。旧对话保留，检查草稿后再手动发送。", Accent)
                 if (question != original.trim()) Note("已用 S1 代替问题中匹配的地址。")
                 else if (question.isNotBlank()) Note("原问题会保留，请检查其中的地址等信息。")
-                Text(draft)
-                if (draft.length > 12000) Note("内容超过 12000 字，请缩短问题后重试。", Warning)
+                if (question.isNotBlank()) Text(question)
+                Note("附带本机采样 · 发出前可移除")
+                Text(reading)
+                if (question.length > 12000) Note("内容超过 12000 字，请缩短问题后重试。", Warning)
                 Note("如需查看分区容量或目录，请在新对话发送前打开「模型与目标」，关闭规划模式并选择「逐次审批」。")
                 if (error.isNotBlank()) Note(error, Warning)
             }
             Button(
                 {
-                    if (ai.draft == original && ai.useInspection(source, host, draft)) close()
+                    if (ai.draft == original && ai.useInspection(source, host, question, reading)) close()
                     else error = "无法创建巡检对话，请核对主机和草稿后重试。"
                 },
                 Modifier.fillMaxWidth(),
-                enabled = draft.length <= 12000,
+                enabled = question.length <= 12000,
             ) {
                 Text("带到新对话")
             }
